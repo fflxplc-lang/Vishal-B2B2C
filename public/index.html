@@ -2875,16 +2875,22 @@ html.dark .boss-ins-row summary{color:var(--text)}
 .ai-foot{padding:0 14px 10px;font-size:11px;color:var(--muted);line-height:1.45}
 .ai-selbtn{position:absolute;z-index:880;border:1px solid var(--gold-deep);background:var(--gold-light);color:var(--ink);
   border-radius:14px;padding:4px 11px;font-size:11.5px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px rgba(10,20,30,.14)}
-/* The panel's tabs: the chat, and RIA's analysis (ria.js). The analysis
-   tabs widen the panel so charts and tables have room. */
-.ai-panel.wide{width:min(1180px,100vw)}
-.ai-tabs{display:flex;gap:2px;padding:0 8px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none;scrollbar-width:thin}
-.ai-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:9px 11px;font-size:12.5px;font-weight:700;
-  color:var(--muted);cursor:pointer;white-space:nowrap;font-family:inherit}
-.ai-tabs button.on{color:var(--navy);border-bottom-color:var(--gold)}
-html.dark .ai-tabs button.on{color:var(--text)}
+/* RIA AI is one chat (ria.js adds the analysis): wider when a result with
+   charts is in it, a ⋯ menu for files, past analyses, models and sources,
+   and 📎 to attach a file. */
+.ai-panel.wide{width:min(1000px,100vw)}
 .ai-ria{flex:1;overflow:auto;padding:14px 16px;background:var(--bg)}
 .ai-analyse{margin-top:6px}
+.ai-where{display:flex;flex-wrap:wrap;gap:6px}
+.ai-menu{position:relative}
+.ai-menu > summary{list-style:none;cursor:pointer}
+.ai-menu > summary::-webkit-details-marker{display:none}
+.ai-menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:5;background:var(--card);border:1px solid var(--line);border-radius:10px;
+  box-shadow:var(--shadow-soft);padding:4px;min-width:200px;display:flex;flex-direction:column}
+.ai-menu-list button{background:none;border:0;text-align:left;padding:8px 10px;border-radius:7px;font-size:13px;cursor:pointer;color:var(--text);font-family:inherit}
+.ai-menu-list button:hover{background:var(--bg)}
+.ai-attach{cursor:pointer;font-size:16px;padding:4px 8px}
+.ai-turn.ria-turn{align-items:stretch}
 @media (max-width:620px){ .ai-panel,.ai-panel.wide{width:100vw} }
 
 /* =====================================================================
@@ -66509,7 +66515,7 @@ function aiTogglePanel(){
   if(ai.open) setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
 }
 function aiCloseP(){ ai.open = false; aiDrawPanel(); }
-function aiClearTurns(){ ai.turns = []; ai.report = null; ai.error = null; aiDrawPanel(); }
+function aiClearTurns(){ ai.turns = []; ai.report = null; ai.error = null; ai.wide = false; if(typeof riaState === 'function') riaState().sel = []; aiDrawPanel(); }
 /* The panel is drawn into its own node, outside the page the app renders,
    so opening it, typing in it and closing it never touch what is on the
    screen behind — a half-finished MOM is exactly where it was. */
@@ -66524,54 +66530,61 @@ function aiDrawPanel(){
   const conn = aiPickConnector();
   const blocked = !conn;
   const sel = ai.selection;
-  /* Two halves behind one button: the chat, and RIA's data analysis
-     (ria.js). Without a usable AI connector the chat cannot answer, but the
-     analysis — which runs on this server — still can, so it opens there. */
-  const hasRia = typeof riaPanelHtml === 'function';
-  const mode = hasRia ? (ai.mode || (blocked ? 'analysis' : 'chat')) : 'chat';
-  const R = hasRia ? riaState() : null;
-  const tabs = hasRia ? [['chat', '💬 Chat']].concat(riaPanelTabs()) : [];
-  const onTab = mode === 'chat' ? 'chat' : R.tab;
+  /* ONE CHAT FOR EVERYTHING. Questions about the book's numbers, and any
+     file attached with 📎, are answered by RIA's analysis engine (ria.js,
+     on this server) as a card in the conversation — charts, tables, the
+     calculation and the data used. Everything else goes to the chat model.
+     The ⋯ menu opens your files, past analyses, forecast models, external
+     sources and the activity log, each with a way straight back. Without a
+     chat model, data questions and files still work. */
+  const hasRia = typeof riaChatCard === 'function';
+  const canType = !blocked || hasRia;
+  const view = hasRia ? ai.view : null;
+  const turnsEl = document.getElementById('aiTurns');
+  const prev = turnsEl ? {top: turnsEl.scrollTop, atEnd: turnsEl.scrollHeight - turnsEl.scrollTop - turnsEl.clientHeight < 80, n: ai._drawnTurns} : null;
   const keep = document.activeElement && host.contains(document.activeElement) && document.activeElement.id ? {id: document.activeElement.id,
     at: document.activeElement.selectionStart} : null;
+  const wide = hasRia && (ai.wide || !!view);
   host.innerHTML = `
     <div class="ai-scrim" onclick="aiCloseP()"></div>
-    <aside class="ai-panel${mode === 'analysis' ? ' wide' : ''}" role="dialog" aria-label="RIA AI">
+    <aside class="ai-panel${wide ? ' wide' : ''}" role="dialog" aria-label="RIA AI">
       <div class="ai-head">
         <div>
           <b>RIA AI</b>
-          <div class="ai-sub">${mode === 'analysis' ? 'Analyse your BOSS data, uploaded files or approved sources — answers with charts, sources and calculations.'
-            : esc(aiContextLine(ai.context)||'Ask about anything you can already see.')}</div>
+          <div class="ai-sub">${esc(aiContextLine(ai.context)||'Ask anything — or about your numbers and files, and get charts and tables back.')}</div>
         </div>
         <div class="row" style="gap:6px">
-          ${mode === 'chat' ? `<button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>` : ''}
+          ${hasRia ? `<details class="ai-menu"><summary class="btn sm ghost" title="Your files, past analyses, models, sources">⋯</summary>
+            <div class="ai-menu-list">${riaMenuItems().map(([k, l])=>`<button onclick="this.closest('details').open=false;riaTab('${k}')">${l}</button>`).join('')}</div></details>
+            <button class="btn sm ghost" onclick="ai.wide=!ai.wide;aiDrawPanel()" title="${wide ? 'Narrower' : 'Wider — more room for charts'}">${wide ? '⇥' : '⇤'}</button>` : ''}
+          <button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>
           <button class="btn sm ghost" onclick="aiCloseP()" aria-label="Close RIA AI">✕</button>
         </div>
       </div>
-      ${tabs.length ? `<div class="ai-tabs" role="tablist">${tabs.map(([k, l])=>`<button role="tab" data-tab="${k}" class="${onTab === k ? 'on' : ''}" aria-selected="${onTab === k}"
-        onclick="${k === 'chat' ? 'aiShowChat()' : `riaTab('${k}')`}">${l}</button>`).join('')}</div>` : ''}
-      ${mode === 'analysis' ? `<div class="ai-ria">${riaPanelHtml()}</div>` : `
+      ${view ? `<div class="ai-ria">${riaViewHtml()}</div>` : `
       <div class="ai-where">
         ${conn
           ? `<span class="badge ${conn.reach==='private'?'ok':'warn'}">${conn.reach==='private'
               ? 'Your own model — nothing leaves your infrastructure'
               : 'A public API, privacy verified by an administrator'}</span>`
-          : `<span class="badge danger">Not available</span>`}
+          : hasRia ? `<span class="badge warn">Chat model not connected — data questions and files still work</span>` : `<span class="badge danger">Not available</span>`}
+        ${hasRia ? `<span class="badge ok" title="Runs on this server; reads only what you can see">Data analysis on</span>` : ''}
       </div>
-      ${blocked? `<div class="ai-blocked">${esc(aiBlockedReason())}</div>` : ''}
+      ${blocked && !hasRia ? `<div class="ai-blocked">${esc(aiBlockedReason())}</div>` : ''}
       <div class="ai-turns" id="aiTurns">
         ${ai.turns.length? ai.turns.map(t=>aiTurnHtml(t)).join('')
           : `<div class="ai-hint">
-              <p>It can see exactly what you can see, and nothing else. It cannot change a record — it drafts, explains, and builds reports you download.</p>
-              ${hasRia ? `<p>For charts, trends, forecasts, comparisons, sentiment, or a file you want analysed, use <a href="#" onclick="riaTab('ask');return false">📊 Analyse</a>.</p>` : ''}
+              <p>It can see exactly what you can see, and nothing else. It cannot change a record — it drafts, explains, analyses and builds reports you download.</p>
+              ${hasRia ? `<p>Ask about your numbers — trends, top partners, forecasts, comparisons, sentiment — and the answer comes with charts, tables, how it was calculated and the data used. Attach an Excel, CSV, PDF or Word file with 📎 to analyse it.</p>` : ''}
               <div class="ai-chips">
                 ${(ai.context && ai.context.module==='CMS' && ai.context.recordId
                     ? ['What is pending on this client?','Show this client\'s portfolio','When is the next review, and what should we discuss?','What is the process to update a nominee?']
-                    : ['What is pending on my clients this week?','What should I do if a KYC is on hold?','Which documents are needed for transmission?','Branch-wise report of leads created this month'])
+                    : (hasRia ? ['Show business performance for the last 6 months','Which partners generated the highest revenue?','Predict next quarter’s business','Analyse client sentiment from feedback'] : [])
+                      .concat(['What is pending on my clients this week?','What should I do if a KYC is on hold?','Branch-wise report of leads created this month']))
                   .map(q=>`<button class="quick-chip" onclick="aiPrefill(${JSON.stringify(q).replace(/"/g,'&quot;')})">${esc(q)}</button>`).join('')}
               </div>
             </div>`}
-        ${ai.busy && !ai.turns.some(t=>t.live)? `<div class="ai-turn ai-bot"><div class="ai-bubble ai-thinking"><span class="ai-dots" aria-hidden="true"><i></i><i></i><i></i></span>${esc(ai.phase || 'RIA AI is thinking')}</div></div>`:''}
+        ${ai.busy && !ai.turns.some(t=>t.live || t.busy)? `<div class="ai-turn ai-bot"><div class="ai-bubble ai-thinking"><span class="ai-dots" aria-hidden="true"><i></i><i></i><i></i></span>${esc(ai.phase || 'RIA AI is thinking')}</div></div>`:''}
         ${ai.error? `<div class="ai-turn ai-bot"><div class="ai-bubble ai-err">${esc(ai.error)}</div></div>`:''}
         ${ai.report? aiReportCardHtml(ai.report) : ''}
       </div>
@@ -66585,24 +66598,35 @@ function aiDrawPanel(){
               .map(q=>`<button class="quick-chip" onclick="aiReframe(${JSON.stringify(q).replace(/"/g,'&quot;')})">${esc(q)}</button>`).join('')}
           </div>
         </div>`:''}
+      ${hasRia ? riaAttachedHtml() : ''}
       <div class="ai-compose">
-        <textarea id="aiInput" rows="2" placeholder="${blocked? 'The assistant is not available' : 'Ask in English or Hinglish…'}"
-          ${blocked?'disabled':''} onkeydown="aiComposeKey(event)">${esc(ai.draft||'')}</textarea>
-        <button class="btn primary sm" ${blocked||ai.busy?'disabled':''} onclick="aiSend()">Send</button>
+        ${hasRia ? `<label class="btn sm ghost ai-attach" title="Attach a file to analyse — Excel, CSV, PDF, Word, text, JSON (up to 100 MB)">📎
+          <input type="file" hidden accept=".csv,.tsv,.xlsx,.xlsm,.xls,.pdf,.docx,.txt,.md,.json" onchange="riaChatUpload(this.files[0]);this.value=''"></label>` : ''}
+        <textarea id="aiInput" rows="2" placeholder="${!canType? 'The assistant is not available' : blocked ? 'Ask about your numbers or attach a file…' : 'Ask in English or Hinglish…'}"
+          ${canType?'':'disabled'} onkeydown="aiComposeKey(event)" oninput="ai.draft=this.value">${esc(ai.draft||'')}</textarea>
+        <button class="btn primary sm" ${!canType||ai.busy?'disabled':''} onclick="aiSend()">Send</button>
       </div>
-      <div class="ai-foot">Answers are generated. Check anything you are going to act on — and nothing here changes a BOSS record.</div>`}
+      <div class="ai-foot">Chat answers are generated — check anything you will act on. Analysis figures are calculated from the data listed under “Data used”. Nothing here changes a BOSS record.</div>`}
     </aside>`;
   const t = document.getElementById('aiTurns');
-  if(t) t.scrollTop = t.scrollHeight;
-  if(mode === 'analysis') riaBoot();
+  if(t){
+    const n = ai.turns.length;
+    if(ai.scrollToCard){
+      // A result just arrived: show it from its top, not its last line.
+      const cards = t.querySelectorAll('.ria-turn');
+      const last = cards[cards.length - 1];
+      if(last) t.scrollTop = last.offsetTop - t.offsetTop - 8;
+      ai.scrollToCard = false;
+    } else if(!prev || prev.atEnd || prev.n !== n) t.scrollTop = t.scrollHeight;
+    else t.scrollTop = prev.top;
+    ai._drawnTurns = n;
+  }
+  if(hasRia) riaBoot();
   if(keep){ const el = document.getElementById(keep.id); if(el){ el.focus(); try{ if(keep.at !== null && keep.at !== undefined) el.setSelectionRange(keep.at, keep.at); }catch(e){} } }
 }
-function aiShowChat(){
-  ai.mode = 'chat';
-  aiDrawPanel();
-  setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
-}
 function aiTurnHtml(t){
+  if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t);
+  if(t.kind==='ria-upload' && typeof riaUploadCard === 'function') return riaUploadCard(t);
   if(t.role==='user') return `<div class="ai-turn ai-me"><div class="ai-bubble">${esc(t.content)}</div></div>`;
   return `<div class="ai-turn ai-bot"><div class="ai-bubble${t.live?' ai-caret':''}"${t.live?' id="aiLiveBubble"':''}>${aiFormat(t.content)}</div>
     ${t.live? '' : bossTurnFoot(t)}
@@ -66644,6 +66668,21 @@ async function aiSend(){
   ai.draft = ''; if(el) el.value = '';
   ai.error = null;
   ai.turns.push({role:'user', content:q});
+  /* Numbers and files go to the analysis engine; it answers in this chat. */
+  const chatModel = !!aiPickConnector();
+  if(typeof riaWantsAnalysis === 'function' && riaWantsAnalysis(q, chatModel) && !(chatModel && aiLooksLikeReport(q) && !riaState().sel.length)){
+    ai.busy = true;
+    await riaChatAsk(q);
+    ai.busy = false; ai.scrollToCard = true;
+    aiDrawPanel();
+    return;
+  }
+  if(!chatModel){
+    ai.turns.push({role:'assistant', content: aiBlockedReason() + (typeof riaChatAsk === 'function'
+      ? '\n\nQuestions about your numbers (business, partners, AUM, leads, clients, feedback…) and attached files still work — they are analysed on this server.' : '')});
+    aiDrawPanel();
+    return;
+  }
   ai.busy = true; aiDrawPanel();
   const out = aiLooksLikeReport(q) ? await aiRunReport(q) : await bossRunChat(q);
   ai.busy = false; ai.phase = '';

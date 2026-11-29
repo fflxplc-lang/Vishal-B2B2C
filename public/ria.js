@@ -53,150 +53,187 @@ function riaWhen(s){
   return d.toLocaleString('en-IN', {day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 }
 
-/* ---------- in the RIA AI panel ---------- */
-const RIA_PANEL_TABS = [['ask', '📊 Analyse'], ['datasets', 'Datasets'], ['history', 'History'], ['models', 'Models'], ['sources', 'Sources'], ['log', 'Log']];
-function riaPanelTabs(){
+/* ---------- in the RIA AI chat ----------
+   Everything happens in the conversation: a data question is answered by
+   the analysis engine and its result is a card in the chat; 📎 attaches a
+   file; the ⋯ menu opens your files, past analyses, forecast models,
+   external sources and (administrators) the activity log, each with a way
+   straight back to the chat. */
+const RIA_VIEWS = [['datasets', '📁 My files'], ['history', '🕘 Past analyses'], ['models', '📈 Forecast models'], ['sources', '🌐 External sources'], ['log', '🧾 Activity log']];
+function riaMenuItems(){
   const admin = !!(riaState().status || {}).admin;
-  return RIA_PANEL_TABS.filter(([k])=>k !== 'log' || admin);
+  return RIA_VIEWS.filter(([k])=>k !== 'log' || admin);
 }
-/* The analysis part of the panel; aiDrawPanel() puts it in and calls riaBoot(). */
-function riaPanelHtml(){ return `<div id="riaRoot" class="ria in-panel">${riaHtml()}</div>`; }
-/* From the chat: run a question as an analysis, with charts. */
-function riaAskInPanel(q){
-  const S = riaState();
-  S.tab = 'ask';
-  if(typeof ai === 'object'){ ai.mode = 'analysis'; ai.open = true; }
+/* One of the ⋯ views, drawn inside the panel by aiDrawPanel(). */
+function riaViewHtml(){
+  const S = riaState(), label = (RIA_VIEWS.find(v=>v[0] === S.tab) || [, ''])[1];
+  return `<div class="ria-viewhead"><button class="ria-btn sm" onclick="riaBackToChat()">← Back to chat</button><b>${riaEsc(label)}</b></div>
+    <div id="riaRoot" class="ria in-panel">${riaHtml()}</div>`;
+}
+function riaBackToChat(){
+  if(typeof ai === 'object') ai.view = null;
   if(typeof aiDrawPanel === 'function') aiDrawPanel();
-  if(q) riaAsk(q);
+  setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
 }
 function riaBoot(){
-  const S = riaState(), root = document.getElementById('riaRoot');
-  if(!root) return;
-  if(!root.dataset.wired){ root.dataset.wired = '1'; riaWire(root); }
+  const S = riaState(), host = document.getElementById('aiHost');
+  if(host && !host.dataset.riaWired){ host.dataset.riaWired = '1'; riaWire(host); }
   if(!S.booted){
     S.booted = true;
-    // The panel's tabs depend on it (Log is for administrators), so the whole panel is redrawn.
-    const redraw = ()=>{ if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw(); };
+    const redraw = ()=>{ if(typeof aiDrawPanel === 'function') aiDrawPanel(); };
     riaApi('GET', '/api/ria/status').then(s=>{ S.status = s; redraw(); }).catch(e=>{ S.status = {state: 'failed', error: e.message}; redraw(); });
     riaLoadDatasets();
   }
-  riaAfter();
 }
 function riaDraw(){
   const root = document.getElementById('riaRoot');
-  if(!root) return;
-  // The panel's tab row names the tab: when it is behind, the whole panel is redrawn.
-  const on = document.querySelector('.ai-tabs button.on');
-  if(on && on.dataset.tab !== riaState().tab && typeof aiDrawPanel === 'function'){ aiDrawPanel(); return; }
-  const keepFocus = document.activeElement && document.activeElement.id === 'riaQ';
-  const caret = keepFocus ? document.activeElement.selectionStart : 0;
-  root.innerHTML = riaHtml();
-  if(keepFocus){ const q = document.getElementById('riaQ'); if(q){ q.focus(); try{ q.setSelectionRange(caret, caret); }catch(e){} } }
-  riaAfter();
+  if(root){ root.innerHTML = riaHtml(); return; }
+  // In the chat: the attached-file chips may have changed.
+  const att = document.getElementById('riaAttached');
+  if(att) att.outerHTML = riaAttachedHtml();
 }
 function riaHtml(){
   const S = riaState(), st = S.status || {};
   const admin = !!st.admin;
   const svc = st.state === 'failed' || st.state === 'off'
     ? `<div class="ria-alert warn"><b>The analysis engine is not running.</b> ${riaEsc(st.error || '')}${admin ? ' — the server needs Python with the packages in ria/requirements.txt (the deploy script installs them).' : ' Ask an administrator.'}</div>` : '';
-  return `${svc}<div class="ria-body">${({ask: riaAskHtml, datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml}[S.tab] || riaAskHtml)()}</div>`;
+  return `${svc}<div class="ria-body">${({datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml}[S.tab] || riaDatasetsHtml)()}</div>`;
 }
+/* Open one of the ⋯ views. */
 function riaTab(k){
   const S = riaState();
   S.tab = k;
-  if(typeof ai === 'object') ai.mode = 'analysis';
+  if(typeof ai === 'object') ai.view = k;
   if(k === 'history') riaLoadRuns();
   if(k === 'models') riaLoadModels();
   if(k === 'sources') riaLoadSources();
   if(k === 'log') riaLoadAudit();
   if(k === 'datasets') riaLoadDatasets();
-  if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw();
+  if(typeof aiDrawPanel === 'function') aiDrawPanel();
 }
 
-/* ---------- Ask ---------- */
-function riaAskHtml(){
+/* ---------- which questions the analysis engine answers ----------
+   A file attached, or a question about the book's numbers (a trend, a
+   ranking, a forecast, a comparison, sentiment, unusual values, totals),
+   goes to the engine; everything else — a process, a client, a draft —
+   stays with the chat model. Without a chat model, data questions still
+   get answered. */
+const RIA_DATA_WORDS = /\b(business|revenue|sales|aum|sip|sips|leads?|clients?|customers?|partners?|transactions?|feedback|quer(y|ies)|complaints?|payouts?|brokerage|premiums?|amount|investments?|holdings?|insurance|polic(y|ies)|rms?|branch(es)?|products?|categor(y|ies)|file|data|dataset|sheet|excel|upload(ed)?|inflows?|redemptions?|meetings?|calls?|tasks?)\b/i;
+const RIA_ANALYSIS_WORDS = /\b(trend|forecast|predict\w*|projection|growth|grow\w*|declin\w*|drop\w*|compar\w*|vs\.?|versus|top\s+\d+|highest|lowest|best|worst|rank\w*|sentiment|anomal\w*|unusual|outliers?|correlat\w*|performance|month[- ]wise|monthly|quarterly|weekly|yoy|why did|how (much|many)|total|sum|average|breakdown|distribution|summar\w*|analy[sz]\w*|insights?|kpis?|pichle|dikhao|sabse)\b/i;
+function riaLooksAnalytical(q){ return RIA_ANALYSIS_WORDS.test(q || '') && RIA_DATA_WORDS.test(q || ''); }
+function riaWantsAnalysis(q, chatModel){
+  if(!riaReady()) return false;
+  if(/\b(this|the|my|attached|uploaded) (file|sheet|excel|document|pdf|dataset|data)\b/i.test(q)) return true;
+  if(typeof bossLooksLikeHowTo === 'function' && bossLooksLikeHowTo(q) && !riaLooksAnalytical(q)) return false;  // a process question
+  if(typeof bossClientsNamedIn === 'function' && bossClientsNamedIn(q).length) return false;   // about one client: the chat knows them
+  if(riaState().sel.length && (riaLooksAnalytical(q) || RIA_DATA_WORDS.test(q) || !chatModel)) return true;
+  if(riaLooksAnalytical(q)) return true;
+  return !chatModel && RIA_DATA_WORDS.test(q);
+}
+function riaReady(){ const st = riaState().status; return !st || (st.allowed !== false && st.state !== 'off'); }
+
+/* ---------- a question, answered in the chat ---------- */
+async function riaChatAsk(q){
   const S = riaState();
-  const ds = (S.ds || []);
-  const chosen = ds.filter(d=>S.sel.includes(d.id));
-  const up = S.upload;
-  return `
-    <div class="ria-ask card">
-      <label class="ria-label" for="riaQ">Your question</label>
-      <div class="ria-qrow">
-        <textarea id="riaQ" rows="2" placeholder="e.g. Which partners generated the highest revenue in the last 6 months?" oninput="riaState().q=this.value"
-          onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();riaAsk();}">${riaEsc(S.q)}</textarea>
-        <button class="ria-btn primary" onclick="riaAsk()" ${S.busy ? 'disabled' : ''}>${S.busy ? '<span class="ria-spin"></span>Analysing…' : 'Analyse'}</button>
-      </div>
-      <div class="ria-scope">
-        <span class="ria-scope-l">Data:</span>
-        <label class="ria-check"><input type="checkbox" ${S.useBoss ? 'checked' : ''} onchange="riaState().useBoss=this.checked;riaDraw()"> BOSS data I can see</label>
-        ${chosen.map(d=>`<span class="ria-chip on">📄 ${riaEsc(d.name)} <button title="Stop using this file" onclick="riaToggleSel('${d.id}')">✕</button></span>`).join('')}
-        ${ds.filter(d=>!S.sel.includes(d.id)).length ? `<select onchange="if(this.value){riaToggleSel(this.value);}" aria-label="Add an uploaded dataset"><option value="">+ Use an uploaded dataset…</option>${ds.filter(d=>!S.sel.includes(d.id)).map(d=>`<option value="${d.id}">${riaEsc(d.name)}</option>`).join('')}</select>` : ''}
-        <label class="ria-btn sm">⬆ Upload a file<input type="file" hidden accept=".csv,.tsv,.xlsx,.xlsm,.xls,.pdf,.docx,.txt,.md,.json" onchange="riaUpload(this.files[0]);this.value=''"></label>
-      </div>
-      ${up ? `<div class="ria-upload">${up.error ? `<span class="ria-err">${riaEsc(up.error)}</span>` : up.done ? `✓ ${riaEsc(up.name)} read` : `Uploading ${riaEsc(up.name)}… <span class="ria-bar"><i style="width:${Math.round((up.pct || 0) * 100)}%"></i></span>`}</div>` : ''}
-      ${up && up.result ? riaIngestSummary(up.result) : ''}
-      <div class="ria-engine">${(S.status || {}).state === 'ready' ? '<span class="ria-dot ok"></span>Analysis engine ready' : (S.status || {}).state ? '<span class="ria-dot"></span>Analysis engine ' + riaEsc(S.status.state) : ''}
-        · every figure is calculated from the data shown under “Data used” — nothing is invented.</div>
-      <div class="ria-examples">${RIA_EXAMPLES.map(e=>`<button class="ria-chip" onclick="riaAsk(${riaEsc(JSON.stringify(e))})">${riaEsc(e)}</button>`).join('')}</div>
-    </div>
-    ${S.err ? `<div class="ria-alert danger">${riaEsc(S.err)}</div>` : ''}
-    ${S.busy && !S.result ? `<div class="card ria-wait"><span class="ria-spin"></span> Reading the data and running the analysis…</div>` : ''}
-    ${S.result ? riaResultHtml(S.result) : (!S.busy ? `<div class="ria-empty card"><b>How it works</b><ol>
-      <li>Ask a question — no SQL, plain words. Hinglish works too (“pichle 3 mahine ka business partner-wise dikhao”).</li>
-      <li>RIA picks the data that fits: your BOSS records (only what you can already see) or a file you upload.</li>
-      <li>You get the answer with KPIs, charts, tables, findings and next steps — and exactly how each figure was calculated.</li>
-      <li>Download the report, or ask a follow-up. Uploads are kept with their versions so later files are compared with history.</li></ol></div>` : '')}`;
+  const turn = {role: 'assistant', kind: 'ria', busy: true, question: q, content: ''};
+  ai.turns.push(turn);
+  ai.wide = true;                       // charts and tables need the room
+  aiDrawPanel();
+  try{
+    const r = await riaApi('POST', '/api/ria/analyze', {question: q, datasets: S.sel, internal: true});
+    turn.result = r;
+    turn.content = r.answer || '';     // what the chat model sees of it, if asked a follow-up
+  }catch(e){ turn.error = e.message; turn.content = e.message; }
+  turn.busy = false;
+  S.runs = null;
+  aiDrawPanel();
+}
+/* A follow-up chip or "Analyse this with charts": asked as if typed. */
+function riaChatFollow(q){
+  if(typeof ai !== 'object' || ai.busy) return;
+  ai.turns.push({role: 'user', content: q});
+  ai.view = null;
+  riaChatAsk(q);
+}
+/* From an ordinary chat answer: run the same question on the data. */
+function riaAskInPanel(q){ riaChatFollow(q); }
+function riaChatCard(t){
+  if(t.busy) return `<div class="ai-turn ai-bot ria-turn"><div class="ai-bubble ai-thinking"><span class="ai-dots" aria-hidden="true"><i></i><i></i><i></i></span>Reading the data and running the analysis…</div></div>`;
+  if(t.error) return `<div class="ai-turn ai-bot ria-turn"><div class="ai-bubble ai-err">${riaEsc(t.error)}</div></div>`;
+  return `<div class="ai-turn ai-bot ria-turn"><div class="ria in-chat">${riaResultHtml(t.result, true)}</div></div>`;
+}
+
+/* ---------- 📎 files in the chat ---------- */
+function riaAttachedHtml(){
+  const S = riaState(), ds = S.ds || [];
+  const chosen = S.sel.map(id=>ds.find(d=>d.id === id) || {id, name: 'file'});
+  if(!chosen.length) return '<div id="riaAttached"></div>';
+  return `<div id="riaAttached" class="ria-attached"><span>Analysing with:</span>${chosen.map(d=>`<span class="ria-chip on">📄 ${riaEsc(d.name)}
+    <button title="Stop using this file" onclick="riaToggleSel('${riaEsc(d.id)}')">✕</button></span>`).join('')}
+    <span class="ria-note">and the BOSS data you can see</span></div>`;
 }
 function riaToggleSel(id){
   const S = riaState();
   S.sel = S.sel.includes(id) ? S.sel.filter(x=>x !== id) : S.sel.concat([id]);
-  riaDraw();
+  if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw();
 }
-async function riaAsk(q){
-  const S = riaState();
-  if(q !== undefined){ S.q = q; }
-  const question = String(S.q || '').trim();
-  if(!question){ const el = document.getElementById('riaQ'); if(el) el.focus(); return; }
-  if(S.busy) return;
-  S.busy = true; S.err = ''; S.explain = null; S.tab = 'ask';
-  riaDraw();
-  try{
-    S.result = await riaApi('POST', '/api/ria/analyze', {question, datasets: S.sel, internal: S.useBoss});
-    S.runs = null;
-  }catch(e){ S.err = e.message; }
-  S.busy = false;
-  riaDraw();
-  const r = document.querySelector('.ria-result');
-  if(r && r.scrollIntoView) r.scrollIntoView({behavior: 'smooth', block: 'start'});
+function riaChatUpload(file){
+  if(!file || typeof ai !== 'object') return;
+  ai.turns.push({role: 'user', content: '📎 ' + file.name});
+  const turn = {role: 'assistant', kind: 'ria-upload', name: file.name, pct: 0, content: ''};
+  ai.turns.push(turn);
+  aiDrawPanel();
+  riaUpload(file, null, turn);
+}
+function riaUploadCard(t){
+  if(t.error) return `<div class="ai-turn ai-bot"><div class="ai-bubble ai-err">${riaEsc(t.error)}</div></div>`;
+  if(!t.result) return `<div class="ai-turn ai-bot"><div class="ai-bubble">Reading ${riaEsc(t.name)}… <span class="ria-bar"><i data-up="${riaEsc(t.name)}" style="width:${Math.round((t.pct || 0) * 100)}%"></i></span></div></div>`;
+  return `<div class="ai-turn ai-bot ria-turn"><div class="ria in-chat">${riaIngestSummary(t.result, true)}</div></div>`;
 }
 
 /* ---------- upload ---------- */
-function riaUpload(file, datasetId){
+function riaUpload(file, datasetId, turn){
   if(!file) return;
   const S = riaState();
-  if(file.size > 100 * 1024 * 1024){ S.upload = {name: file.name, error: 'The file is larger than 100 MB.'}; riaDraw(); return; }
-  S.upload = {name: file.name, pct: 0};
-  riaDraw();
+  const done = ()=>{ if(turn && typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw(); };
+  if(file.size > 100 * 1024 * 1024){
+    const err = 'The file is larger than 100 MB.';
+    if(turn){ turn.error = err; turn.content = err; } else S.upload = {name: file.name, error: err};
+    return done();
+  }
+  if(!turn){ S.upload = {name: file.name, pct: 0}; riaDraw(); }
   const x = new XMLHttpRequest();
   x.open('POST', '/api/ria/datasets');
   const h = riaHeaders({'Content-Type': 'application/octet-stream', 'X-RIA-Filename': encodeURIComponent(file.name), 'X-RIA-Mime': file.type || ''});
   if(datasetId) h['X-RIA-Dataset'] = datasetId;
   Object.keys(h).forEach(k=>x.setRequestHeader(k, h[k]));
-  x.upload.onprogress = (e)=>{ if(e.lengthComputable){ S.upload.pct = e.loaded / e.total; const b = document.querySelector('.ria-bar i'); if(b) b.style.width = Math.round(S.upload.pct * 100) + '%'; } };
+  x.upload.onprogress = (e)=>{
+    if(!e.lengthComputable) return;
+    const pct = e.loaded / e.total;
+    if(turn) turn.pct = pct; else S.upload.pct = pct;
+    const b = document.querySelector(turn ? '.ria-bar i[data-up]' : '.ria-bar i'); if(b) b.style.width = Math.round(pct * 100) + '%';
+  };
   x.onload = ()=>{
     let j = {};
     try{ j = JSON.parse(x.responseText); }catch(e){}
-    if(x.status !== 200){ S.upload = {name: file.name, error: j.error || ('The upload failed (' + x.status + ').')}; riaDraw(); return; }
-    S.upload = {name: file.name, done: true, result: j};
+    if(x.status !== 200){
+      const err = j.error || ('The upload failed (' + x.status + ').');
+      if(turn){ turn.error = err; turn.content = err; } else S.upload = {name: file.name, error: err};
+      return done();
+    }
+    if(turn){ turn.result = j; turn.content = 'Read ' + file.name + '.'; } else S.upload = {name: file.name, done: true, result: j};
     if(j.dataset && !S.sel.includes(j.dataset.id)) S.sel = S.sel.concat([j.dataset.id]);
     if(datasetId && S.detail) riaOpenDataset(datasetId);
-    riaLoadDatasets();
+    riaLoadDatasets().then(done);
   };
-  x.onerror = ()=>{ S.upload = {name: file.name, error: 'The upload did not reach the server.'}; riaDraw(); };
+  x.onerror = ()=>{
+    const err = 'The upload did not reach the server.';
+    if(turn){ turn.error = err; turn.content = err; } else S.upload = {name: file.name, error: err};
+    done();
+  };
   x.send(file);
 }
-function riaIngestSummary(r){
+function riaIngestSummary(r, inChat){
   const t = (r.tables || [])[0];
   const parts = [];
   if(r.unchanged) parts.push('This file is identical to the latest version already kept — nothing new was stored.');
@@ -211,14 +248,17 @@ function riaIngestSummary(r){
   if(r.words) parts.push(`${r.words} words of text read.`);
   (r.notes || []).forEach(n=>parts.push(riaEsc(n)));
   const ch = r.changes;
+  const ask = inChat ? 'riaChatFollow' : 'riaChatFollow';
+  const tries = t ? ['Analyse this file and generate a report', 'Show the trend over time', 'Are there unusual values or data problems?'] : r.words ? ['Summarise this document and its sentiment'] : [];
   return `<div class="ria-ingest">${parts.map(p=>`<div>${p}</div>`).join('')}
     ${ch && ch.insights && ch.insights.length ? `<div class="ria-ingest-ch"><b>Compared with the previous version:</b><ul>${ch.insights.map(i=>`<li>${riaEsc(i.text)}</li>`).join('')}</ul></div>` : ''}
-    ${t ? `<div class="ria-ingest-ask">Try: ${['Analyse this file and generate a report', 'Show the trend over time', 'Are there unusual values or data problems?'].map(e=>`<button class="ria-chip" onclick="riaAsk(${riaEsc(JSON.stringify(e))})">${e}</button>`).join(' ')}</div>` : r.words ? `<div class="ria-ingest-ask"><button class="ria-chip" onclick="riaAsk('Summarise this document and its sentiment')">Summarise this document and its sentiment</button></div>` : ''}</div>`;
+    ${tries.length ? `<div class="ria-ingest-ask">${inChat ? 'Ask about it — or try: ' : 'Try: '}${tries.map(e=>`<button class="ria-chip" onclick="${ask}(${riaEsc(JSON.stringify(e))})">${riaEsc(e)}</button>`).join(' ')}</div>` : ''}</div>`;
 }
 
 /* ---------- the result ---------- */
-function riaResultHtml(r){
+function riaResultHtml(r, inChat){
   const S = riaState();
+  const ex = (S.explains || {})[r.id];
   const res = r.resolved || {};
   const chips = [r.table && ['Data', r.table], res.measure && ['Figure', res.measure], res.dim && ['Grouped by', res.dim], res.date && ['Date', res.date]].filter(Boolean);
   let chartN = 0, tableN = 0;
@@ -232,16 +272,16 @@ function riaResultHtml(r){
   const sources = r.sources || [];
   return `<section class="ria-result">
     <div class="card ria-answer ${r.insufficient && r.insufficient.length && !(r.blocks || []).some(b=>b.type === 'chart') ? 'insufficient' : ''}">
-      <div class="ria-answer-q">${riaEsc(r.question)}</div>
+      ${inChat ? '' : `<div class="ria-answer-q">${riaEsc(r.question)}</div>`}
       <div class="ria-answer-a">${riaEsc(r.answer || 'No answer could be computed.')}</div>
       ${chips.length ? `<div class="ria-resolved">${chips.map(([k, v])=>`<span><i>${k}</i> ${riaEsc(v)}</span>`).join('')}</div>` : ''}
       <div class="ria-actions">
         <a class="ria-btn sm" href="/api/ria/runs/${encodeURIComponent(r.id)}/report.html" target="_blank" rel="noopener" onclick="return riaDownload(event, this.href)">⬇ Report (HTML / print to PDF)</a>
         ${(r.blocks || []).some(b=>b.type === 'table') ? `<a class="ria-btn sm" href="/api/ria/runs/${encodeURIComponent(r.id)}/tables.csv" onclick="return riaDownload(event, this.href)">⬇ Tables (CSV)</a>` : ''}
-        ${typeof aiAvailable === 'function' && aiAvailable() ? `<button class="ria-btn sm" onclick="riaExplain('${riaEsc(r.id)}')" ${S.explain && S.explain.busy ? 'disabled' : ''}>✨ Explain with AI</button>` : ''}
+        ${typeof aiAvailable === 'function' && aiAvailable() ? `<button class="ria-btn sm" onclick="riaExplain('${riaEsc(r.id)}')" ${ex && ex.busy ? 'disabled' : ''}>✨ Explain with AI</button>` : ''}
       </div>
     </div>
-    ${S.explain && S.explain.run === r.id ? riaExplainHtml(S.explain) : (r.interpretation ? riaExplainHtml({text: r.interpretation}) : '')}
+    ${ex ? riaExplainHtml(ex) : (r.interpretation ? riaExplainHtml({text: r.interpretation}) : '')}
     ${blocks}
     ${(r.insights || []).length ? `<div class="card ria-sec"><h3>Findings</h3><ul class="ria-findings">${r.insights.map(i=>`<li><span class="ria-tag k-${riaEsc(i.kind)}">${riaEsc(RIA_TAG[i.kind] || i.kind)}</span>${riaEsc(i.text)}</li>`).join('')}</ul></div>` : ''}
     ${(r.recommendations || []).length ? `<div class="card ria-sec"><h3>Suggested next steps</h3><p class="ria-note">Derived by rule from the findings above — review them before acting.</p><ul>${r.recommendations.map(x=>`<li>${riaEsc(x)}</li>`).join('')}</ul></div>` : ''}
@@ -252,7 +292,7 @@ function riaResultHtml(r){
         ${s.rows !== undefined && s.rows !== null ? ` · ${s.rows} rows` : ''}${s.version ? ' · ' + riaEsc(s.version) : ''}${s.filename ? ' · ' + riaEsc(s.filename) : ''}
         ${s.retrievedAt ? ` · ${s.kind === 'external' ? 'retrieved' : s.kind === 'upload' ? 'uploaded' : 'read'} ${riaEsc(riaWhen(s.retrievedAt))}` : ''}${s.url ? ` · <a href="${riaEsc(s.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}${s.cleaning ? ' · ' + riaEsc(s.cleaning) : ''}${s.note ? `<div class="ria-note">${riaEsc(s.note)}</div>` : ''}</li>`).join('')}</ul></details>` : ''}
     </div>
-    ${(r.followups || []).length ? `<div class="ria-follow"><span>Ask next:</span>${r.followups.map(f=>`<button class="ria-chip" onclick="riaAsk(${riaEsc(JSON.stringify(f))})">${riaEsc(f)}</button>`).join('')}</div>` : ''}
+    ${(r.followups || []).length ? `<div class="ria-follow"><span>Ask next:</span>${r.followups.map(f=>`<button class="ria-chip" onclick="riaChatFollow(${riaEsc(JSON.stringify(f))})">${riaEsc(f)}</button>`).join('')}</div>` : ''}
     <div class="ria-foot">Run ${riaEsc(r.id)} · ${riaEsc(riaWhen(r.created))} · ${r.ms || 0} ms</div>
   </section>`;
 }
@@ -285,16 +325,18 @@ function riaDownload(ev, href){
 }
 async function riaExplain(rid){
   const S = riaState();
-  S.explain = {run: rid, busy: true};
-  riaDraw();
+  S.explains = S.explains || {};
+  S.explains[rid] = {busy: true};
+  const redraw = ()=>{ if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw(); };
+  redraw();
   try{
     const st = typeof aiRefreshStatus === 'function' ? await aiRefreshStatus(true) : {connectors: []};
     const conn = (st.connectors || []).find(c=>c.usable);
     if(!conn) throw new Error(typeof aiBlockedReason === 'function' ? aiBlockedReason() : 'No AI connector is available.');
     const j = await riaApi('POST', '/api/ria/runs/' + encodeURIComponent(rid) + '/explain', {connector: conn.id});
-    S.explain = {run: rid, text: j.text, connector: j.connector};
-  }catch(e){ S.explain = {run: rid, error: e.message}; }
-  riaDraw();
+    S.explains[rid] = {text: j.text, connector: j.connector};
+  }catch(e){ S.explains[rid] = {error: e.message}; }
+  redraw();
 }
 function riaExplainHtml(x){
   if(x.busy) return `<div class="card ria-ai"><span class="ria-spin"></span> The AI model is reading the computed results…</div>`;
@@ -514,7 +556,12 @@ function riaDatasetsHtml(){
       <td class="ria-acts"><button class="ria-btn sm" onclick="riaUseDataset('${d.id}')">Ask about it</button>
         <button class="ria-btn sm ghost" onclick="riaOpenDataset('${d.id}')">Versions</button></td></tr>`).join('')}</tbody></table></div>`}</div>`;
 }
-function riaUseDataset(id){ const S = riaState(); if(!S.sel.includes(id)) S.sel = S.sel.concat([id]); S.tab = 'ask'; riaDraw(); }
+/* "Ask about it": the file is attached to the chat, and the chat is where you ask. */
+function riaUseDataset(id){
+  const S = riaState();
+  if(!S.sel.includes(id)) S.sel = S.sel.concat([id]);
+  riaBackToChat();
+}
 async function riaOpenDataset(id){
   const S = riaState();
   try{ S.detail = await riaApi('GET', '/api/ria/datasets/' + encodeURIComponent(id)); S.detail.cmp = null; }catch(e){ riaToast(e.message); }
@@ -584,10 +631,15 @@ function riaHistoryHtml(){
       <td>${riaEsc((r.intents || []).join(', '))}</td><td>${riaEsc((r.sources || []).join(', '))}</td>
       <td class="ria-acts"><button class="ria-btn sm" onclick="riaOpenRun('${r.id}')">Open</button></td></tr>`).join('')}</tbody></table></div>`}</div>`;
 }
+/* A past analysis, brought back into the chat. */
 async function riaOpenRun(id){
-  const S = riaState();
-  try{ S.result = await riaApi('GET', '/api/ria/runs/' + encodeURIComponent(id)); S.q = S.result.question || S.q; S.tab = 'ask'; S.explain = null; }catch(e){ riaToast(e.message); }
-  riaDraw();
+  try{
+    const r = await riaApi('GET', '/api/ria/runs/' + encodeURIComponent(id));
+    ai.turns.push({role: 'user', content: r.question});
+    ai.turns.push({role: 'assistant', kind: 'ria', result: r, question: r.question, content: r.answer || ''});
+    ai.wide = true;
+    riaBackToChat();
+  }catch(e){ riaToast(e.message); }
 }
 
 /* ---------- Models ---------- */

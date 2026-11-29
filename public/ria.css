@@ -173,3 +173,18 @@ html.dark .ria-src.k-internal{color:var(--info)}
 @media print{
   .ria-tabs,.ria-ask,.ria-actions,.ria-follow,.ria-chart-head button{display:none !important}
 }
+
+/* In the RIA AI chat: a result is a card across the conversation's width. */
+.ria.in-chat{width:100%}
+.ria.in-chat .ria-result{gap:10px}
+.ria.in-chat .ria-answer{padding:12px 14px}
+.ria.in-chat .ria-answer-a{font-size:14.5px}
+.ria.in-chat .ria-sec,.ria.in-chat .ria-chart,.ria.in-chat .ria-tablecard{padding:10px 12px}
+.ria.in-chat .ria-kpis{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.ria.in-chat .ria-kpi b{font-size:16px}
+.ria.in-chat .ria-two{grid-template-columns:1fr}
+.ria.in-chat .ria-ingest{margin-top:0;background:var(--card)}
+.ria-attached{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:6px 14px 0;font-size:12px;color:var(--muted)}
+.ria-attached:empty{display:none}
+.ria-viewhead{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.ria-viewhead b{font-size:15px}

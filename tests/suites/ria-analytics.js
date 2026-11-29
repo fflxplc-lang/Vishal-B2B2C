@@ -10,9 +10,10 @@
      on Own scope analyses only their own records, and only from modules
      their role may view;
    · only an administrator approves external sources or reads the log;
-   · the RIA AI button: no separate page — the panel's Analyse tab, a
-     question asked, the answer with its chart (and table view), the
-     History and Datasets tabs, and back to the chat. */
+   · one chat behind the RIA AI button, no tabs: a data question typed in
+     the chat is answered with its chart (and table view) in the
+     conversation; a file attached with 📎 is read and then asked about;
+     the ⋯ menu opens past analyses and files, and comes back to the chat. */
 const http = require('http');
 const {suite, PORT} = require('../lib/harness');
 
@@ -181,33 +182,51 @@ suite(async t => {
     return rows.length + ' entries';
   });
 
-  await t.step('the RIA AI panel: Analyse tab, a question, the answer with chart, table view, history, datasets, back to chat', async () => {
+  await t.step('one chat: a data question answered with a chart in the conversation, a file by 📎, the ⋯ menu and back', async () => {
     await t.home();
     const separate = await t.eval(() => NAV_GROUPS.some(g => (g.items || []).includes('ria')));
     if(separate) throw new Error('RIA analysis has a page of its own in the sidebar');
     await t.eval(() => aiTogglePanel());
-    await t.page.waitForSelector('.ai-panel .ai-tabs button[data-tab="ask"]');
-    await t.page.click('.ai-tabs button[data-tab="ask"]');
-    await t.page.waitForSelector('.ai-panel.wide #riaRoot .ria-qrow textarea');
-    await t.page.fill('#riaQ', 'Show business performance for the last 24 months by product');
-    await t.page.click('.ria-qrow .ria-btn');
-    await t.page.waitForSelector('.ria-result .ria-answer-a', {timeout: 60000});
-    const shown = await t.eval(() => ({answer: document.querySelector('.ria-answer-a').textContent, charts: document.querySelectorAll('.ria-result .ria-chart svg').length,
-      sources: document.querySelector('.ria-sources') && document.querySelector('.ria-sources').textContent}));
+    await t.page.waitForSelector('.ai-panel #aiInput:not([disabled])');
+    if(await t.page.$('.ai-tabs')) throw new Error('the panel still has tabs');
+    // A data question, typed in the chat.
+    await t.page.fill('#aiInput', 'Show business performance for the last 24 months by product');
+    await t.page.keyboard.press('Enter');
+    await t.page.waitForSelector('.ai-turns .ria-turn .ria-answer-a', {timeout: 60000});
+    const shown = await t.eval(() => ({answer: document.querySelector('.ria-turn .ria-answer-a').textContent, charts: document.querySelectorAll('.ria-turn .ria-chart svg').length,
+      sources: (document.querySelector('.ria-turn .ria-sources') || {}).textContent || '', wide: document.querySelector('.ai-panel').classList.contains('wide'),
+      asked: [...document.querySelectorAll('.ai-me .ai-bubble')].map(b => b.textContent)}));
     if(!shown.charts) throw new Error('no chart drawn: ' + shown.answer);
-    if(!/BOSS data/.test(shown.sources || '')) throw new Error('data used not shown');
-    await t.page.click('.ria-chart .ria-chart-head button');
-    const tableView = await t.eval(() => !!document.querySelector('.ria-chart .ria-chart-body table'));
-    if(!tableView) throw new Error('table view did not open');
-    await t.page.click('.ai-tabs button[data-tab="history"]');
+    if(!/BOSS data/.test(shown.sources)) throw new Error('data used not shown');
+    if(!shown.wide) throw new Error('the panel did not widen for the chart');
+    if(!shown.asked.includes('Show business performance for the last 24 months by product')) throw new Error('the question is not in the conversation');
+    await t.page.click('.ria-turn .ria-chart .ria-chart-head button');
+    if(!(await t.eval(() => !!document.querySelector('.ria-turn .ria-chart-body table')))) throw new Error('table view did not open');
+    // A file, attached in the chat, then asked about.
+    const fs = require('fs'), os = require('os'), path = require('path');
+    const f = path.join(os.tmpdir(), 'ria-chat-' + PORT + '.csv');
+    fs.writeFileSync(f, 'Month,Region,Sales\n' + Array.from({length: 24}, (_, i) => `${String(i % 12 + 1).padStart(2, '0')}/01/${2024 + Math.floor(i / 12)},${['North', 'South'][i % 2]},${1000 + i * 37}`).join('\n'));
+    await t.page.setInputFiles('.ai-attach input[type=file]', f);
+    await t.page.waitForSelector('.ria-turn .ria-ingest', {timeout: 30000});
+    const chip = await t.eval(() => (document.getElementById('riaAttached') || {}).textContent || '');
+    if(!/ria-chat/.test(chip)) throw new Error('the file is not attached: ' + chip);
+    await t.page.click('.ria-turn .ria-ingest .ria-chip');
+    await t.page.waitForFunction(() => document.querySelectorAll('.ai-turns .ria-turn .ria-answer-a').length >= 2, null, {timeout: 60000});
+    const used = await t.eval(() => { const s = document.querySelectorAll('.ria-turn .ria-sources'); return s[s.length - 1].textContent; });
+    if(!/Uploaded file/.test(used)) throw new Error('the follow-up did not use the file: ' + used);
+    // The ⋯ menu: past analyses and files, each with a way back.
+    await t.page.click('.ai-menu summary');
+    await t.page.click('.ai-menu-list button:nth-child(2)');
     await t.page.waitForFunction(() => document.querySelectorAll('.ria-body tbody tr').length >= 3, null, {timeout: 15000});
-    await t.page.click('.ai-tabs button[data-tab="datasets"]');
+    await t.page.click('.ria-viewhead button');
+    await t.page.waitForSelector('#aiInput');
+    await t.page.click('.ai-menu summary');
+    await t.page.click('.ai-menu-list button:nth-child(1)');
     await t.page.waitForFunction(() => /branch-sales/.test(document.querySelector('.ria-body').textContent), null, {timeout: 15000});
-    await t.eval(() => riaOpenDataset(riaState().ds[0].id));
-    await t.page.waitForFunction(() => /Versions/.test(document.querySelector('.ria-body').textContent) && document.querySelectorAll('.ria-body tbody tr').length >= 2, null, {timeout: 15000});
-    await t.page.click('.ai-tabs button[data-tab="chat"]');
-    const chat = await t.eval(() => ({wide: document.querySelector('.ai-panel').classList.contains('wide'), input: !!document.getElementById('aiInput')}));
-    if(chat.wide || !chat.input) throw new Error('back to chat: ' + JSON.stringify(chat));
-    return shown.charts + ' chart(s); ' + shown.answer.slice(0, 70) + '…';
+    await t.page.click('.ria-viewhead button');
+    const back = await t.eval(() => document.querySelectorAll('.ai-turns .ria-turn').length);
+    if(back < 3) throw new Error('the conversation was lost: ' + back + ' cards');
+    try { fs.unlinkSync(f); } catch(e) {}
+    return shown.charts + ' chart(s) in the chat; file attached and analysed; menu and back';
   });
 });
