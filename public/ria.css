@@ -188,3 +188,47 @@ html.dark .ria-src.k-internal{color:var(--info)}
 .ria-attached:empty{display:none}
 .ria-viewhead{display:flex;align-items:center;gap:12px;margin-bottom:12px}
 .ria-viewhead b{font-size:15px}
+
+/* The advisor: the client in context, recommendations, the review record. */
+.ria-clientbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 14px 0;font-size:12px}
+.ria-search{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font-size:13.5px;margin-bottom:10px}
+.ria-clients{display:flex;flex-direction:column;gap:4px;max-height:60vh;overflow:auto}
+.ria-client{display:flex;justify-content:space-between;gap:10px;text-align:left;padding:9px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--card);color:var(--text);cursor:pointer;font-family:inherit;font-size:13px}
+.ria-client:hover{border-color:var(--navy-2)}
+.ria-client span{color:var(--muted);font-size:12px}
+.ria-recs .ria-rec{border:1px solid var(--line);border-radius:var(--radius-sm);margin:6px 0;background:var(--card)}
+.ria-rec.rej{opacity:.55}
+.ria-rec > summary{display:grid;grid-template-columns:auto 1fr auto auto auto;gap:10px;align-items:center;padding:9px 12px;cursor:pointer;list-style:none}
+.ria-rec > summary::-webkit-details-marker{display:none}
+.ria-rec-p{display:flex;flex-direction:column;min-width:0}
+.ria-rec-p i{font-style:normal;font-size:11.5px;color:var(--muted)}
+.ria-rec-p small,.ria-rec-n small{font-size:11px;color:var(--muted)}
+.ria-rec-n{text-align:right;font-variant-numeric:tabular-nums;display:flex;flex-direction:column}
+.ria-act{font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;white-space:nowrap;letter-spacing:.3px}
+.ria-act.t-ok{background:rgba(4,120,87,.12);color:var(--ok)}
+.ria-act.t-warn{background:rgba(180,83,9,.12);color:var(--warn)}
+.ria-act.t-danger{background:rgba(185,28,28,.12);color:var(--danger)}
+.ria-act.t-info{background:rgba(30,107,133,.12);color:var(--info)}
+.ria-act.t-neutral{background:var(--edge);color:var(--text)}
+.ria-rec-c{font-size:11px;font-weight:700;color:var(--muted)}
+.ria-rec-c.c-High{color:var(--ok)}.ria-rec-c.c-Low{color:var(--warn)}
+.ria-rec-body{padding:4px 14px 12px;font-size:13px;border-top:1px dashed var(--line)}
+.ria-rec-body ul{margin:6px 0 6px 18px;padding:0}
+.ria-rec-kv{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin:6px 0}
+.ria-stages td{font-size:12px}
+.ria-st{font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;background:var(--edge)}
+.ria-st.s-pass{color:var(--ok)}.ria-st.s-fail{color:var(--danger)}.ria-st.s-needsdata{color:var(--muted)}
+.ria-rec-edit{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.ria-rec-edit label{display:flex;flex-direction:column;font-size:11.5px;color:var(--muted);gap:2px}
+.ria-rec-edit label.w{flex:1;min-width:180px}
+.ria-rec-edit select,.ria-rec-edit input{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px}
+.ria-status{font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:var(--pill);background:var(--edge);white-space:nowrap}
+.ria-status.s-PendingInternalApproval{background:rgba(180,83,9,.12);color:var(--warn)}
+.ria-status.s-InternallyApproved,.ria-status.s-Modified,.ria-status.s-ClientAccepted,.ria-status.s-Executed{background:rgba(4,120,87,.12);color:var(--ok)}
+.ria-status.s-Rejected,.ria-status.s-ClientDeclined{background:rgba(185,28,28,.1);color:var(--danger)}
+.ria-sev{font-size:10.5px;font-weight:800;text-transform:uppercase;padding:1px 6px;border-radius:4px;background:var(--edge)}
+.ria-sev.v-high{color:var(--danger)}.ria-sev.v-medium{color:var(--warn)}
+.ria-lab{display:flex;flex-direction:column;font-size:11.5px;color:var(--muted);gap:2px}
+.ria-lab input{width:120px;flex:none}
+.ria-num{width:90px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}
+@media (max-width:620px){ .ria-rec > summary{grid-template-columns:auto 1fr;}.ria-rec-n,.ria-rec-c{grid-column:2} }

@@ -24,6 +24,7 @@ from .engine import Engine
 from .util import jsonable
 
 ENGINE = None
+ADVISOR = None
 TOKEN = os.environ.get('RIA_TOKEN', '')
 LOCK = threading.Semaphore(4)        # analyses run at most four at a time
 
@@ -52,7 +53,18 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         if n > limit:
             raise ingest.IngestError('Too large.')
+        self._read = True
         return self.rfile.read(n) if n else b''
+
+    def _drain(self):
+        """Node keeps connections open: a body nobody read would be taken for
+        the next request on the same connection, so it is always consumed."""
+        if getattr(self, '_read', False):
+            return
+        n = int(self.headers.get('Content-Length') or 0)
+        if 0 < n <= 200 * 1024 * 1024:
+            self.rfile.read(n)
+        self._read = True
 
     def _json(self):
         raw = self._body(200 * 1024 * 1024)
@@ -73,7 +85,22 @@ class Handler(BaseHTTPRequestHandler):
     def admin(self):
         return self.headers.get('X-RIA-Admin') == '1'
 
+    @property
+    def uname(self):
+        return urllib.parse.unquote(self.headers.get('X-RIA-User-Name', '')) or self.user
+
+    @property
+    def approver(self):
+        return self.headers.get('X-RIA-Approver') == '1'
+
     def _route(self, method):
+        self._read = False          # one handler serves every request on a kept-alive connection
+        try:
+            self._route_inner(method)
+        finally:
+            self._drain()
+
+    def _route_inner(self, method):
         u = urllib.parse.urlparse(self.path)
         parts = [p for p in u.path.split('/') if p]
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
@@ -210,6 +237,9 @@ class Handler(BaseHTTPRequestHandler):
                 r['interpretationBy'] = str(b.get('connector') or '')[:40]
                 st.save_run(r.get('owner'), r['question'], {k: v for k, v in r.items() if k != 'owner'})
                 return self._send(200, {'ok': True})
+        # ---- the financial advisor (ria/advisor) ----------------------------------------
+        if parts[:1] in (['advise'], ['advice'], ['alerts'], ['monitor'], ['evaluate'], ['evaluation'], ['rules'], ['market'], ['assumptions']):
+            return self._advisor(m, parts, q)
         if parts == ['models'] and m == 'GET':
             return self._send(200, {'models': [x for x in st.models() if self._may_model(x)]})
         if parts == ['retrain'] and m == 'POST':
@@ -238,8 +268,115 @@ class Handler(BaseHTTPRequestHandler):
         return self._err(404, 'not found')
 
 
+def _advisor_routes(self, m, parts, q):
+    A, flow = ADVISOR, ADVISOR.flow
+    if parts == ['advise'] and m == 'POST':
+        b = self._json()
+        question = str(b.get('question') or '').strip()[:1000]
+        if not question:
+            return self._err(400, 'Ask a question.')
+        return self._send(200, dict(A.answer(self.user, question, b.get('bundle'), b.get('policy'), b.get('options')), ok=True))
+    if parts == ['advice'] and m == 'POST':
+        b = self._json()
+        run = ENGINE.store.run(str(b.get('run') or ''))
+        if not run or (run.get('owner') != self.user and not self.admin):
+            raise PermissionError('No such analysis.')
+        payload = run.get('advice_payload')
+        if not payload:
+            return self._err(400, 'That answer holds no recommendations to save.')
+        payload = dict(payload, question=run.get('question'), run=run.get('id'), blocks=run.get('blocks'), answer=run.get('answer'),
+                       warnings=run.get('warnings'), calculations=run.get('calculations'), sources=run.get('sources'))
+        c = run.get('client') or {}
+        aid = flow.create(c.get('id') or b.get('client_id'), c.get('name') or b.get('client_name'), c.get('scope') or 'client', b.get('member_ids') or [],
+                          self.user, self.uname, payload, payload.get('rules_version'))
+        rec = flow.get(aid)
+        if b.get('submit'):
+            rec = flow.act(aid, 'submit', self.user, self.uname, b.get('note') or 'Sent for internal approval')
+        return self._send(200, {'ok': True, 'advice': rec})
+    if parts == ['advice', 'list'] and m == 'POST':
+        b = self._json()
+        ids = b.get('client_ids')
+        return self._send(200, {'advice': flow.list(None if (ids is None and self.admin) else (ids or []), b.get('status'))})
+    if len(parts) == 2 and parts[0] == 'advice' and m == 'GET':
+        rec = flow.get(parts[1])
+        if not rec:
+            raise PermissionError('No such recommendation.')
+        return self._send(200, {'advice': rec})
+    if len(parts) == 3 and parts[0] == 'advice' and parts[2] == 'act' and m == 'POST':
+        b = self._json()
+        try:
+            rec = flow.act(parts[1], str(b.get('action') or ''), self.user, self.uname, b.get('note') or '', may_approve=self.approver,
+                           is_admin=self.admin, decisions=b.get('decisions'))
+        except KeyError:
+            raise PermissionError('No such recommendation.')
+        except ValueError as e:
+            return self._err(422, str(e))
+        return self._send(200, {'ok': True, 'advice': rec})
+    if parts == ['alerts', 'list'] and m == 'POST':
+        b = self._json()
+        ids = b.get('client_ids')
+        return self._send(200, {'alerts': flow.alerts(None if (ids is None and self.admin) else (ids or []), bool(b.get('resolved')))})
+    if len(parts) == 3 and parts[0] == 'alerts' and parts[2] == 'resolve' and m == 'POST':
+        flow.resolve_alert(parts[1])
+        return self._send(200, {'ok': True})
+    if parts == ['monitor'] and m == 'POST':
+        b = self._json()
+        return self._send(200, {'ok': True, 'alerts': A.monitor(b.get('bundle') or {}, b.get('policy'), b.get('client_name') or '')})
+    if parts == ['monitor', 'clients'] and m == 'GET':
+        rows = flow.list(None, None, 5000)
+        return self._send(200, {'clients': sorted({r['client_id'] for r in rows if r['client_id'] and r['status'] not in ('Rejected', 'Client Declined')})})
+    if parts == ['evaluate'] and m == 'POST':
+        if not self.admin and not self.approver:
+            raise PermissionError('Only an approver or administrator runs the evaluation.')
+        n = flow.evaluate(A.market, int(q.get('min_days', 90)))
+        return self._send(200, {'ok': True, 'evaluated': n, 'evaluation': flow.evaluation()})
+    if parts == ['evaluation'] and m == 'GET':
+        return self._send(200, {'evaluation': flow.evaluation(), 'rules': flow.rules_history()})
+    if parts == ['rules'] and m == 'POST':
+        if not self.admin:
+            raise PermissionError('Only an administrator changes the rule thresholds.')
+        b = self._json()
+        try:
+            v = flow.save_rules(b.get('rules') or {}, self.uname, b.get('note') or '')
+        except ValueError as e:
+            return self._err(422, str(e))
+        return self._send(200, {'ok': True, 'version': v, 'rules': flow.rules_history()})
+    if parts == ['market', 'status'] and m == 'GET':
+        return self._send(200, A.market.status())
+    if parts == ['market', 'refresh'] and m == 'POST':
+        if not self.admin:
+            raise PermissionError('Only an administrator refreshes market data by hand.')
+        return self._send(200, A.market.refresh_amfi(force=True))
+    if parts == ['assumptions'] and m == 'GET':
+        return self._send(200, {'assumptions': A.market.assumptions()})
+    if parts == ['assumptions'] and m == 'POST':
+        if not self.admin:
+            raise PermissionError('Only an administrator changes the assumptions.')
+        b = self._json()
+        try:
+            A.market.set_assumption(str(b.get('key')), b.get('value'), b.get('source'), b.get('as_of'), self.uname)
+        except (KeyError, ValueError, TypeError):
+            return self._err(422, 'That is not an assumption RIA keeps, or the value is not a number.')
+        return self._send(200, {'ok': True, 'assumptions': A.market.assumptions()})
+    return self._err(404, 'not found')
+
+
+Handler._advisor = _advisor_routes
+
+
+def _refresh_loop():
+    """AMFI publishes once a business day: read it every six hours while RIA runs."""
+    import time as _t
+    while True:
+        try:
+            ADVISOR.market.refresh_amfi()
+        except Exception:
+            traceback.print_exc()
+        _t.sleep(6 * 3600)
+
+
 def main(argv=None):
-    global ENGINE, TOKEN
+    global ENGINE, TOKEN, ADVISOR
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=0)
     ap.add_argument('--host', default='127.0.0.1')
@@ -251,6 +388,10 @@ def main(argv=None):
         return 2
     os.makedirs(a.data, exist_ok=True)
     ENGINE = Engine(a.data)
+    from .advisor.engine import Advisor
+    ADVISOR = Advisor(a.data, ENGINE.store)
+    if os.environ.get('RIA_MARKET_REFRESH', '1') != '0':
+        threading.Thread(target=_refresh_loop, daemon=True).start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     # Node reads the port from this line.

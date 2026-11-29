@@ -216,12 +216,12 @@ suite(async t => {
     if(!/Uploaded file/.test(used)) throw new Error('the follow-up did not use the file: ' + used);
     // The ⋯ menu: past analyses and files, each with a way back.
     await t.page.click('.ai-menu summary');
-    await t.page.click('.ai-menu-list button:nth-child(2)');
+    await t.page.click('.ai-menu-list button:has-text("Past analyses")');
     await t.page.waitForFunction(() => document.querySelectorAll('.ria-body tbody tr').length >= 3, null, {timeout: 15000});
     await t.page.click('.ria-viewhead button');
     await t.page.waitForSelector('#aiInput');
     await t.page.click('.ai-menu summary');
-    await t.page.click('.ai-menu-list button:nth-child(1)');
+    await t.page.click('.ai-menu-list button:has-text("My files")');
     await t.page.waitForFunction(() => /branch-sales/.test(document.querySelector('.ria-body').textContent), null, {timeout: 15000});
     await t.page.click('.ria-viewhead button');
     const back = await t.eval(() => document.querySelectorAll('.ai-turns .ria-turn').length);

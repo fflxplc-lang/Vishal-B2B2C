@@ -67,7 +67,11 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     let proc;
     try {
       proc = spawn(PY, ['-m', 'ria.server', '--port', '0', '--data', DATA], {
-        cwd: ROOT, env: Object.assign({}, process.env, { RIA_TOKEN: token, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' }),
+        cwd: ROOT, env: Object.assign({}, process.env, { RIA_TOKEN: token, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' },
+          // The advisor reads the same market feeds as the CRM's live NAVs and prices.
+          process.env.CRM_NAV_URL && !process.env.RIA_NAV_URL ? { RIA_NAV_URL: process.env.CRM_NAV_URL } : {},
+          process.env.CRM_MARKET_URL && !process.env.RIA_MARKET_URL ? { RIA_MARKET_URL: process.env.CRM_MARKET_URL } : {},
+          process.env.CRM_NAV_HISTORY_URL && !process.env.RIA_NAV_HISTORY_URL ? { RIA_NAV_HISTORY_URL: process.env.CRM_NAV_HISTORY_URL } : {}),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (e) { return failed('could not start ' + PY + ': ' + e.message); }
@@ -127,7 +131,10 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     return ready().then(() => new Promise((resolve, reject) => {
       const body = opts.raw ? opts.raw : (opts.json !== undefined ? Buffer.from(JSON.stringify(opts.json)) : null);
       const headers = Object.assign({ 'X-RIA-Token': token }, opts.headers || {});
-      if (opts.who) { headers['X-RIA-User'] = encodeURIComponent(opts.who.id); headers['X-RIA-Admin'] = opts.who.admin ? '1' : '0'; }
+      if (opts.who) {
+        headers['X-RIA-User'] = encodeURIComponent(opts.who.id); headers['X-RIA-Admin'] = opts.who.admin ? '1' : '0';
+        headers['X-RIA-User-Name'] = encodeURIComponent(opts.who.name || ''); headers['X-RIA-Approver'] = opts.who.approver ? '1' : '0';
+      }
       if (body) { headers['Content-Length'] = body.length; if (!headers['Content-Type']) headers['Content-Type'] = 'application/json'; }
       const req = http.request({ host: '127.0.0.1', port: svc.port, method, path: p, headers, timeout: opts.timeout || 180000 }, (res) => {
         const chunks = [];
@@ -155,7 +162,10 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const admin = p.kind === 'admin' || (p.kind === 'partner' && !!p.unrestricted);
     const allowed = admin || !!(m.adminFlags && m.adminFlags.useAiAssistant);
     if (!allowed) return { error: 403 };
-    return { user, p, admin, member: m, id: 'u' + user.id, name: m.name || user.name || user.email || ('user ' + user.id) };
+    /* Who may approve a recommendation: the same people who approve an asset
+       allocation (an administrator, or "Approve Allocations"). */
+    const approver = admin || !!(m.adminFlags && m.adminFlags.approveAllocations);
+    return { user, p, admin, approver, member: m, id: 'u' + user.id, name: m.name || user.name || user.email || ('user ' + user.id) };
   }
   function gate(req, res) {
     const w = who(req);
@@ -385,6 +395,279 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
       const rows = (err ? '' : text).split('\n').filter(Boolean).slice(-500).reverse().map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean);
       res.set('Cache-Control', 'no-store').json({ rows });
     });
+  });
+
+  /* =========================================================================
+     THE FINANCIAL ADVISOR (ria/advisor): a client's or a family's portfolio,
+     goals and plan, the firm's policy, market data, and the review record.
+     ========================================================================= */
+  let POLICY = null;
+  try { POLICY = require('./public/boss-policy.js'); } catch (e) { console.error('[ria] the investment policy could not be read:', e.message); }
+  function policyData() {
+    const cfg = (storeValueSafe('config') || {});
+    const P = POLICY || {};
+    return { policy: P.BOSS_POLICY || [], cats: P.LEXI_CATS || [], catOfLine: P.LEXI_CAT_OF_LINE || {}, notRecommended: P.LEXI_NOT_RECOMMENDED || [],
+      target: P.LEXI_TARGET || null, zones: P.LEXI_ZONES || [], aliases: (P.LEXI_ALIAS || []).map((a) => [a[0].source, a[1]]),
+      drop: P.LEXI_DROP ? Array.from(P.LEXI_DROP) : null, zone: cfg.marketZone || null };
+  }
+  function storeValueSafe(key) {
+    const raw = rawStore(key);
+    if (raw === undefined) return null;
+    try { return JSON.parse(raw); } catch (e) { return null; }
+  }
+  const clientName = (c) => (c && (c.cmsName || [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || c.name)) || 'Client';
+  function visibleClients(w) { return mayReadModule(w, 'clients') ? visibleRows(w, 'clients') : []; }
+  function ageOf(dob) {
+    const d = new Date(dob);
+    if (!dob || isNaN(d)) return null;
+    const n = new Date();
+    let a = n.getFullYear() - d.getFullYear();
+    if (n.getMonth() < d.getMonth() || (n.getMonth() === d.getMonth() && n.getDate() < d.getDate())) a--;
+    return a >= 0 && a < 120 ? a : null;
+  }
+  const n2 = (v) => { const x = parseFloat(String(v == null ? '' : v).replace(/[,₹\s]/g, '')); return isFinite(x) ? x : 0; };
+  /* The financial plan's inputs (record.formData[type]: dotted keys), as rows. */
+  function planOf(rec, lead) {
+    const pick = (r) => {
+      const fd = r && r.formData && typeof r.formData === 'object' ? r.formData : null;
+      if (!fd) return null;
+      const rounds = Array.isArray(r.planRounds) ? r.planRounds : [];
+      const type = (rounds.length && rounds[rounds.length - 1].type) || Object.keys(fd)[0];
+      return fd[type] || fd[Object.keys(fd)[0]] || null;
+    };
+    const held = pick(rec) || pick(lead);
+    if (!held) return null;
+    const rows = {};
+    Object.keys(held).forEach((k) => {
+      const m = /^(expenses|loans|income|aspGoals|family|taxes|otherLiab|finAssets\.\w+|nonFin\.\w+)\.(\d+)\.(\w+)$/.exec(k);
+      if (!m) return;
+      ((rows[m[1]] = rows[m[1]] || [])[+m[2]] = rows[m[1]][+m[2]] || {})[m[3]] = held[k];
+    });
+    const list = (k) => (rows[k] || []).filter(Boolean);
+    const sumOf = (prefix) => Object.keys(rows).filter((k) => k.startsWith(prefix)).reduce((t, k) => t + list(k).reduce((u, r) => u + n2(r.value || r.amt || r.cv), 0), 0);
+    return {
+      income: list('income').map((r) => ({ desc: r.desc || '', gross: n2(r.gross) })),
+      expenses: list('expenses').map((r) => ({ desc: r.desc || '', mode: r.mode || 'Monthly', amt: n2(r.amt) })),
+      loans: list('loans').map((r) => ({ type: r.type || '', out: n2(r.out), emi: n2(r.emi), months: n2(r.months), rate: n2(r.rate) })),
+      dependents: list('family').slice(1).map((r) => ({ relation: r.relation || '', age: ageOf(r.dob) })),
+      goals: list('aspGoals').map((r) => ({ name: r.desc || r.type || 'Goal', year: n2(r.year) || null, pv: n2(r.pv), fromPlan: true })),
+      bank: list('finAssets.bank').reduce((t, r) => t + n2(r.value), 0),
+      assetsTotal: sumOf('finAssets.small') + sumOf('finAssets.other') + sumOf('nonFin.inv'),
+    };
+  }
+  /* One client, or their whole family: what the advisor may read, as this person sees it. */
+  function bundleFor(w, clientId, family) {
+    const clients = visibleClients(w);
+    const byId = new Map(clients.map((c) => [c.id, c]));
+    const c = byId.get(clientId);
+    if (!c) return null;
+    let members = [c], headId = c.id, hidden = 0;
+    if (family) {
+      headId = c.familyHeadLookup && byId.has(c.familyHeadLookup) ? c.familyHeadLookup : c.id;
+      const all = storeValueSafe('clients') || [];
+      const fam = all.filter((x) => x && !x.deletedAt && (x.id === headId || x.familyHeadLookup === headId));
+      members = fam.filter((x) => byId.has(x.id)).map((x) => byId.get(x.id));
+      hidden = fam.length - members.length;
+      if (!members.some((x) => x.id === c.id)) members.push(c);
+    }
+    const team = new Map(storeList('team').filter((t) => t && t.id).map((t) => [t.id, t.name || t.id]));
+    const leads = new Map(visibleRows(w, 'leads').map((l) => [l.id, l]));
+    const holdings = visibleRows(w, 'platformHoldings'), sips = visibleRows(w, 'platformSips');
+    const goals = visibleRows(w, 'clientGoals'), ins = visibleRows(w, 'insPolicies');
+    const out = members.map((m) => {
+      const lead = m.convertedFromLeadId ? leads.get(m.convertedFromLeadId) : null;
+      const plan = planOf(m, lead);
+      return {
+        id: m.id, name: clientName(m), isHead: m.id === headId, relation: m.id === headId ? 'Head' : (m.relationshipWithFamilyHead || 'Member'),
+        age: ageOf(m.dob), riskProfile: m.riskProfile || '', iseqScore: m.iseqScore || null, iseqCategory: m.iseqCategory || '',
+        fqScore: (lead && lead.fqScore) || m.fqScore || null, fqCategory: (lead && lead.fqCategory) || m.fqCategory || '',
+        annualIncome: n2(m.annualIncome), rm: team.get(m.rmName) || '',
+        holdings: holdings.filter((h) => h.clientId === m.id).map((h) => ({ id: h.id, platform: h.platform || '', product: h.product || '', schemeName: h.schemeName || '',
+          isin: h.isin || '', units: h.units || h.balanceUnits || h.unitBalance || null, invested: h.invested, current: h.current || h.currentValue || h.marketValue,
+          xirr: h.xirr, reportAsOn: h.reportAsOn || '', asOf: h.asOf || '', sleeves: h.sleeves || null })),
+        sips: sips.filter((x) => x.clientId === m.id).map((x) => ({ schemeName: x.schemeName || '', isin: x.isin || '', amount: x.amount, monthlyAmount: x.monthlyAmount,
+          frequency: x.frequency || '', status: x.status || '', startDate: x.startDate || '', endDate: x.endDate || '', invested: x.invested, current: x.current, platform: x.platform || '' })),
+        goals: goals.filter((g) => g.clientId === m.id).map((g) => ({ name: g.name || 'Goal', target: g.target, targetDate: g.targetDate || '', priority: g.priority || '' }))
+          .concat(plan ? plan.goals : []),
+        insurance: ins.filter((p) => p.clientId === m.id).map((p) => ({ category: p.insCategory || '', type: p.insLifeType || p.insHealthType || '', plan: p.insPlanName || '',
+          company: p.insCompany || '', sumAssured: p.insSumAssured, premium: p.insPremium, frequency: p.insPremiumFrequency || '', status: p.status || '' })),
+        plan,
+      };
+    });
+    return { scope: family ? 'family' : 'client', clientId: c.id, hiddenMembers: hidden, members: out };
+  }
+  function resolveClient(w, question, clientId) {
+    const clients = visibleClients(w);
+    if (clientId) return clients.find((c) => c.id === clientId) || null;
+    const q = ' ' + String(question || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ') + ' ';
+    const hits = clients.filter((c) => { const n = clientName(c).toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').trim(); return n.length > 3 && q.indexOf(' ' + n + ' ') >= 0; });
+    return hits.length === 1 ? hits[0] : null;
+  }
+  function familyInfo(clients, c) {
+    const head = c.familyHeadLookup || c.id;
+    const size = clients.filter((x) => x.id === head || x.familyHeadLookup === head).length;
+    return { familyHead: head, familySize: size };
+  }
+
+  app.get('/api/ria/clients', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    const q = String(req.query.q || '').toLowerCase().trim();
+    const clients = visibleClients(w);
+    const rows = clients.filter((c) => !q || clientName(c).toLowerCase().includes(q)).slice(0, 25)
+      .map((c) => Object.assign({ id: c.id, name: clientName(c), riskProfile: c.riskProfile || '' }, familyInfo(clients, c)));
+    res.set('Cache-Control', 'no-store').json({ clients: rows, total: clients.length });
+  });
+
+  app.post('/api/ria/advise', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    const b = req.body || {};
+    const question = String(b.question || '').trim().slice(0, 1000);
+    if (!question) return res.status(400).json({ error: 'Ask a question.' });
+    const c = resolveClient(w, question, b.clientId ? String(b.clientId) : '');
+    if (b.clientId && !c) return res.status(403).json({ error: 'That client is not within your access.' });
+    const family = !!b.family || /\b(family|parivar|household|combined)\b/i.test(question);
+    const bundle = c ? bundleFor(w, c.id, family) : null;
+    const t0 = Date.now();
+    call('POST', '/advise', { who: w, json: { question, bundle, policy: policyData(), options: b.options || {} }, timeout: 300000 }).then((r) => {
+      const j = jsonOf(r);
+      if (bundle && bundle.hiddenMembers && j && Array.isArray(j.warnings))
+        j.warnings.push(bundle.hiddenMembers + ' family member(s) are outside your access and are not included.');
+      audit(w, 'advise', { question: question.slice(0, 300), client: c ? c.id : null, clientName: c ? clientName(c) : null, scope: bundle ? bundle.scope : null,
+        members: bundle ? bundle.members.length : 0, run: j.id, ok: r.status === 200, ms: Date.now() - t0 });
+      if (r.status === 200) { j.client = c ? Object.assign({ id: c.id, name: clientName(c), scope: bundle.scope, members: bundle.members.map((m) => m.name) }) : null; return res.json(j); }
+      pass(res, r);
+    }, (e) => fail(res, e));
+  });
+
+  /* The review record. A record is visible to whoever may see its client. */
+  const visibleIds = (w) => (w.admin ? null : visibleClients(w).map((c) => c.id));
+  function checkAdvice(w, id) {
+    return call('GET', '/advice/' + encodeURIComponent(id), { who: w }).then((r) => {
+      if (r.status !== 200) return { r };
+      const a = jsonOf(r).advice;
+      const ids = visibleIds(w);
+      if (ids && a.client_id && ids.indexOf(a.client_id) < 0) return { forbidden: true };
+      return { a };
+    });
+  }
+  app.post('/api/ria/advice', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    const b = req.body || {};
+    call('GET', '/runs/' + id(b.run), { who: w }).then((r) => {
+      if (r.status !== 200) return pass(res, r);
+      const run = jsonOf(r);
+      const ids = visibleIds(w);
+      if (!run.client || !run.client.id || (ids && ids.indexOf(run.client.id) < 0)) return res.status(403).json({ error: 'That client is not within your access.' });
+      return call('POST', '/advice', { who: w, json: { run: run.id, submit: !!b.submit, note: String(b.note || '').slice(0, 500) } }).then((r2) => {
+        const j = jsonOf(r2);
+        audit(w, 'advice-save', { run: run.id, advice: j.advice && j.advice.id, client: run.client.id, submit: !!b.submit, ok: r2.status === 200 });
+        pass(res, r2);
+      });
+    }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/advice', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    call('POST', '/advice/list', { who: w, json: { client_ids: visibleIds(w), status: req.query.status || null } }).then((r) => pass(res, r), (e) => fail(res, e));
+  });
+  app.get('/api/ria/advice/:id', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    checkAdvice(w, req.params.id).then((x) => {
+      if (x.r) return pass(res, x.r);
+      if (x.forbidden) return res.status(403).json({ error: 'That client is not within your access.' });
+      res.set('Cache-Control', 'no-store').json({ advice: x.a, mayApprove: w.approver && (w.admin || x.a.created_by !== w.id), me: w.id });
+    }).catch((e) => fail(res, e));
+  });
+  app.post('/api/ria/advice/:id/act', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    const b = req.body || {};
+    checkAdvice(w, req.params.id).then((x) => {
+      if (x.r) return pass(res, x.r);
+      if (x.forbidden) return res.status(403).json({ error: 'That client is not within your access.' });
+      return call('POST', '/advice/' + id(req.params.id) + '/act', { who: w, json: { action: String(b.action || ''), note: String(b.note || '').slice(0, 1000),
+        decisions: b.decisions && typeof b.decisions === 'object' ? b.decisions : null } }).then((r) => {
+        const j = jsonOf(r);
+        audit(w, 'advice-' + String(b.action || ''), { advice: req.params.id, client: x.a.client_id, ok: r.status === 200, error: r.status === 200 ? undefined : j.error });
+        pass(res, r);
+      });
+    }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/alerts', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    call('POST', '/alerts/list', { who: w, json: { client_ids: visibleIds(w) } }).then((r) => pass(res, r), (e) => fail(res, e));
+  });
+  app.post('/api/ria/alerts/:id/resolve', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    call('POST', '/alerts/list', { who: w, json: { client_ids: visibleIds(w), resolved: true } }).then((r) => {
+      const a = (jsonOf(r).alerts || []).find((x) => x.id === req.params.id);
+      if (!a) return res.status(404).json({ error: 'No such alert.' });
+      return call('POST', '/alerts/' + id(req.params.id) + '/resolve', { who: w }).then((r2) => { audit(w, 'alert-resolve', { alert: req.params.id, client: a.client_id }); pass(res, r2); });
+    }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/advisor/dashboard', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    const ids = visibleIds(w);
+    Promise.all([call('POST', '/advice/list', { who: w, json: { client_ids: ids } }), call('POST', '/alerts/list', { who: w, json: { client_ids: ids } }),
+      call('GET', '/market/status', { who: w }), call('GET', '/assumptions', { who: w }),
+      (w.approver || w.admin) ? call('GET', '/evaluation', { who: w }) : Promise.resolve(null)]).then(([a, al, ms, as, ev]) => {
+      const advice = jsonOf(a).advice || [];
+      res.set('Cache-Control', 'no-store').json({ advice, alerts: jsonOf(al).alerts || [], market: jsonOf(ms), assumptions: jsonOf(as).assumptions || {},
+        evaluation: ev ? jsonOf(ev) : null, approver: w.approver, admin: w.admin, me: w.id,
+        pending: advice.filter((x) => x.status === 'Pending Internal Approval' && (w.admin || x.created_by !== w.id) && w.approver) });
+    }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/market', checkApiKey, proxy('GET', () => '/market/status'));
+  app.post('/api/ria/market/refresh', checkApiKey, adminOnly(proxy('POST', () => '/market/refresh', 'market-refresh')));
+  app.get('/api/ria/assumptions', checkApiKey, proxy('GET', () => '/assumptions'));
+  app.post('/api/ria/assumptions', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    if (!w.admin) return res.status(403).json({ error: 'Only an administrator changes the assumptions.' });
+    proxy('POST', () => '/assumptions', 'assumption-change')(req, res);
+  });
+  app.post('/api/ria/evaluate', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    if (!w.admin && !w.approver) return res.status(403).json({ error: 'Only an approver or administrator runs the evaluation.' });
+    proxy('POST', () => '/evaluate' + qs(req, ['min_days']), 'evaluate')(req, res);
+  });
+  app.get('/api/ria/evaluation', checkApiKey, proxy('GET', () => '/evaluation'));
+  app.post('/api/ria/rules', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    if (!w.admin) return res.status(403).json({ error: 'Only an administrator changes the rule thresholds.' });
+    proxy('POST', () => '/rules', 'rules-change')(req, res);
+  });
+
+  /* MONITORING: once a day, every client with a live recommendation is read
+     again (as an administrator would see them) for drift, policy changes,
+     goals coming due and reviews falling due; alerts go to whoever may see
+     that client. Run by hand from the advisor dashboard by an administrator. */
+  const SYSTEM = { p: { kind: 'admin', unrestricted: true }, admin: true, approver: false, member: {}, id: 'system', name: 'RIA monitoring' };
+  async function monitorAll() {
+    await ready();
+    const r = await call('GET', '/monitor/clients', { who: SYSTEM });
+    const ids = jsonOf(r).clients || [];
+    let alerts = 0;
+    for (const cid of ids) {
+      const bundle = bundleFor(SYSTEM, cid, true);
+      if (!bundle) continue;
+      const head = bundle.members.find((m) => m.isHead) || bundle.members[0];
+      const m = await call('POST', '/monitor', { who: SYSTEM, json: { bundle, policy: policyData(), client_name: head ? head.name : '' } });
+      alerts += (jsonOf(m).alerts || []).length;
+    }
+    audit(SYSTEM, 'monitor', { clients: ids.length, alerts });
+    return { clients: ids.length, alerts };
+  }
+  let lastMonitorDay = '';
+  if (!OFF && String(process.env.CRM_RIA_MONITOR || '').toLowerCase() !== 'off') {
+    setInterval(() => {
+      const ist = new Date(Date.now() + 330 * 60000), day = ist.toISOString().slice(0, 10);
+      if (day === lastMonitorDay || ist.getUTCHours() < 6) return;
+      lastMonitorDay = day;
+      monitorAll().catch((e) => console.error('[ria] monitoring:', e.message));
+    }, 60 * 60 * 1000).unref();
+  }
+  app.post('/api/ria/monitor/run', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    if (!w.admin) return res.status(403).json({ error: 'Only an administrator runs monitoring by hand.' });
+    monitorAll().then((r) => res.json(Object.assign({ ok: true }, r)), (e) => fail(res, e));
   });
 
   return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start };

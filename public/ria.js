@@ -59,10 +59,10 @@ function riaWhen(s){
    file; the ⋯ menu opens your files, past analyses, forecast models,
    external sources and (administrators) the activity log, each with a way
    straight back to the chat. */
-const RIA_VIEWS = [['datasets', '📁 My files'], ['history', '🕘 Past analyses'], ['models', '📈 Forecast models'], ['sources', '🌐 External sources'], ['log', '🧾 Activity log']];
+const RIA_VIEWS = [['client', '👤 Choose a client'], ['advisor', '🧭 Advisor dashboard'], ['advice', '📝 Recommendation review'], ['datasets', '📁 My files'], ['history', '🕘 Past analyses'], ['models', '📈 Forecast models'], ['sources', '🌐 External sources'], ['log', '🧾 Activity log']];
 function riaMenuItems(){
   const admin = !!(riaState().status || {}).admin;
-  return RIA_VIEWS.filter(([k])=>k !== 'log' || admin);
+  return RIA_VIEWS.filter(([k])=>(k !== 'log' || admin) && k !== 'advice');
 }
 /* One of the ⋯ views, drawn inside the panel by aiDrawPanel(). */
 function riaViewHtml(){
@@ -97,7 +97,8 @@ function riaHtml(){
   const admin = !!st.admin;
   const svc = st.state === 'failed' || st.state === 'off'
     ? `<div class="ria-alert warn"><b>The analysis engine is not running.</b> ${riaEsc(st.error || '')}${admin ? ' — the server needs Python with the packages in ria/requirements.txt (the deploy script installs them).' : ' Ask an administrator.'}</div>` : '';
-  return `${svc}<div class="ria-body">${({datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml}[S.tab] || riaDatasetsHtml)()}</div>`;
+  return `${svc}<div class="ria-body">${({datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml,
+    client: riaClientPickerHtml, advisor: riaAdvisorHtml, advice: riaAdviceHtml}[S.tab] || riaDatasetsHtml)()}</div>`;
 }
 /* Open one of the ⋯ views. */
 function riaTab(k){
@@ -109,6 +110,8 @@ function riaTab(k){
   if(k === 'sources') riaLoadSources();
   if(k === 'log') riaLoadAudit();
   if(k === 'datasets') riaLoadDatasets();
+  if(k === 'client') riaSearchClients(S.clientQ || '');
+  if(k === 'advisor') riaLoadAdvisor();
   if(typeof aiDrawPanel === 'function') aiDrawPanel();
 }
 
@@ -131,6 +134,259 @@ function riaWantsAnalysis(q, chatModel){
   return !chatModel && RIA_DATA_WORDS.test(q);
 }
 function riaReady(){ const st = riaState().status; return !st || (st.allowed !== false && st.state !== 'off'); }
+
+/* ---------- the financial advisor, in the chat ----------
+   A client (or their whole family) is the conversation's context, shown as
+   a chip above the message box; questions about their portfolio, goals,
+   risk, retirement — and market conditions, fund comparisons, SIP maths —
+   go to the advisor, which answers with a card like the analyst's, plus a
+   recommendation table to save and send for internal approval. */
+const RIA_ADVISOR_RX = /\b(portfolio|holdings?|investments?|family|parivar|hold|exit|switch|redeem|underperform\w*|rebalanc\w*|allocation|diversif\w*|overlap\w*|retire\w*|pension|goals?|financial (health|situation|condition|plan|independence)|net worth|emergency fund|insurance (cover|gap)|sip (needed|required|calculator)|how much (sip|should|to invest)|what (if|happens)|scenario|stress|correction|market (condition|overview|outlook|today|now)|current market|nifty|sensex|economic|compare .*fund|alternative|suitable|recommend\w*|buy|sell|bech|kya (buy|hold|sell)|five[- ]year|ten[- ]year|\d+[- ]year (plan|strategy)|strategy|review report|risk[- ]return|risk profile)\b/i;
+/* What only the advisor computes (the chat model's LEXI signals already
+   answer a plain buy / hold / sell question about a client). */
+const RIA_ADVISOR_ONLY = /\b(family|parivar|household|what (if|happens)|scenario|stress|retire\w*|pension|sip (needed|required|calculator)|how much (sip|should|to invest)|compare .*(fund|scheme)|five[- ]year|ten[- ]year|\d+[- ]year|strategy|financial health|net worth|emergency fund|review report|overlap\w*|diversif\w*|underperform\w*|rebalanc\w*|risk[- ]return)\b/i;
+function riaWantsAdvisor(q, chatModel){
+  if(!riaReady()) return false;
+  const S = riaState();
+  if(typeof bossLooksLikeHowTo === 'function' && bossLooksLikeHowTo(q) && !/\b(portfolio|sip|retire|goal)\b/i.test(q)) return false;
+  if(!RIA_ADVISOR_RX.test(q)) return false;
+  if(S.client) return true;                       // a client chosen in RIA: the advisor's conversation
+  const named = typeof bossClientsNamedIn === 'function' ? bossClientsNamedIn(q).length > 0 : /\b(portfolio|family)\b/i.test(q);
+  const generic = /\b(sip|how much|compare|retire|economic)\b/i.test(q) || (!chatModel && /\b(market|nifty|sensex)\b/i.test(q));
+  if(chatModel && !RIA_ADVISOR_ONLY.test(q)) return false;   // LEXI answers it; its reply offers the full review
+  return named || generic;
+}
+/* From an ordinary chat answer: the full advisor review of the same question. */
+function riaChatAdviseFollow(q){
+  if(typeof ai !== 'object' || ai.busy) return;
+  ai.turns.push({role: 'user', content: q});
+  ai.view = null;
+  ai.busy = true;
+  riaChatAdvise(q).then(()=>{ ai.busy = false; ai.scrollToCard = true; aiDrawPanel(); });
+}
+async function riaChatAdvise(q){
+  const S = riaState();
+  const turn = {role: 'assistant', kind: 'ria', busy: true, question: q, content: ''};
+  ai.turns.push(turn);
+  ai.wide = true;
+  aiDrawPanel();
+  try{
+    const r = await riaApi('POST', '/api/ria/advise', {question: q, clientId: S.client ? S.client.id : null, family: !!(S.client && S.client.family)});
+    turn.result = r; turn.content = r.answer || '';
+    if(r.client && (!S.client || S.client.id !== r.client.id)) S.client = {id: r.client.id, name: r.client.name, family: r.client.scope === 'family', familySize: (r.client.members || []).length};
+  }catch(e){ turn.error = e.message; turn.content = e.message; }
+  turn.busy = false;
+  aiDrawPanel();
+}
+function riaClientChipHtml(){
+  const S = riaState(), c = S.client;
+  const onScreen = typeof ai === 'object' && ai.context && ai.context.module === 'CMS' && ai.context.recordId && (!c || c.id !== ai.context.recordId)
+    ? (DB.clients || []).find(x=>x.id === ai.context.recordId) : null;
+  if(!c && !onScreen) return '';
+  return `<div class="ria-clientbar">${c ? `<span class="ria-chip on" title="The client this conversation is about">👤 ${riaEsc(c.name)}
+      <button title="Stop using this client" onclick="riaSetClient(null)">✕</button></span>
+      <label class="ria-check" title="Analyse the whole family together"><input type="checkbox" ${c.family ? 'checked' : ''} onchange="riaState().client.family=this.checked;aiDrawPanel()"> whole family${c.familySize > 1 ? ' (' + c.familySize + ')' : ''}</label>` : ''}
+    ${onScreen ? `<button class="ria-chip" onclick="riaSetClient({id:'${riaEsc(onScreen.id)}', name:${riaEsc(JSON.stringify(typeof clientDisplayName === 'function' ? clientDisplayName(onScreen) : (onScreen.cmsName || 'Client')))}})">Use ${riaEsc(typeof clientDisplayName === 'function' ? clientDisplayName(onScreen) : (onScreen.cmsName || 'this client'))} (open on screen)</button>` : ''}</div>`;
+}
+function riaSetClient(c){
+  const S = riaState();
+  S.client = c ? Object.assign({family: false}, c) : null;
+  if(c && !c.familySize){
+    riaApi('GET', '/api/ria/clients?q=' + encodeURIComponent(c.name)).then(j=>{ const m = (j.clients || []).find(x=>x.id === c.id); if(m && S.client && S.client.id === c.id){ S.client.familySize = m.familySize; aiDrawPanel(); } }).catch(()=>{});
+  }
+  if(typeof ai === 'object') ai.view = null;
+  aiDrawPanel();
+}
+async function riaSearchClients(q){
+  const S = riaState();
+  S.clientQ = q;
+  try{ const j = await riaApi('GET', '/api/ria/clients?q=' + encodeURIComponent(q || '')); S.clients = j.clients || []; S.clientsTotal = j.total; }catch(e){ S.clients = []; riaToast(e.message); }
+  const list = document.getElementById('riaClientList');
+  if(list) list.innerHTML = riaClientRows(); else riaDraw();
+}
+function riaClientRows(){
+  const S = riaState();
+  if(!S.clients) return '<div class="ria-note">Loading…</div>';
+  if(!S.clients.length) return '<div class="ria-empty-s">No client matches — only clients within your access are listed.</div>';
+  return S.clients.map(c=>`<button class="ria-client" onclick='riaSetClient(${riaEsc(JSON.stringify({id: c.id, name: c.name, familySize: c.familySize}))})'>
+    <b>${riaEsc(c.name)}</b><span>${riaEsc(c.riskProfile || 'no risk profile')}${c.familySize > 1 ? ' · family of ' + c.familySize : ''}</span></button>`).join('');
+}
+function riaClientPickerHtml(){
+  const S = riaState();
+  return `<div class="card ria-sec"><h3>Choose a client</h3>
+    <p class="ria-note">The conversation is then about this client (or their whole family). Only clients within your access are listed${S.clientsTotal ? ' — ' + S.clientsTotal + ' in all' : ''}.</p>
+    <input class="ria-search" placeholder="Search by name" value="${riaEsc(S.clientQ || '')}" oninput="clearTimeout(window._riaCq);const v=this.value;window._riaCq=setTimeout(()=>riaSearchClients(v),200)">
+    <div id="riaClientList" class="ria-clients">${riaClientRows()}</div></div>`;
+}
+
+/* ---------- recommendations ---------- */
+const RIA_ACT_TONE = {'BUY': 'ok', 'ADD': 'ok', 'HOLD': 'neutral', 'PARTIAL SELL': 'warn', 'SWITCH': 'warn', 'EXIT': 'danger', 'REVIEW': 'info'};
+function riaMoney(v){ return v === null || v === undefined ? '—' : riaFmt(v, 'money'); }
+function riaRecsHtml(b, editable){
+  const items = b.items || [];
+  if(!items.length) return '';
+  const S = riaState(), dec = S.decisions || {};
+  return `<div class="card ria-sec ria-recs"><h3>${riaEsc(b.title || 'Recommendations')}</h3>
+    <p class="ria-note">Each line opens to its reasons, the SOP stages, alternatives, tax and charges. Drafts for an authorised professional to review — nothing is sent to the client or traded from here.</p>
+    ${items.map(r=>{
+      const d = dec[r.id] || {};
+      const e = r.evidence || {}, t = e.trailing || {};
+      return `<details class="ria-rec ${r.decision === 'rejected' ? 'rej' : ''}"><summary>
+        <span class="ria-act t-${RIA_ACT_TONE[r.action] || 'neutral'}">${riaEsc(r.action)}</span>
+        <span class="ria-rec-p"><b>${riaEsc(r.product)}</b>${r.owner_name ? `<i>${riaEsc(r.owner_name)}</i>` : ''}<small>${riaEsc(r.category || '')}${r.alloc_pct ? ' · ' + r.alloc_pct.toFixed(1) + '% of the portfolio' : ''}</small></span>
+        <span class="ria-rec-n">${r.amount ? riaMoney(r.amount) : riaMoney(r.value)}<small>${r.amount ? 'suggested' : 'value'}</small></span>
+        <span class="ria-rec-c c-${riaEsc((r.confidence || {}).level || 'Low')}">${riaEsc((r.confidence || {}).level || '—')}</span>
+        ${r.decision ? `<span class="ria-type">${riaEsc(r.decision)}</span>` : ''}</summary>
+        <div class="ria-rec-body">
+          <ul>${(r.reasons || []).map(x=>`<li><span class="ria-type">${riaEsc(x.rule)}</span> ${riaEsc(x.text)}</li>`).join('')}</ul>
+          ${Object.keys(t).length ? `<div class="ria-rec-kv"><span>1Y ${riaEsc(fmtP(t['1Y']))}</span><span>3Y ${riaEsc(fmtP(t['3Y']))}</span><span>5Y ${riaEsc(fmtP(t['5Y']))}</span>
+            ${e.vs_benchmark && e.vs_benchmark.share != null ? `<span>Rolling ≥ ${riaEsc(e.vs_benchmark.benchmark)} ${e.vs_benchmark.share.toFixed(0)}%</span>` : ''}
+            ${e.sortino != null ? `<span>Sortino ${e.sortino.toFixed(2)}</span>` : ''}${e.alpha != null ? `<span>Alpha ${e.alpha.toFixed(1)}%</span>` : ''}
+            ${e.max_drawdown != null ? `<span>Max drawdown ${e.max_drawdown.toFixed(1)}%</span>` : ''}</div>` : ''}
+          ${(e.stages || []).length ? `<table class="ria-table ria-stages"><thead><tr><th>SOP stage</th><th>Result</th><th>Detail</th></tr></thead><tbody>${e.stages.map(st=>`<tr><td>${riaEsc(st.stage)}</td><td><span class="ria-st s-${riaEsc(st.result.replace(/\s/g, ''))}">${riaEsc(st.result)}</span></td><td>${riaEsc(st.detail)}</td></tr>`).join('')}</tbody></table>` : ''}
+          ${e.cross_check && e.cross_check.note ? `<div class="ria-note">Data: ${riaEsc(e.cross_check.note)}</div>` : ''}
+          ${(r.alternatives || []).length ? `<div><b>Alternatives</b><ul>${r.alternatives.map(a=>`<li>${riaEsc(a.name)} — ${riaEsc(a.why)}${a.metrics ? ' · 1Y ' + riaEsc(fmtP(a.metrics['1Y'])) + ' · 3Y ' + riaEsc(fmtP(a.metrics['3Y'])) + ' · 5Y ' + riaEsc(fmtP(a.metrics['5Y'])) : ''}</li>`).join('')}</ul></div>` : ''}
+          ${r.tax ? `<div><b>Tax and charges</b> <span class="ria-note">${riaEsc(r.tax.text)}</span></div>` : ''}
+          <div class="ria-rec-kv"><span>Risk: ${riaEsc(r.risk_level || '—')}</span><span>Review by ${riaEsc(r.review_date || '—')}</span>
+            ${((r.confidence || {}).limits || []).length ? `<span>Limits: ${riaEsc(r.confidence.limits.join('; '))}</span>` : ''}${r.reviewer_note ? `<span>Reviewer: ${riaEsc(r.reviewer_note)}</span>` : ''}</div>
+          ${editable ? `<div class="ria-rec-edit"><label>Decision <select onchange="riaDecide('${r.id}','decision',this.value)"><option value="">Accept as drafted</option><option value="modify" ${d.decision === 'modify' ? 'selected' : ''}>Change</option><option value="reject" ${d.decision === 'reject' ? 'selected' : ''}>Reject this line</option></select></label>
+            <label>Action <select onchange="riaDecide('${r.id}','action',this.value)">${['', 'BUY', 'HOLD', 'ADD', 'PARTIAL SELL', 'EXIT', 'SWITCH', 'REVIEW'].map(x=>`<option ${d.action === x ? 'selected' : ''} value="${x}">${x || '(unchanged)'}</option>`).join('')}</select></label>
+            <label>Amount ₹ <input type="number" min="0" step="1000" value="${riaEsc(d.amount || '')}" onchange="riaDecide('${r.id}','amount',this.value)"></label>
+            <label class="w">Note <input value="${riaEsc(d.note || '')}" onchange="riaDecide('${r.id}','note',this.value)"></label></div>` : ''}
+        </div></details>`;
+    }).join('')}</div>`;
+}
+function fmtP(v){ return v === null || v === undefined ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(1) + '%'; }
+function riaDecide(rid, k, v){
+  const S = riaState();
+  S.decisions = S.decisions || {};
+  S.decisions[rid] = Object.assign({}, S.decisions[rid], {[k]: v});
+  if(k === 'action' || k === 'amount') S.decisions[rid].decision = S.decisions[rid].decision || 'modify';
+}
+async function riaSaveAdvice(runId, submit){
+  const note = submit ? (prompt('A note for the approver (optional):', '') || '') : '';
+  try{
+    const j = await riaApi('POST', '/api/ria/advice', {run: runId, submit, note});
+    riaToast(submit ? 'Sent for internal approval.' : 'Saved as a draft.');
+    riaOpenAdvice(j.advice.id);
+  }catch(e){ riaToast(e.message); }
+}
+async function riaOpenAdvice(id){
+  const S = riaState();
+  try{ const j = await riaApi('GET', '/api/ria/advice/' + encodeURIComponent(id)); S.advice = j; S.decisions = {}; }catch(e){ riaToast(e.message); return; }
+  S.tab = 'advice';
+  if(typeof ai === 'object') ai.view = 'advice';
+  aiDrawPanel();
+}
+function riaAdviceHtml(){
+  const S = riaState(), x = S.advice;
+  if(!x) return '<div class="ria-note">Open a recommendation from the advisor dashboard.</div>';
+  const a = x.advice, p = a.payload || {}, st = a.status, may = x.mayApprove;
+  const btn = (act, label, cls) => `<button class="ria-btn sm ${cls || ''}" onclick="riaAct('${riaEsc(a.id)}','${act}')">${label}</button>`;
+  const acts = [];
+  if(['Draft', 'Rejected'].includes(st)) acts.push(btn('submit', 'Send for internal approval', 'primary'));
+  if(st === 'Pending Internal Approval' && may){ acts.push(btn('approve', 'Approve', 'primary'), btn('modify', 'Approve with my changes'), btn('reject', 'Reject', 'danger')); }
+  if(st === 'Pending Internal Approval' && !may) acts.push('<span class="ria-note">Waiting for an approver (an administrator or someone with “Approve Allocations”, other than the person who prepared it).</span>');
+  if(['Internally Approved', 'Modified'].includes(st)) acts.push(btn('send', 'Mark as sent to the client', 'primary'));
+  if(st === 'Sent to Client'){ acts.push(btn('client_accept', 'Client accepted'), btn('client_decline', 'Client declined', 'danger')); }
+  if(st === 'Client Accepted') acts.push(btn('executed', 'Record as executed'));
+  acts.push(btn('comment', 'Add a comment'));
+  return `<div class="card ria-sec"><div class="ria-row"><div><h3>${riaEsc(a.client_name || 'Client')} · ${riaEsc(a.scope === 'family' ? 'family' : 'individual')}</h3>
+      <div class="ria-note">${riaEsc(p.question || '')} · prepared by ${riaEsc(a.created_by_name || a.created_by)} on ${riaEsc(riaWhen(a.created))} · rules v${riaEsc(a.rules_version || 1)}</div></div>
+      <span class="ria-status s-${riaEsc(st.replace(/\s/g, ''))}">${riaEsc(st)}</span></div>
+    <div class="ria-actions">${acts.join('')}<a class="ria-btn sm ghost" href="/api/ria/runs/${encodeURIComponent(p.run || '')}/report.html" target="_blank" rel="noopener" onclick="return riaDownload(event, this.href)">⬇ Report</a></div>
+    <p class="ria-note">RIA never places a transaction. “Executed” records that it was done through the firm's normal process, with the client's authorisation and the required checks.</p></div>
+    ${riaRecsHtml({title: 'Recommendations', items: (p.recs || []).concat(p.moves || [])}, st === 'Pending Internal Approval' && may)}
+    <div class="card ria-sec"><h3>Audit trail</h3><table class="ria-table"><thead><tr><th>When</th><th>Who</th><th>Step</th><th>Status</th><th>Note / changes</th></tr></thead><tbody>
+      ${(a.log || []).map(l=>`<tr><td>${riaEsc(riaWhen(l.at))}</td><td>${riaEsc(l.by_name || l.by)}</td><td>${riaEsc(l.action)}</td><td>${riaEsc(l.to_status || '')}</td>
+        <td>${riaEsc(l.note || '')}${l.changes ? '<div class="ria-note">' + riaEsc(l.changes.map(c=>c.product + ': ' + c.before.action + ' → ' + c.after.action + (c.decision ? ' (' + c.decision + ')' : '')).join('; ')) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>
+    ${(a.outcomes || []).length ? `<div class="card ria-sec"><h3>Outcomes so far</h3><table class="ria-table"><thead><tr><th>Holding</th><th>Action</th><th>Days</th><th>Fund</th><th>Reference</th><th>Reading</th></tr></thead><tbody>
+      ${a.outcomes.map(o=>`<tr><td>${riaEsc(o.product)}</td><td>${riaEsc(o.action)}</td><td>${o.days}</td><td>${riaEsc(fmtP(o.fund_ret))}</td><td>${riaEsc(fmtP(o.alt_ret != null && o.action === 'SWITCH' ? o.alt_ret : o.bench_ret))}</td><td>${riaEsc(o.verdict)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+async function riaAct(id, action){
+  const S = riaState();
+  let note = '';
+  if(['reject', 'client_decline', 'modify', 'comment'].includes(action)){
+    note = prompt(action === 'comment' ? 'Your comment:' : 'Why? (recorded in the audit trail)', '');
+    if(note === null) return;
+    if(!note.trim()){ riaToast('A note is needed.'); return; }
+  }
+  const decisions = action === 'modify' ? S.decisions || {} : null;
+  try{ await riaApi('POST', '/api/ria/advice/' + encodeURIComponent(id) + '/act', {action, note, decisions}); riaToast('Recorded.'); riaOpenAdvice(id); }
+  catch(e){ riaToast(e.message); }
+}
+
+/* ---------- the advisor dashboard ---------- */
+async function riaLoadAdvisor(){
+  const S = riaState();
+  try{ S.dash = await riaApi('GET', '/api/ria/advisor/dashboard'); }catch(e){ S.dash = {error: e.message}; }
+  riaDraw();
+}
+function riaAdvisorHtml(){
+  const S = riaState(), d = S.dash;
+  if(!d) return '<div class="ria-note">Loading…</div>';
+  if(d.error) return `<div class="ria-alert warn">${riaEsc(d.error)}</div>`;
+  const by = {};
+  (d.advice || []).forEach(a=>{ by[a.status] = (by[a.status] || 0) + 1; });
+  const ev = d.evaluation && d.evaluation.evaluation;
+  const asm = d.assumptions || {};
+  return `<div class="ria-kpis">${['Draft', 'Pending Internal Approval', 'Internally Approved', 'Sent to Client', 'Client Accepted', 'Executed'].map(k=>`<div class="ria-kpi"><span>${k}</span><b>${by[k] || 0}</b></div>`).join('')}
+      <div class="ria-kpi"><span>Open alerts</span><b>${(d.alerts || []).length}</b></div></div>
+    ${d.approver ? `<div class="card ria-sec"><h3>Waiting for your approval (${(d.pending || []).length})</h3>${(d.pending || []).length ? riaAdviceRows(d.pending) : '<div class="ria-empty-s">Nothing waiting.</div>'}</div>` : ''}
+    <div class="card ria-sec"><div class="ria-row"><h3>Portfolio review alerts</h3>${d.admin ? `<button class="ria-btn sm" onclick="riaRunMonitor(this)">Run monitoring now</button>` : ''}</div>
+      ${(d.alerts || []).length ? `<table class="ria-table"><thead><tr><th>When</th><th>Client</th><th>Alert</th><th></th></tr></thead><tbody>${d.alerts.map(x=>`<tr><td>${riaEsc(riaWhen(x.at))}</td><td>${riaEsc(x.client_name)}</td>
+        <td><span class="ria-sev v-${riaEsc(x.severity)}">${riaEsc(x.severity)}</span> ${riaEsc(x.text)}</td><td class="ria-acts"><button class="ria-btn sm ghost" onclick="riaResolveAlert('${riaEsc(x.id)}')">Done</button></td></tr>`).join('')}</tbody></table>`
+        : '<div class="ria-empty-s">No open alerts. Clients with a live recommendation are checked daily for allocation drift, policy changes, goals coming due and reviews falling due.</div>'}</div>
+    <div class="card ria-sec"><h3>Recommendations</h3>${(d.advice || []).length ? riaAdviceRows(d.advice.slice(0, 30)) : '<div class="ria-empty-s">None yet. Ask about a client’s portfolio in the chat and save the recommendations from the answer.</div>'}</div>
+    ${ev ? `<div class="card ria-sec"><div class="ria-row"><h3>How past recommendations did</h3><button class="ria-btn sm" onclick="riaEvaluate(this)">Evaluate now</button></div>
+      <p class="ria-note">Each reviewed scheme recommendation measured since it was made, against its benchmark (or, for a switch, the fund it was to be switched into), once 90 days have passed. Rules change only when an administrator saves a new version.</p>
+      <div class="ria-kpis"><div class="ria-kpi"><span>Judged</span><b>${ev.judged}</b></div><div class="ria-kpi"><span>Right</span><b>${ev.right}</b></div>
+        <div class="ria-kpi"><span>Hit rate</span><b>${ev.hit_rate != null ? ev.hit_rate.toFixed(0) + '%' : '—'}</b></div><div class="ria-kpi"><span>Too early to judge</span><b>${ev.pending}</b></div></div>
+      ${Object.keys(ev.by_rule || {}).length ? `<table class="ria-table"><thead><tr><th>Rule</th><th>Right</th><th>Wrong</th></tr></thead><tbody>${Object.entries(ev.by_rule).map(([k, v])=>`<tr><td>${riaEsc(k)}</td><td>${v.right}</td><td>${v.wrong}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${riaRulesHtml(d.evaluation.rules || [], d.admin)}</div>` : ''}
+    ${riaMarketHtml(d.market, asm, d.admin)}`;
+}
+function riaAdviceRows(rows){
+  return `<table class="ria-table"><thead><tr><th>Client</th><th>Status</th><th>Lines</th><th>Prepared</th><th>Review by</th><th></th></tr></thead><tbody>${rows.map(a=>`<tr>
+    <td><b>${riaEsc(a.client_name || '')}</b>${a.scope === 'family' ? ' <span class="ria-type">family</span>' : ''}</td><td><span class="ria-status s-${riaEsc(a.status.replace(/\s/g, ''))}">${riaEsc(a.status)}</span></td>
+    <td>${riaEsc(Object.entries(a.counts || {}).map(([k, v])=>v + ' ' + k.toLowerCase()).join(', '))}</td><td>${riaEsc(a.created_by_name || '')} · ${riaEsc(riaWhen(a.created))}</td>
+    <td>${riaEsc(a.review_date || '—')}</td><td class="ria-acts"><button class="ria-btn sm" onclick="riaOpenAdvice('${riaEsc(a.id)}')">Open</button></td></tr>`).join('')}</tbody></table>`;
+}
+function riaRulesHtml(rules, admin){
+  const cur = (rules[0] || {}).rules || {};
+  const labels = {max_single_pct: 'Largest single holding (%)', crowded_funds: 'Funds in one category before consolidating', drift_band_pct: 'Equity drift band (points)',
+    min_history_years: 'Minimum NAV history to judge (years)', review_days: 'Review after (days)'};
+  return `<h4>Rule thresholds — version ${riaEsc((rules[0] || {}).version || 1)}</h4>
+    <div class="ria-form">${Object.keys(labels).map(k=>`<label class="ria-lab">${labels[k]}<input type="number" step="0.5" id="riaRule_${k}" value="${riaEsc(cur[k] != null ? cur[k] : '')}" ${admin ? '' : 'disabled'}></label>`).join('')}</div>
+    ${admin ? `<div class="ria-form"><input id="riaRuleNote" placeholder="Why — the evaluation this change rests on (required)"><button class="ria-btn sm primary" onclick="riaSaveRules()">Save as a new version</button></div>` : ''}
+    ${rules.length > 1 ? `<div class="ria-note">Earlier: ${rules.slice(1, 6).map(r=>'v' + r.version + ' by ' + riaEsc(r.by) + ' (' + riaEsc((r.note || '').slice(0, 60)) + ')').join(' · ')}</div>` : ''}`;
+}
+function riaMarketHtml(m, asm, admin){
+  if(!m) return '';
+  return `<div class="card ria-sec"><div class="ria-row"><h3>Market data</h3>${admin ? `<button class="ria-btn sm" onclick="riaRefreshMarket(this)">Refresh AMFI NAVs now</button>` : ''}</div>
+    <table class="ria-table"><thead><tr><th>Source</th><th>Last fetched</th><th>Coverage</th><th>Freshness</th></tr></thead><tbody>${(m.sources || []).map(s=>`<tr><td><b>${riaEsc(s.name)}</b><div class="ria-note">${riaEsc(s.url)}</div></td>
+      <td>${riaEsc(s.lastOk ? riaWhen(s.lastOk) : 'not yet')}</td><td>${riaEsc(s.schemes != null ? s.schemes + ' schemes' : s.symbols != null ? s.symbols + ' symbols' : '')}</td><td>${riaEsc(s.freshness || '')}</td></tr>`).join('')}</tbody></table>
+    ${(m.failures || []).length ? `<div class="ria-note">Recent failures: ${m.failures.slice(0, 5).map(f=>riaEsc(f.source + ' ' + f.what + ': ' + f.error)).join(' · ')}</div>` : ''}
+    <h4>Assumptions</h4><p class="ria-note">RIA cannot read RBI or MOSPI live: these are kept by an administrator, with their source and date, and every projection states them.</p>
+    <table class="ria-table"><thead><tr><th>Assumption</th><th>Value</th><th>Source</th><th>As of</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>${Object.values(asm).map(x=>`<tr><td>${riaEsc(x.label)}</td>
+      <td>${admin ? `<input type="number" step="0.1" id="riaAsm_${riaEsc(x.key)}" value="${riaEsc(x.value)}" class="ria-num">` : riaEsc(x.value)} ${riaEsc(x.unit)}</td>
+      <td>${admin ? `<input id="riaAsmS_${riaEsc(x.key)}" value="${riaEsc(x.source || '')}">` : riaEsc(x.source || '')}</td><td>${admin ? `<input type="date" id="riaAsmD_${riaEsc(x.key)}" value="${riaEsc(x.as_of || '')}">` : riaEsc(x.as_of || '—')}</td>
+      ${admin ? `<td><button class="ria-btn sm" onclick="riaSaveAssumption('${riaEsc(x.key)}')">Save</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+async function riaSaveAssumption(k){
+  try{ await riaApi('POST', '/api/ria/assumptions', {key: k, value: document.getElementById('riaAsm_' + k).value, source: document.getElementById('riaAsmS_' + k).value, as_of: document.getElementById('riaAsmD_' + k).value}); riaToast('Saved.'); }
+  catch(e){ riaToast(e.message); }
+}
+async function riaSaveRules(){
+  const keys = ['max_single_pct', 'crowded_funds', 'drift_band_pct', 'min_history_years', 'review_days'], rules = {};
+  keys.forEach(k=>{ const v = document.getElementById('riaRule_' + k).value; if(v !== '') rules[k] = v; });
+  try{ const j = await riaApi('POST', '/api/ria/rules', {rules, note: document.getElementById('riaRuleNote').value}); riaToast('Saved as version ' + j.version + '.'); riaLoadAdvisor(); }
+  catch(e){ riaToast(e.message); }
+}
+async function riaEvaluate(btn){ if(btn){ btn.disabled = true; btn.textContent = 'Evaluating…'; } try{ await riaApi('POST', '/api/ria/evaluate'); }catch(e){ riaToast(e.message); } riaLoadAdvisor(); }
+async function riaRunMonitor(btn){ if(btn){ btn.disabled = true; btn.textContent = 'Checking…'; } try{ const j = await riaApi('POST', '/api/ria/monitor/run'); riaToast(j.clients + ' client(s) checked, ' + j.alerts + ' new alert(s).'); }catch(e){ riaToast(e.message); } riaLoadAdvisor(); }
+async function riaRefreshMarket(btn){ if(btn){ btn.disabled = true; btn.textContent = 'Refreshing…'; } try{ const j = await riaApi('POST', '/api/ria/market/refresh'); riaToast(j.ok ? 'AMFI NAVs refreshed (' + (j.rows || 0) + ' schemes).' : j.error); }catch(e){ riaToast(e.message); } riaLoadAdvisor(); }
+async function riaResolveAlert(id){ try{ await riaApi('POST', '/api/ria/alerts/' + encodeURIComponent(id) + '/resolve'); }catch(e){ riaToast(e.message); } riaLoadAdvisor(); }
 
 /* ---------- a question, answered in the chat ---------- */
 async function riaChatAsk(q){
@@ -267,6 +523,7 @@ function riaResultHtml(r, inChat){
     if(b.type === 'kpis') return riaKpisHtml(b);
     if(b.type === 'chart') return riaChartCard(b.chart, r.id + '-c' + (chartN++));
     if(b.type === 'table') return riaTableHtml(b, tableN++, r.id);
+    if(b.type === 'recs') return riaRecsHtml(b, false);
     return '';
   }).join('');
   const sources = r.sources || [];
@@ -279,6 +536,8 @@ function riaResultHtml(r, inChat){
         <a class="ria-btn sm" href="/api/ria/runs/${encodeURIComponent(r.id)}/report.html" target="_blank" rel="noopener" onclick="return riaDownload(event, this.href)">⬇ Report (HTML / print to PDF)</a>
         ${(r.blocks || []).some(b=>b.type === 'table') ? `<a class="ria-btn sm" href="/api/ria/runs/${encodeURIComponent(r.id)}/tables.csv" onclick="return riaDownload(event, this.href)">⬇ Tables (CSV)</a>` : ''}
         ${typeof aiAvailable === 'function' && aiAvailable() ? `<button class="ria-btn sm" onclick="riaExplain('${riaEsc(r.id)}')" ${ex && ex.busy ? 'disabled' : ''}>✨ Explain with AI</button>` : ''}
+        ${r.advice_payload && r.client ? `<button class="ria-btn sm primary" onclick="riaSaveAdvice('${riaEsc(r.id)}', true)" title="Saved with its evidence and sent to an approver">📝 Save & send for approval</button>
+          <button class="ria-btn sm" onclick="riaSaveAdvice('${riaEsc(r.id)}', false)">Save as draft</button>` : ''}
       </div>
     </div>
     ${ex ? riaExplainHtml(ex) : (r.interpretation ? riaExplainHtml({text: r.interpretation}) : '')}

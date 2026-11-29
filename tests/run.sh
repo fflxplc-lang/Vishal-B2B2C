@@ -48,6 +48,7 @@ startsrv(){
       CRM_PJ_AUTORUN=off \
       CRM_NAV_URL="http://127.0.0.1:$(($PORT + 311))/NAVAll.txt" \
       CRM_MARKET_URL="http://127.0.0.1:$(($PORT + 317))" \
+      CRM_NAV_HISTORY_URL="http://127.0.0.1:$(($PORT + 318))" \
       CRM_MARKET_CACHE_SECONDS=0 \
       exec node server.js ) > "$WORK/server.log" 2>&1 &
   SRV=$!
