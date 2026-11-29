@@ -81,7 +81,18 @@ async function aiKnowledgeOnly(q){
     return true;
   }catch(e){ return false; }
 }
-document.addEventListener('DOMContentLoaded', ()=>setTimeout(()=>{ if(typeof apiHeaders === 'function') aiCfgLoad(true); }, 1200));
+/* Loaded once the app is up, for a signed-in person who has RIA AI — never
+   on a public client link (a signed-out page has nothing to ask). */
+document.addEventListener('DOMContentLoaded', ()=>{
+  let tries = 0;
+  const t = setInterval(()=>{
+    tries++;
+    let ok = false;
+    try{ ok = typeof aiAvailable === 'function' && typeof inPublicMode === 'function' && !inPublicMode() && aiAvailable(); }catch(e){ ok = false; }
+    if(ok){ clearInterval(t); aiCfgLoad(true); }
+    else if(tries > 20) clearInterval(t);
+  }, 1500);
+});
 
 /* ----------------------------------------------------------- admin state -- */
 const AIC = {data:null, loading:false, note:{}, kb:null, kbLoading:false, usage:null, audit:null, ria:null, market:null, promptKey:null, promptTest:null,
