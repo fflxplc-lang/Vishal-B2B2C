@@ -65735,24 +65735,39 @@ const CONNECTOR_CATALOG = [
      can only call in. The first two are tested by calling them; the last
      two are Not Connected until an editor has actually called, whatever is
      stored against them. */
-  {id:'bossai', kind:'selfhosted', name:'RIA AI (your own model)', channel:'AI Insights',
+  {id:'bossai', kind:'selfhosted', name:'BOSS AI (your own model)', channel:'AI Model Connections',
    desc:'A model the firm runs, or an enterprise endpoint it contracts for, behind an OpenAI-compatible API. The only connector through which BOSS data never reaches a shared service.',
    selfNote:'Ollama, vLLM, LM Studio and every enterprise gateway worth the name speak the OpenAI chat format, so one setting covers them all: the base URL (usually ending <b>/v1</b>) and the model it serves. A key is needed only if your own server asks for one. Because the endpoint is yours, nothing sent through it leaves your infrastructure \u2014 which is why this connector is privacy-verified by what it is, and the public APIs below are not.'},
-  {id:'claude', kind:'https', name:'Claude (Anthropic)', channel:'AI Insights',
-   desc:'An Anthropic API key, for the AI Insights panel on a review. The key is held by the server and never reaches the browser.',
+  {id:'claude', kind:'https', name:'Claude (Anthropic)', channel:'AI Model Connections',
+   desc:'An Anthropic API key, for RIA AI / LEXI and the AI Insights panel. The key is encrypted on the server and never reaches the browser.',
+   privacy:{policy:'https://www.anthropic.com/legal/privacy', terms:'https://www.anthropic.com/legal/commercial-terms'},
    extra:[{k:'model', label:'Model', help:'The model identifier from your Anthropic account’s documentation. Left blank, the panel asks for one before it runs anything.'}],
    providers:{'Anthropic API':{testUrl:'https://api.anthropic.com/v1/models?limit=1', authStyle:'API key header',
      headerName:'x-api-key', staticHeaders:'anthropic-version: 2023-06-01'}},
    endpointNote:'Anthropic authenticates with an <b>x-api-key</b> header and insists on a version header beside it; both are filled in for you when you pick the provider. The test lists the models your key can see.'},
-  {id:'gemini', kind:'https', name:'Gemini (Google)', channel:'AI Insights',
-   desc:'A Google AI Studio key for Gemini. Held by the server, never sent to the browser.',
+  {id:'gemini', kind:'https', name:'Gemini (Google)', channel:'AI Model Connections',
+   desc:'A Google AI Studio key for Gemini. Encrypted on the server, never sent to the browser.',
+   privacy:{policy:'https://policies.google.com/privacy', terms:'https://ai.google.dev/gemini-api/terms'},
    extra:[{k:'model', label:'Model', help:'The model identifier from Google’s documentation.'}],
    providers:{'Google AI Studio':{testUrl:'https://generativelanguage.googleapis.com/v1beta/models', authStyle:'Query parameter', paramName:'key'}},
    endpointNote:'Google takes the key as a query parameter rather than a header, which is what this connector sends. The test lists the models the key can see.'},
-  {id:'vscode', kind:'inbound', name:'VS Code', channel:'AI Insights',
+  /* Every other model: anything behind the OpenAI chat-completions format on
+     somebody else's service. A new provider of this shape is a preset here,
+     not new code. */
+  {id:'openai', kind:'openaicompat', name:'Other AI model (OpenAI-compatible API)', channel:'AI Model Connections',
+   desc:'OpenAI, Azure OpenAI, Mistral, Groq, OpenRouter or any provider that speaks the OpenAI chat format. Public reach: used only after its privacy terms are verified.',
+   compatNote:'Pick a provider to fill in its address, or choose <b>Other</b> and paste the base URL from its API documentation (usually ending <b>/v1</b>). The key is sent as a bearer token, over https only, and is encrypted on this server.',
+   providers:{
+     'OpenAI':     {baseUrl:'https://api.openai.com/v1', privacyUrl:'https://openai.com/policies/privacy-policy/', termsUrl:'https://openai.com/policies/business-terms/'},
+     'Mistral AI': {baseUrl:'https://api.mistral.ai/v1', privacyUrl:'https://mistral.ai/terms#privacy-policy', termsUrl:'https://mistral.ai/terms'},
+     'Groq':       {baseUrl:'https://api.groq.com/openai/v1', privacyUrl:'https://groq.com/privacy-policy/', termsUrl:'https://groq.com/terms-of-use/'},
+     'OpenRouter': {baseUrl:'https://openrouter.ai/api/v1', privacyUrl:'https://openrouter.ai/privacy', termsUrl:'https://openrouter.ai/terms'},
+     'Other (OpenAI-compatible)': {},
+   }},
+  {id:'vscode', kind:'inbound', name:'VS Code', channel:'Editor Connections',
    desc:'For the editor extension to reach BOSS. The editor calls in; BOSS never calls the editor.',
    inboundNote:'VS Code has no cloud endpoint to call, so this connector works the other way round: save a key here, then put this BOSS address and that key into the extension. The moment the editor calls in, this reads Connected — and not before.'},
-  {id:'cursor', kind:'inbound', name:'Cursor', channel:'AI Insights',
+  {id:'cursor', kind:'inbound', name:'Cursor', channel:'Editor Connections',
    desc:'For Cursor to reach BOSS. The editor calls in; BOSS never calls the editor.',
    inboundNote:'Cursor runs on a workstation, not at an address this server can call, so the connection is inbound: save a key here and paste it, with this BOSS address, into Cursor. It reads Connected once a call has actually arrived.'},
   {id:'exchange', kind:'https', name:'Exchange Connection', channel:'Transactions',
@@ -65836,9 +65851,117 @@ function viewIntegrationsFramework(){
     </div>
     ${channels.map(ch=>`
       <div class="section-title">${esc(ch)}</div>
+      ${ch==='AI Model Connections' ? aiGatewayCardHtml() : ''}
       ${CONNECTOR_CATALOG.filter(d=>d.channel===ch).map(d=>connectorCard(d)).join('')}
     `).join('')}
   `;
+}
+/* ---- the AI model gateway, where an administrator runs it ----
+
+   Which model RIA AI / LEXI speaks through, which ones stand behind it, and
+   the state of every provider in one table. The server decides and enforces
+   all of it (an unverified or untested provider is refused there, whatever
+   this screen sends); this is where the choice is made and seen. */
+const aiGw = {loaded:false, loading:false, data:null, audit:[], note:null, busy:false, forbidden:false};
+async function gwLoad(){
+  if(aiGw.loading) return;
+  aiGw.loading = true;
+  try{
+    const [a, b] = await Promise.all([fetch('/api/ai/gateway', {headers: apiHeaders()}), fetch('/api/ai/gateway/audit?limit=40', {headers: apiHeaders()})]);
+    if(a.status===403){ aiGw.forbidden = true; const st = await aiRefreshStatus(true); aiGw.data = {gateway: st.gateway || {}, providers: (st.connectors||[])}; }
+    else { aiGw.forbidden = false; aiGw.data = await a.json(); aiGw.audit = b.ok ? ((await b.json()).rows || []) : []; }
+  }catch(e){ aiGw.data = null; aiGw.note = {ok:false, text:'Could not reach the AI gateway: '+e.message}; }
+  aiGw.loaded = true; aiGw.loading = false;
+  // Redraw only if the Connections screen is still the one showing.
+  if(document.getElementById('aiGatewayCard')) navigate('integrations');
+}
+function gwName(id){ return aiModelName(id); }
+function aiGatewayCardHtml(){
+  if(!aiGw.loaded){ gwLoad(); return `<div class="card" id="aiGatewayCard">Loading the AI model gateway…</div>`; }
+  const d = aiGw.data || {gateway:{}, providers:[]};
+  const g = d.gateway || {}, ps = d.providers || [];
+  const usable = ps.filter(p=>p.usable);
+  const eff = g.effective;
+  const fb = (g.fallback||[]);
+  const admin = !aiGw.forbidden && canAdmin('manageModuleSettings');
+  const opt = (id, sel) => `<option value="${esc(id)}" ${id===sel?'selected':''} ${!usable.some(p=>p.id===id) && id!==sel ? 'disabled' : ''}>${esc(gwName(id))}${!usable.some(p=>p.id===id) ? ' — not ready' : ''}</option>`;
+  const ids = ps.map(p=>p.id);
+  const audit = aiGw.audit || [];
+  return `<div class="card" id="aiGatewayCard" style="margin-bottom:12px;border-left:3px solid var(--${eff?'ok':'warn'})">
+    <div class="between">
+      <div><b style="font-size:13.5px">AI Model Gateway</b>
+        <span class="badge ${eff?'ok':'warn'}" style="margin-left:8px" id="gwActiveBadge">${eff ? 'Answering: '+esc(gwName(eff)) : 'No model available'}</span>
+        <span class="badge ${g.mode==='manual'?'info':'muted'}" style="margin-left:4px">${g.mode==='manual' ? 'Active model chosen' : 'Automatic — your own model first'}</span>
+        <div style="color:var(--muted);font-size:12px;margin-top:4px">Every RIA AI / LEXI conversation, report and “Explain with AI” goes through here. If the active model is unavailable or errors, the next fallback answers and the reply says so. Chat history stays in the conversation, so changing the model loses nothing. The calculation engines never call a model — switching models changes no figure.</div>
+      </div>
+    </div>
+    ${g.mode==='manual' && g.activeUsable===false ? `<div class="small-note" style="margin-top:8px;color:var(--danger)">The chosen active model (${esc(gwName(g.active))}) is not usable right now — ${eff ? esc(gwName(eff))+' is answering as fallback' : 'and no fallback is available'}.</div>` : ''}
+    <div style="overflow-x:auto;margin-top:10px"><table class="tbl" id="gwProviders"><thead><tr><th>Provider</th><th>Reach</th><th>Status</th><th>Privacy</th><th>Masking</th><th>Model</th><th>Role</th><th>Since restart</th>${admin?'<th></th>':''}</tr></thead><tbody>
+      ${ps.map(p=>{
+        const role = p.id===eff ? 'Answering' : p.id===g.active ? 'Active (unavailable)' : fb.includes(p.id) ? 'Fallback '+(fb.indexOf(p.id)+1) : (g.mode!=='manual' && p.usable ? 'Automatic' : '—');
+        const st = p.stats || {};
+        return `<tr data-gw="${esc(p.id)}"><td><b>${esc(gwName(p.id))}</b></td>
+          <td>${p.reach==='private' ? '<span class="badge ok">Private</span>' : '<span class="badge warn">Public</span>'}</td>
+          <td><span class="badge ${connectorStatusTone(p.status)}">${esc(p.status)}</span>${p.enabled===false?' <span class="badge muted">Off</span>':''}${!p.usable && p.why ? `<div class="small-note" style="margin:2px 0 0">${esc(p.why)}</div>` : ''}</td>
+          <td>${p.privacy && p.privacy.ok ? '<span class="badge ok">Verified</span>' : '<span class="badge warn">Not verified</span>'}</td>
+          <td>${p.redactPII===undefined ? '' : p.redactPII ? 'On' : 'Off'}</td>
+          <td style="font-family:var(--mono,monospace);font-size:12px">${esc(p.model||'—')}</td>
+          <td>${esc(role)}</td>
+          <td style="font-size:12px">${st.ok!==undefined ? `${st.ok||0} ok · ${st.failed||0} failed${st.lastError?`<div class="small-note" style="margin:2px 0 0" title="${esc(st.lastError)}">Last error: ${esc(String(st.lastError).slice(0,80))}</div>`:''}` : ''}</td>
+          ${admin ? `<td><button class="btn sm ghost" ${p.usable&&!aiGw.busy?'':'disabled'} onclick="gwTest('${esc(p.id)}')" title="Send a tiny test prompt (no business data) to this provider">Test reply</button></td>` : ''}</tr>`;
+      }).join('')}
+    </tbody></table></div>
+    ${admin ? `<div class="field-grid" style="margin-top:12px">
+        <div class="field"><label>Active conversational model</label>
+          <select id="gwActive"><option value="" ${!g.active?'selected':''}>Automatic — your own model first, then any verified model</option>${ids.map(id=>opt(id, g.active)).join('')}</select>
+          <div class="small-note">Only a provider that is connected, enabled, tested and privacy-verified can be chosen.</div></div>
+        <div class="field"><label>Fallback order</label>
+          ${[0,1,2].map(i=>`<select id="gwFb${i}" style="margin-bottom:4px"><option value="">${i? 'No further fallback' : 'No fallback'}</option>${ids.map(id=>opt(id, fb[i])).join('')}</select>`).join('')}
+          <div class="small-note">Tried in this order when the active model is unavailable or returns an error.</div></div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn primary" id="gwSave" ${aiGw.busy?'disabled':''} onclick="gwSave()">Save gateway</button>
+        <button class="btn" id="gwTestBtn" ${aiGw.busy?'disabled':''} onclick="gwTest('auto')">Test the gateway</button>
+        <button class="btn ghost" ${aiGw.busy?'disabled':''} onclick="aiGw.loaded=false;navigate('integrations')">Refresh</button>
+      </div>` : `<div class="small-note" style="margin-top:8px">Only an administrator can connect providers or change the active and fallback models.</div>`}
+    ${aiGw.note ? `<div class="small-note" id="gwNote" style="margin-top:8px;color:var(--${aiGw.note.ok?'ok':'danger'})">${esc(aiGw.note.text)}</div>` : ''}
+    ${admin ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px">Gateway audit log (${audit.length} recent)</summary>
+      <div style="overflow-x:auto"><table class="tbl" id="gwAudit" style="margin-top:6px"><thead><tr><th>When</th><th>Who</th><th>Event</th><th>Detail</th></tr></thead><tbody>
+      ${audit.length ? audit.map(r=>`<tr><td style="white-space:nowrap">${esc(fmtDate(r.at))} ${esc(String(r.at||'').slice(11,16))}</td><td>${esc(r.by||'')}</td><td>${esc(r.event)}</td><td style="font-size:12px">${esc(gwAuditDetail(r))}</td></tr>`).join('')
+        : '<tr><td colspan="4" class="small-note">Nothing recorded yet.</td></tr>'}
+      </tbody></table></div>
+      <div class="small-note">Records connections, configuration changes (field names, never secret values), privacy verifications, tests, model changes, fallbacks and failed requests. Never a prompt, an answer or a record.</div></details>` : ''}
+  </div>`;
+}
+function gwAuditDetail(r){
+  const skip = {at:1, event:1, by:1, email:1, role:1};
+  return Object.keys(r).filter(k=>!skip[k]).map(k=>{
+    const v = r[k];
+    const t = v && typeof v==='object' ? (Array.isArray(v) ? v.join(', ') : Object.keys(v).map(x=>x+': '+(Array.isArray(v[x])?v[x].join('/'):v[x])).join('; ')) : String(v);
+    return k+' = '+t;
+  }).join(' · ').slice(0, 400);
+}
+async function gwSave(){
+  if(!canAdmin('manageModuleSettings')){ alert('You do not have Manage Module Settings permission.'); return; }
+  const active = (document.getElementById('gwActive')||{}).value || null;
+  const fallback = [0,1,2].map(i=>(document.getElementById('gwFb'+i)||{}).value).filter(Boolean);
+  aiGw.busy = true; navigate('integrations');
+  try{
+    const res = await fetch('/api/ai/gateway', {method:'PUT', headers: Object.assign({'Content-Type':'application/json'}, apiHeaders()), body: JSON.stringify({active, fallback})});
+    const r = await res.json().catch(()=>({}));
+    if(!res.ok) aiGw.note = {ok:false, text: r.message || ('Not saved ('+res.status+')')};
+    else aiGw.note = {ok:true, text:'Saved. '+(r.gateway.effective ? gwName(r.gateway.effective)+' is answering.' : 'No model is available yet.')};
+  }catch(e){ aiGw.note = {ok:false, text:e.message}; }
+  aiGw.busy = false; ai.statusAt = 0; aiGw.loaded = false; await gwLoad();
+}
+async function gwTest(id){
+  aiGw.busy = true; navigate('integrations');
+  try{
+    const res = await fetch('/api/ai/gateway/test', {method:'POST', headers: Object.assign({'Content-Type':'application/json'}, apiHeaders()), body: JSON.stringify({connector:id})});
+    const r = await res.json().catch(()=>({}));
+    aiGw.note = {ok: !!r.ok, text: (id==='auto' ? 'Gateway: ' : gwName(id)+': ') + (r.message || ('Failed ('+res.status+')'))};
+  }catch(e){ aiGw.note = {ok:false, text:e.message}; }
+  aiGw.busy = false; aiGw.loaded = false; await gwLoad();
 }
 /* ---- the privacy gate, where an administrator sets it ----
 
@@ -65852,35 +65975,50 @@ function viewIntegrationsFramework(){
    The server enforces it, not this screen: an unverified connector is
    refused at /api/ai/chat whatever the browser believes. This is only where
    the decision is made and written down. */
-const AI_CHAT_CONNECTORS = ['bossai','claude','gemini'];
+const AI_CHAT_CONNECTORS = ['bossai','claude','gemini','openai'];
 function isAiConnector(id){ return AI_CHAT_CONNECTORS.includes(id); }
 function connectorReach(id){ return id==='bossai' ? 'private' : (isAiConnector(id) ? 'public' : null); }
 function connectorPrivacy(c){
   return (c && c.ai) || {ok:false, reach:null, why:''};
 }
+/* What leaves BOSS when a public model answers, said once so the card and
+   the gateway cannot disagree. */
+const AI_DATA_SENT_NOTE = 'What is sent: the question, the last few turns of the conversation, and only the records the asking user is allowed to see that the question needs — chosen columns, not whole records. What is never sent: passwords, API keys, the Aadhaar vault, files nobody attached, or records outside the user’s permissions (the role and level checks run before anything is read). With masking on, PAN, Aadhaar, mobile numbers, e-mail addresses, IFSC codes and bank account numbers are replaced with placeholders on the server before the request leaves.';
+function connectorPrivacyLinks(def, v){
+  const pol = (def.privacy||{}).policy || v.privacyUrl, terms = (def.privacy||{}).terms || v.termsUrl;
+  const a = (u, l)=> u && /^https:\/\//.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${l}</a>` : '';
+  const links = [a(pol, 'Privacy policy'), a(terms, 'Data-processing / API terms')].filter(Boolean);
+  return links.length ? links.join(' · ') : '<span style="color:var(--danger)">No privacy policy link yet — add it above before verifying.</span>';
+}
 function connectorPrivacyFieldsHtml(def, c){
   if(!isAiConnector(def.id)) return '';
   const v = c.config || {};
   const priv = connectorPrivacy(c);
+  const maskOn = v.redactPII===true || v.redactPII===false ? v.redactPII : connectorReach(def.id)==='public';
+  const mask = connField(def.id,'redactPII','Mask personal identifiers before sending (PAN, Aadhaar, mobile, e-mail, IFSC, account numbers)', maskOn, {type:'checkbox',
+    help: connectorReach(def.id)==='public' ? 'On by default for public providers. The model still sees names and figures the user may see, so it can answer; the identifiers are replaced on the server.'
+      : 'Off by default for your own model, because nothing leaves your infrastructure. Turn it on if your policy wants identifiers masked everywhere.'});
   if(connectorReach(def.id)==='private'){
     return `<div class="field" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
       <label>Privacy</label>
       <div class="small-note" style="margin:0"><span class="badge ok">Verified by deployment</span>
-        This endpoint is yours. Nothing BOSS sends through it reaches a shared service, so there is nothing to attest to.</div></div>`;
+        This endpoint is yours. Nothing BOSS sends through it reaches a shared service, so there is nothing to attest to.</div></div>${mask}`;
   }
   return `<div class="field" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
       <label>Privacy requirements</label>
       <div class="small-note" style="margin:0 0 8px">This is a public, multi-tenant API. BOSS will not send any business data
-        through it — no client record, no report, no selected text — until somebody records that its terms have been read and
-        meet the firm’s requirements: no training on our data, no retention beyond the request, no sharing.
-        Until then it can be connected and tested, and the assistant will refuse to use it.</div>
-      ${connField(def.id,'privacyVerified','I have read this provider’s terms and they meet our requirements', v.privacyVerified, {type:'checkbox',
-        help:'Recorded against your name and today’s date, and shown on the connector. Untick it and the assistant stops using this connector at once.'})}
+        through it — no client record, no report, no selected text — until an administrator records that its privacy policy and
+        data-processing terms have been read and meet the firm’s requirements: no training on our data, no retention beyond the request, no sharing.
+        Until then it can be connected and tested, but it cannot be made the active or fallback model and the assistant will refuse to use it.</div>
+      <div class="small-note" style="margin:0 0 8px"><b>Read first:</b> ${connectorPrivacyLinks(def, v)}</div>
+      <div class="small-note" style="margin:0 0 8px">${esc(AI_DATA_SENT_NOTE)}</div>
+      ${connField(def.id,'privacyVerified','I have read this provider’s privacy policy and data-processing terms, and they meet our requirements', v.privacyVerified, {type:'checkbox',
+        help:'Recorded by the server against your account and today’s date, and written to the AI gateway audit log. Untick it and the assistant stops using this provider at once.'})}
       ${connField(def.id,'privacyNote','What you checked, and where', v.privacyNote, {
         placeholder:'e.g. zero-retention confirmed under the enterprise agreement of 3 Oct 2026',
         help:'A sentence that will mean something to whoever audits this in a year.'})}
       ${priv.verified && priv.at? `<div class="small-note" style="margin:6px 0 0;color:var(--ok)">Verified by ${esc(priv.by||'an administrator')} on ${fmtDate(priv.at)}.</div>`:''}
-    </div>`;
+    </div>${mask}`;
 }
 /* The four things a connector's state can honestly be, said in one place so
    the card, the guide and the assistant cannot disagree. */
@@ -65963,6 +66101,17 @@ function connectorForm(def, c){
       + connField(id,'apiKey','Key, if your server wants one', '', {type:'password',
           help: has.apiKey? 'A key is stored. Leave blank to keep it, or type a new one to replace it.'
                           : 'Most self-hosted servers need none. Leave it blank if yours does not.'});
+  }else if(def.kind==='openaicompat'){
+    fields = `<div class="small-note" style="margin:0 0 10px">${def.compatNote||''}</div>` + fields
+      + connField(id,'baseUrl','API base URL', v.baseUrl, {placeholder:'https://api.provider.com/v1', help:'https:// only — a public provider never gets business data in the clear.'})
+      + connField(id,'model','Model', v.model, {placeholder:'the model identifier from the provider’s documentation',
+          help:'Test Connection lists the models your key can see, so a misspelt name is caught here.'})
+      + connField(id,'apiKey','API key', '', {type:'password',
+          help: has.apiKey? 'A key is stored (encrypted). Leave blank to keep it, or type a new one to replace it.' : 'The key the provider issued. Sent as a bearer token.'})
+      + `<div class="field-grid">
+           ${connField(id,'privacyUrl','Privacy policy URL', v.privacyUrl, {placeholder:'https://…'})}
+           ${connField(id,'termsUrl','Data-processing / API terms URL', v.termsUrl, {placeholder:'https://…'})}
+         </div>`;
   }else if(def.kind==='inbound'){
     const seen = v.lastSeenAt;
     fields = `<div class="small-note" style="margin:0 0 10px">${def.inboundNote||''}</div>`
@@ -66039,7 +66188,13 @@ function toggleConnector(id){
    the firm has since changed.
    ===================================================================== */
 const AI_PANEL_KEY = '_aiPanel';
-const AI_CONNECTOR_IDS = ['bossai','claude','gemini'];
+const AI_CONNECTOR_IDS = ['bossai','claude','gemini','openai'];
+const AI_MODEL_NAMES = {bossai:'BOSS AI (your own model)', claude:'Claude (Anthropic)', gemini:'Gemini (Google)', openai:'Other AI model'};
+function aiModelName(id){
+  const c = (((ai.status||{}).connectors)||[]).find(x=>x.id===id);
+  const base = AI_MODEL_NAMES[id] || (c && c.name) || id || '';
+  return c && c.model && id!=='bossai' ? base+' · '+c.model : base;
+}
 const ai = {open:false, busy:false, turns:[], context:null, draft:'', selection:null,
             status:null, statusAt:0, report:null, error:null};
 
@@ -66054,7 +66209,10 @@ function aiAvailable(){ return canUse('useAiAssistant') && !inPublicMode(); }
    model first, because it is the only one nothing leaves. */
 function aiPickConnector(){
   const st = (ai.status||{}).connectors || [];
-  return st.find(c=>c.usable) || null;
+  /* The gateway on the server decides; this only mirrors which model it
+     will use first, for the strip at the top of the panel. */
+  const eff = ((ai.status||{}).gateway||{}).effective;
+  return (eff && st.find(c=>c.id===eff && c.usable)) || st.find(c=>c.usable) || null;
 }
 function aiBlockedReason(){
   const st = (ai.status||{}).connectors || [];
@@ -66497,13 +66655,15 @@ async function aiAsk(messages, opts){
     window.__aiOnText = opts.onText || null;
     const res = await fetch('/api/ai/chat', {
       method:'POST', headers: Object.assign({'Content-Type':'application/json'}, apiHeaders()),
-      body: JSON.stringify({connector: conn.id, system: opts.system || aiSystemBrief(),
+      // 'auto': the gateway answers with the active model, falling back if it fails.
+      body: JSON.stringify({connector: 'auto', system: opts.system || aiSystemBrief(), source: opts.source || 'chat',
         messages, maxTokens: opts.maxTokens, temperature: opts.temperature}),
     });
     const r = await res.json().catch(()=>({ok:false, message:'The assistant service did not answer.'}));
     window.__aiOnText = null;
     if(!r.ok) return {ok:false, message: r.message || 'The assistant could not answer.', reason: r.reason};
-    return {ok:true, text: r.text, connector: r.connector, reach: r.reach};
+    ai.lastModel = {id: r.connector, fallback: !!r.fallback, primary: r.primary, at: Date.now(), redacted: r.redacted || null};
+    return {ok:true, text: r.text, connector: r.connector, reach: r.reach, fallback: !!r.fallback, primary: r.primary, redacted: r.redacted || null};
   }catch(e){
     return {ok:false, message:'The assistant is not reachable from here. Nothing else in BOSS is affected.'};
   }
@@ -66565,9 +66725,11 @@ function aiDrawPanel(){
       ${view ? `<div class="ai-ria">${riaViewHtml()}</div>` : `
       <div class="ai-where">
         ${conn
-          ? `<span class="badge ${conn.reach==='private'?'ok':'warn'}">${conn.reach==='private'
+          ? `<span class="badge info" id="aiModelBadge" title="Chosen by an administrator in Setup → Connections → AI Model Connections">Model: ${esc(aiModelName(conn.id))}</span>
+             <span class="badge ${conn.reach==='private'?'ok':'warn'}">${conn.reach==='private'
               ? 'Your own model — nothing leaves your infrastructure'
-              : 'A public API, privacy verified by an administrator'}</span>`
+              : 'A public API, privacy verified by an administrator'}</span>
+             ${ai.lastModel && ai.lastModel.fallback && Date.now()-ai.lastModel.at < 600000 ? `<span class="badge warn" id="aiFallbackBadge">Fallback in use: ${esc(aiModelName(ai.lastModel.id))}</span>` : ''}`
           : hasRia ? `<span class="badge warn">Chat model not connected — data questions and files still work</span>` : `<span class="badge danger">Not available</span>`}
         ${hasRia ? `<span class="badge ok" title="Runs on this server; reads only what you can see">Data analysis on</span>` : ''}
       </div>
@@ -66629,7 +66791,7 @@ function aiDrawPanel(){
 function aiTurnHtml(t){
   if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t);
   if(t.kind==='ria-upload' && typeof riaUploadCard === 'function') return riaUploadCard(t);
-  if(t.role==='user') return `<div class="ai-turn ai-me"><div class="ai-bubble">${esc(t.content)}</div></div>`;
+  if(t.role==='user') return `<div class="ai-turn ai-me"><div class="ai-bubble">${esc(t.content)}</div>${t.route && /RIA/.test(t.route) ? `<div class="small-note ai-route" style="margin:2px 0 0;text-align:right">→ ${esc(t.route)}</div>` : ''}</div>`;
   return `<div class="ai-turn ai-bot"><div class="ai-bubble${t.live?' ai-caret':''}"${t.live?' id="aiLiveBubble"':''}>${aiFormat(t.content)}</div>
     ${t.live? '' : bossTurnFoot(t)}
     ${!t.live && t.advise? `<div class="ai-acts ai-analyse"><button class="btn sm" onclick="riaChatAdviseFollow(${JSON.stringify(t.advise).replace(/"/g,'&quot;')})"
@@ -66675,7 +66837,9 @@ async function aiSend(){
   /* A client's portfolio, goals, risk, retirement, the market, fund
      comparisons: RIA's financial advisor (ria.js), answering in this chat. */
   const chatModel = !!aiPickConnector();
+  const userTurn = ai.turns[ai.turns.length - 1];
   if(typeof riaWantsAdvisor === 'function' && riaWantsAdvisor(q, chatModel) && !riaState().sel.length){
+    userTurn.route = aiRouteOf(q, 'advisor');
     ai.busy = true;
     await riaChatAdvise(q);
     ai.busy = false; ai.scrollToCard = true;
@@ -66684,6 +66848,7 @@ async function aiSend(){
   }
   /* Numbers and files go to the analysis engine; it answers in this chat. */
   if(typeof riaWantsAnalysis === 'function' && riaWantsAnalysis(q, chatModel) && !(chatModel && aiLooksLikeReport(q) && !riaState().sel.length)){
+    userTurn.route = aiRouteOf(q, 'analysis');
     ai.busy = true;
     await riaChatAsk(q);
     ai.busy = false; ai.scrollToCard = true;
@@ -66697,7 +66862,9 @@ async function aiSend(){
     return;
   }
   ai.busy = true; aiDrawPanel();
-  const out = aiLooksLikeReport(q) ? await aiRunReport(q) : await bossRunChat(q);
+  const isReport = aiLooksLikeReport(q);
+  if(isReport) userTurn.route = aiRouteOf(q, 'report');
+  const out = isReport ? await aiRunReport(q) : await bossRunChat(q);
   ai.busy = false; ai.phase = '';
   // A trend, ranking, forecast or comparison: offer it to the analysis engine too;
   // a client's portfolio question: offer the advisor's full review.
@@ -66717,7 +66884,7 @@ async function aiRunChat(q){
   if(ctx) history.unshift({role:'user', content:'(context) '+ctx});
   const r = await aiAsk(history, {});
   if(!r.ok) return {error:r.message};
-  ai.turns.push({role:'assistant', content:r.text});
+  ai.turns.push({role:'assistant', content:r.text, route: AI_ROUTE.general, model: {id:r.connector, fallback:r.fallback, primary:r.primary, redacted:r.redacted}});
   return {};
 }
 /* The report route. The model writes a specification; BOSS builds the
@@ -67381,6 +67548,8 @@ async function bossRunChat(q){
   const r = await aiAsk(history.concat([{role:'user', content: ask}]), {system: sys, maxTokens: 1200,
     onText: text => { if(!shown){ shown = true; ai.turns.push(turn); aiDrawPanel(); } turn.content = text; bossPaintLive(text); }});
   if(!r.ok){ if(shown) ai.turns.splice(ai.turns.indexOf(turn), 1); return {error: r.message}; }
+  turn.route = aiRouteFromData(q, data, sops);
+  turn.model = {id: r.connector, fallback: r.fallback, primary: r.primary, redacted: r.redacted};
   if(!shown){ ai.turns.push(turn); aiDrawPanel(); await bossTypeOut(turn, r.text); }
   const m = String(r.text||'').match(BOSS_OPEN_RE);
   turn.content = bossStripOpen(r.text); delete turn.live;
@@ -67428,7 +67597,43 @@ function bossTurnFoot(t){
       ${analyticsBarSvg(t.chart.rows, ANALYTICS_COLORS[0], t.chart.title)}
       <button class="btn sm ghost" onclick="aiCloseP();${t.chart.src==='tasks' ? `navigate('analytics');setTimeout(()=>{const e=document.getElementById('anTasks');if(e)e.scrollIntoView({behavior:'smooth'})},50)` : `window._anSrc='${t.chart.src||'clients'}';navigate('analytics')`}">Open Analytics</button></div>` : '';
   const mk = (t.market||[]).map((q, qi) => lexiQuoteCard(q, ai.turns.indexOf(t), qi)).join('');
-  return (cl || sp || op || ch || mk) ? `${mk}${ch}<div class="ai-acts" style="flex-wrap:wrap">${op}${cl}</div>${sp}` : '';
+  const md = aiTurnModelHtml(t);
+  return (cl || sp || op || ch || mk) ? `${mk}${ch}<div class="ai-acts" style="flex-wrap:wrap">${op}${cl}</div>${sp}${md}` : md;
+}
+/* Under every generated answer: which engine the question was routed to,
+   and which model wrote the words — and whether that was a fallback. */
+function aiTurnModelHtml(t){
+  if(!t.model && !t.route) return '';
+  const m = t.model || {};
+  const red = m.redacted ? Object.keys(m.redacted).reduce((a,k)=>a+m.redacted[k],0) : 0;
+  return `<div class="small-note ai-model-foot" style="margin:4px 0 0">${t.route ? 'Routed to '+esc(t.route) : ''}${t.route && m.id ? ' · ' : ''}${m.id ? 'Answered by '+esc(aiModelName(m.id)) : ''}${m.fallback ? ` <span class="badge warn">fallback — ${esc(aiModelName(m.primary)||'the active model')} unavailable</span>` : ''}${red ? ' · '+red+' personal identifier'+(red>1?'s':'')+' masked' : ''}</div>`;
+}
+/* Which engine a question goes to. The specialised engines compute; the
+   conversational model coordinates and phrases. */
+const AI_ROUTE = {
+  financial:'Financial Intelligence (RIA advisor)', portfolio:'Portfolio Analytics (RIA advisor)', market:'Market Intelligence',
+  business:'Business Intelligence (RIA analysis)', document:'Document Processing (RIA analysis)', report:'Report builder (Business Intelligence)',
+  knowledge:'BOSS Knowledge (SOPs & policy)', technical:'Technical Knowledge', records:'Client records + BOSS Knowledge', general:'Conversation (active model)',
+};
+function aiRouteOf(q, how){
+  const s = String(q||'');
+  if(how==='advisor'){
+    if(/\b(market|nifty|sensex|sector|stock|share|global|crude|gold price|valuation)\b/i.test(s)) return AI_ROUTE.market;
+    if(/\b(portfolio|holdings?|overlap|rebalanc\w*|allocation|concentration|underperform\w*|exit|sell|redeem|switch)\b/i.test(s)) return AI_ROUTE.portfolio;
+    return AI_ROUTE.financial;
+  }
+  if(how==='analysis') return (typeof riaState==='function' && riaState().sel.length) ? AI_ROUTE.document : AI_ROUTE.business;
+  if(how==='report') return AI_ROUTE.report;
+  return AI_ROUTE.general;
+}
+function aiRouteFromData(q, data, sops){
+  if(data.liveMarket || data.marketNow) return AI_ROUTE.market;
+  if(data.portfolioSignals) return AI_ROUTE.portfolio;
+  if(data.clients) return AI_ROUTE.records;
+  if(data.chart || data.reads) return AI_ROUTE.business;
+  if(/\b(api|error|bug|code|script|excel formula|integration|webhook|json|sql|configure|setup|connector|login issue)\b/i.test(String(q||''))) return AI_ROUTE.technical;
+  if((sops||[]).length) return AI_ROUTE.knowledge;
+  return AI_ROUTE.general;
 }
 
 /* =====================================================================
@@ -68737,15 +68942,15 @@ const CONNECTOR_GUIDES = {
          title:'Models served', rows:[{t:'the model your server serves', v:'ready', hl:1}]}),
        cap:'If this does not answer from the BOSS server, nothing below will.'},
       {t:'Point BOSS at it',
-       d:'Setup → Developer Hub → Connections → RIA AI (your own model) → Configure. The base URL is the address plus /v1. The model is the name your server serves it under. A key only if your own server asks for one; most do not.',
-       art:()=>artBoss({name:'RIA AI (your own model)', btn:'Close', open:1, testHl:1, rows:[
+       d:'Setup → Developer Hub → Connections → AI Model Connections → BOSS AI (your own model) → Configure. The base URL is the address plus /v1. The model is the name your server serves it under. A key only if your own server asks for one; most do not.',
+       art:()=>artBoss({name:'BOSS AI (your own model)', btn:'Close', open:1, testHl:1, rows:[
          {l:'Endpoint (base URL)', v:'http://10.0.0.21:11434/v1', mono:1},
          {l:'Model', v:'the model your server serves', hl:1},
          {l:'Key, if your server wants one', v:'(usually blank)'}]}),
        cap:'Plain http is accepted here and only here: the traffic never leaves your network.'},
       {t:'Save, then test',
        d:'The test asks your server what it serves. A model name that does not match what came back is caught here, with the real list printed, rather than at the first question somebody asks the assistant.',
-       art:()=>artResult({name:'RIA AI (your own model)', ok:true,
+       art:()=>artResult({name:'BOSS AI (your own model)', ok:true,
          message:'Connected. Your own model server answered and serves 1 model(s). Nothing from BOSS leaves your infrastructure through this connector.'}),
        cap:'This is the only connector whose pass includes that last sentence.'},
     ],
@@ -68853,6 +69058,42 @@ const CONNECTOR_GUIDES = {
     rotate:'Create the replacement in the Console first, paste it over the old one in BOSS, save, test, and only then delete the old key in the Console. Doing it in that order leaves no gap.',
   },
 
+  openai: {
+    auth: 'An API key sent as a bearer token (Authorization: Bearer …), over https only.',
+    where: 'The provider’s own console — OpenAI, Azure OpenAI, Mistral, Groq, OpenRouter or any OpenAI-compatible service.',
+    testable: true,
+    checked: '2026-11',
+    prereqs: [
+      'An account with the provider, owned by the firm, with billing set up.',
+      'The provider’s privacy policy and data-processing terms, read by whoever will verify them.',
+      'The model identifier you intend to use, from the provider’s documentation.',
+    ],
+    steps: [
+      {t:'Create an API key in the provider’s console',
+       d:'Make a key for BOSS alone, so it can be revoked without touching anything else. Copy it once; most providers never show it again.',
+       cap:'One key per system makes the audit trail and a revocation simple.'},
+      {t:'Point BOSS at it',
+       d:'Setup → Developer Hub → Connections → AI Model Connections → Other AI model → Configure. Pick the provider to fill in its address (or Other, and paste the base URL ending /v1), type the model identifier and paste the key. Add the privacy policy and terms links if the preset did not.',
+       cap:'The key is encrypted on this server and never shown again.'},
+      {t:'Save, then test',
+       d:'The test lists the models your key can see. A model name that does not match is caught here, with the list printed.',
+       cap:'Connected means the provider accepted the key from this server.'},
+      {t:'Verify the privacy terms',
+       d:'Read the provider’s privacy policy and data-processing terms. If they meet the firm’s requirements, tick the box and say what you checked. Until then the provider can be tested but cannot carry business data, and cannot be made the active or fallback model.',
+       cap:'The verification is stamped with your account and the date, and written to the AI gateway audit log.'},
+    ],
+    confirm: {
+      text:'Connected, privacy verified and enabled. Then in AI Model Gateway (top of AI Model Connections) choose it as the active model or as a fallback, and press Test the gateway.',
+      success:'Connected · “The provider accepted the key and lists … model(s).”',
+    },
+    errors: [
+      {e:'A public provider must be reached over https://', why:'The base URL starts with http://.', fix:'Use the https:// address from the provider’s documentation.'},
+      {e:'401 / invalid API key', why:'The key was mistyped, revoked, or belongs to another project.', fix:'Create a new key and paste it again.'},
+      {e:'your key cannot see “…”', why:'The Model field does not match a model this key can use.', fix:'Copy the name from the list the test printed.'},
+      {e:'404 on /models', why:'The base URL is missing /v1 (or the provider’s own path).', fix:'Use the base URL exactly as the provider documents it for OpenAI-compatible access.'},
+    ],
+    rotate:'Create the new key, paste it here and test, then revoke the old one in the provider’s console. The change is recorded in the AI gateway audit log.',
+  },
   gemini: {
     auth: 'An API key sent as a query parameter (key=…), which is how Google AI Studio authenticates. Not a header, and not OAuth.',
     where: 'Google AI Studio, at aistudio.google.com.',
@@ -69412,6 +69653,7 @@ async function guideTestConnector(id){
     const res = await fetch('/api/connections/'+encodeURIComponent(id)+'/test', {method:'POST', headers: apiHeaders()});
     const r = await res.json();
     if(r.connection) connState.byId[id] = r.connection;
+    if(typeof isAiConnector==='function' && isAiConnector(id)){ aiGw.loaded = false; ai.statusAt = 0; }
     const out = connectorOutcome(!!r.ok, r.message);
     connState.guideResult = {kind:out.kind, label:out.label, message:r.message||''};
     connState.note[id] = {ok:!!r.ok, text:(r.ok?'Connected. ':out.label+'. ')+(r.message||'')};
@@ -69525,6 +69767,9 @@ function readConnectorForm(id){
   }else if(def.kind==='selfhosted'){
     ['baseUrl','model'].forEach(put);
     const k = val('apiKey'); if(k!==undefined) secrets.apiKey = k;
+  }else if(def.kind==='openaicompat'){
+    ['baseUrl','model','privacyUrl','termsUrl'].forEach(put);
+    const k = val('apiKey'); if(k!==undefined) secrets.apiKey = k;
   }else if(def.kind==='inbound'){
     const k = val('apiKey'); if(k!==undefined) secrets.apiKey = k;
   }else if(def.kind==='smtp'){
@@ -69545,18 +69790,14 @@ function readConnectorForm(id){
      Who said it and when are stamped here rather than typed, because the
      point of the record is that it was somebody's decision on a date. */
   if(isAiConnector(id) && connectorReach(id)==='public'){
-    const was = !!(connOf(id).config||{}).privacyVerified;
+    // Who verified, and when, is stamped by the server from the signed-in account.
     const now = val('privacyVerified');
     if(now!==undefined){
       config.privacyVerified = !!now;
       const note = val('privacyNote'); if(note!==undefined) config.privacyNote = note;
-      if(now && !was){
-        config.privacyVerifiedBy = (me()||{}).name || currentUser;
-        config.privacyVerifiedAt = new Date().toISOString();
-      }
-      if(!now){ config.privacyVerifiedBy = ''; config.privacyVerifiedAt = ''; }
     }
   }
+  if(isAiConnector(id)){ const m = val('redactPII'); if(m!==undefined) config.redactPII = !!m; }
   const en = val('enabled');
   return {config, secrets, enabled: en===undefined ? connOf(id).enabled : !!en};
 }
@@ -69582,6 +69823,7 @@ async function saveConnector(id){
   try{
     await putConnection(id, draft);
     connState.note[id] = {ok:true, text:'Saved. Press Test Connection to check the credentials against the provider.'};
+    if(isAiConnector(id)){ aiGw.loaded = false; ai.statusAt = 0; }
     await logAudit('Settings', id, 'Connection Saved', [{field:'connector', oldValue:'', newValue:connectorDef(id).name}]);
   }catch(e){
     connState.note[id] = {ok:false, text:e.message};
@@ -69598,6 +69840,7 @@ async function testConnector(id){
     const res = await fetch('/api/connections/'+encodeURIComponent(id)+'/test', {method:'POST', headers: apiHeaders()});
     const r = await res.json();
     if(r.connection) connState.byId[id] = r.connection;
+    if(typeof isAiConnector==='function' && isAiConnector(id)){ aiGw.loaded = false; ai.statusAt = 0; }
     connState.note[id] = {ok:!!r.ok, text:(r.ok?'Connected. ':'Test failed. ')+(r.message||'')};
     if(!r.ok){
       DB.errorLog.push({id:uid('ERR'), at:new Date().toISOString(), source:'Integration', module:'Integrations', recordId:id, error:connectorDef(id).name+': '+(r.message||'test failed'), retried:false, resolved:false});

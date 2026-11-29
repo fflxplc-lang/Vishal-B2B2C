@@ -366,11 +366,12 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
       const system = 'You explain the results of a data analysis to a business user at an Indian financial-services firm. '
         + 'Use ONLY the computed results given. Do not invent numbers, causes or data. If something cannot be concluded from them, say so. '
         + 'Write 4-8 short paragraphs or bullets: what the result means, what may explain it (clearly marked as possibilities), what to check next.';
-      aiAsk(connector, system, brief, (out) => {
+      aiAsk(connector || 'auto', system, brief, (out) => {
         if (!out.ok) return res.status(out.status || 502).json({ error: out.message || 'The AI connector did not answer.' });
-        call('POST', '/runs/' + id(req.params.id) + '/interpretation', { who: w, json: { text: out.text, connector } }).catch(() => {});
-        audit(w, 'explain', { run: run.id, connector, chars: brief.length });
-        res.json({ ok: true, text: out.text, connector, label: 'AI interpretation — written by an AI model from the computed results; not source data.' });
+        const used = out.connector || connector;
+        call('POST', '/runs/' + id(req.params.id) + '/interpretation', { who: w, json: { text: out.text, connector: used } }).catch(() => {});
+        audit(w, 'explain', { run: run.id, connector: used, chars: brief.length });
+        res.json({ ok: true, text: out.text, connector: used, fallback: !!out.fallback, label: 'AI interpretation — written by an AI model from the computed results; not source data.' });
       });
     }, (e) => fail(res, e));
   });

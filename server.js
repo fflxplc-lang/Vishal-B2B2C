@@ -342,17 +342,82 @@ function writeToDisk() {
  * Both live in connections.json, written 0600, beside data.json (outside the
  * repo in production) and never served by /api/storage.
  */
+/* Secrets are sealed on disk with AES-256-GCM, one envelope per connector,
+   and opened only into this process's memory. The key comes from
+   CRM_CONNECTIONS_KEY, else CRM_SESSION_SECRET, else a 0600 key file of its
+   own beside the store (a laptop). A file written before sealing existed
+   is read as it stands and sealed on the next write. If no key can open an
+   envelope (the secret was changed), the envelope is kept untouched rather
+   than overwritten, and the connector reads as having no credential. */
+const CONN_KEY_FILE = CONN_FILE.replace(/\.json$/, '') + '.key';
+function connKeys() {
+  const keys = [];
+  if (process.env.CRM_CONNECTIONS_KEY) keys.push(crypto.createHash('sha256').update(process.env.CRM_CONNECTIONS_KEY).digest());
+  if (process.env.CRM_SESSION_SECRET) keys.push(crypto.createHash('sha256').update(process.env.CRM_SESSION_SECRET + ':connections').digest());
+  try { keys.push(Buffer.from(fs.readFileSync(CONN_KEY_FILE, 'utf8').trim(), 'hex')); } catch (e) { /* none yet */ }
+  if (!keys.length) {
+    const k = crypto.randomBytes(32);
+    fs.writeFileSync(CONN_KEY_FILE, k.toString('hex'), { mode: 0o600 });
+    keys.push(k);
+  }
+  return keys.filter(k => k.length === 32);
+}
+function sealSecrets(obj) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', connKeys()[0], iv);
+  const enc = Buffer.concat([c.update(JSON.stringify(obj || {}), 'utf8'), c.final()]);
+  return { v: 1, alg: 'aes-256-gcm', iv: iv.toString('hex'), tag: c.getAuthTag().toString('hex'), enc: enc.toString('base64') };
+}
+function openSecrets(env) {
+  for (const k of connKeys()) {
+    try {
+      const d = crypto.createDecipheriv('aes-256-gcm', k, Buffer.from(env.iv, 'hex'));
+      d.setAuthTag(Buffer.from(env.tag, 'hex'));
+      return JSON.parse(Buffer.concat([d.update(Buffer.from(env.enc, 'base64')), d.final()]).toString('utf8'));
+    } catch (e) { /* try the next key */ }
+  }
+  return null;
+}
 let connections = {};
+let connNeedsSeal = false;   // a file from before sealing: sealed on the first write, which is now
 if (fs.existsSync(CONN_FILE)) {
-  try { connections = JSON.parse(fs.readFileSync(CONN_FILE, 'utf8')); }
+  try {
+    connections = JSON.parse(fs.readFileSync(CONN_FILE, 'utf8'));
+    Object.keys(connections).forEach(id => {
+      const c = connections[id];
+      if (!c || typeof c !== 'object') return;
+      if (!c.sealed) { if (c.secrets && Object.keys(c.secrets).length) connNeedsSeal = true; return; }
+      const open = openSecrets(c.sealed);
+      if (open) { c.secrets = open; delete c.sealed; }
+      else {
+        console.error('connections.json: the stored credentials for "' + id + '" could not be decrypted with the configured key; they are kept sealed and unused.');
+        Object.defineProperty(c, '_unreadable', { value: c.sealed, enumerable: false, writable: true });
+        delete c.sealed; c.secrets = {};
+      }
+    });
+  }
   catch (e) { console.error('Could not parse connections.json — starting from an empty store. Original error:', e.message); }
+}
+function sealedConnections() {
+  const out = {};
+  Object.keys(connections).forEach(id => {
+    const c = connections[id];
+    if (!c || typeof c !== 'object') { out[id] = c; return; }
+    const copy = Object.assign({}, c);
+    delete copy.secrets;
+    const has = c.secrets && Object.keys(c.secrets).length;
+    if (has) copy.sealed = sealSecrets(c.secrets);
+    else if (c._unreadable) copy.sealed = c._unreadable;
+    out[id] = copy;
+  });
+  return out;
 }
 let connWritePending = false, connWriteAgain = false;
 function writeConnections() {
   if (connWritePending) { connWriteAgain = true; return; }
   connWritePending = true;
   const tmpFile = CONN_FILE + '.tmp';
-  fs.writeFile(tmpFile, JSON.stringify(connections, null, 2), { mode: 0o600 }, (err) => {
+  fs.writeFile(tmpFile, JSON.stringify(sealedConnections(), null, 2), { mode: 0o600 }, (err) => {
     connWritePending = false;
     if (err) { console.error('Failed writing connections.json:', err); return; }
     fs.rename(tmpFile, CONN_FILE, (err2) => {
@@ -361,6 +426,7 @@ function writeConnections() {
     });
   });
 }
+if (connNeedsSeal) writeConnections();
 // What the browser is allowed to see: everything except the secrets themselves,
 // plus a flag per secret saying whether one is stored.
 function publicConnection(id) {
@@ -2157,15 +2223,21 @@ const CONNECTOR_KIND = {
      control" can be true rather than promised, so it is the one the assistant
      prefers and the only kind that is privacy-verified by its nature. */
   bossai:      'selfhosted',
+  /* Any other model behind an OpenAI-compatible API on somebody else's
+     service — OpenAI itself, Azure OpenAI, Mistral, Groq, OpenRouter, a
+     vendor gateway. It is public reach, so it carries business data only
+     once an administrator has verified its privacy terms, like Claude and
+     Gemini. Adding another provider of this shape is configuration, not code. */
+  openai:      'openaicompat',
 };
 /* Which connectors the AI Assistant may speak through at all. The others are
    mail, calendars and transaction platforms: nothing about them is a model. */
-const AI_CONNECTORS = ['bossai', 'claude', 'gemini'];
+const AI_CONNECTORS = ['bossai', 'claude', 'gemini', 'openai'];
 /* Where a connector's traffic goes. 'private' is an endpoint the firm runs or
    contracts for; 'public' is somebody else's multi-tenant API. The distinction
    is not cosmetic: it decides whether BOSS will put business data through it.
    An inbound connector sends nothing anywhere, so it is neither. */
-const CONNECTOR_REACH = { bossai: 'private', claude: 'public', gemini: 'public' };
+const CONNECTOR_REACH = { bossai: 'private', claude: 'public', gemini: 'public', openai: 'public' };
 /* An administrator attests, per connector, that its privacy terms have been
    read and meet the firm's requirements — zero retention, no training on our
    data, no sharing. Until they do, a public endpoint is refused business data,
@@ -2256,7 +2328,7 @@ app.get('/api/connections', checkApiKey, (req, res) => {
   // An API connector's credential lives in the same file under its own
   // prefix; it is not one of these and is never listed here.
   Object.keys(connections).forEach(id => {
-    if (id.indexOf('apiconn:') === 0) return;
+    if (id.indexOf('apiconn:') === 0 || id.indexOf('ai:') === 0) return;
     if (ids.indexOf(id) === -1) ids.push(id);
   });
   res.json({ connections: ids.map(publicConnection) });
@@ -2270,8 +2342,25 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   if (!CONNECTOR_KIND[id]) return res.status(404).json({ error: 'unknown connector: ' + id });
   const body = req.body || {};
   const existing = connections[id] || { config: {}, secrets: {} };
+  const before = { config: Object.assign({}, existing.config || {}), enabled: !!existing.enabled };
   if (body.config && typeof body.config === 'object') existing.config = Object.assign({}, existing.config, body.config);
   if (typeof body.enabled === 'boolean') existing.enabled = body.enabled;
+  /* Who verified a provider's privacy terms, and when, is stamped here from
+     the signed-in account — not taken from what the page sent. */
+  if (AI_CONNECTORS.indexOf(id) >= 0) {
+    const cfg = existing.config || {};
+    const who = auditWho(req);
+    if (cfg.privacyVerified === true && before.config.privacyVerified !== true) {
+      cfg.privacyVerifiedBy = who.name || who.email || 'an administrator';
+      cfg.privacyVerifiedAt = new Date().toISOString();
+    } else if (cfg.privacyVerified !== true && before.config.privacyVerified === true) {
+      cfg.privacyVerifiedBy = ''; cfg.privacyVerifiedAt = '';
+    } else if (cfg.privacyVerified === true) {
+      cfg.privacyVerifiedBy = before.config.privacyVerifiedBy || cfg.privacyVerifiedBy;
+      cfg.privacyVerifiedAt = before.config.privacyVerifiedAt || cfg.privacyVerifiedAt;
+    }
+    existing.config = cfg;
+  }
   existing.secrets = existing.secrets || {};
   if (body.secrets && typeof body.secrets === 'object') {
     Object.keys(body.secrets).forEach(k => {
@@ -2281,14 +2370,28 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
       // '' — the user left the box blank, so the stored value stands
     });
   }
-  // Changing the configuration invalidates an earlier successful test.
-  if (body.config || (body.secrets && Object.keys(body.secrets).length)) {
+  /* Changing how the connector connects invalidates an earlier successful
+     test. Recording a privacy decision or a masking choice does not: the
+     endpoint and the credential are the same as when they were tested. */
+  const POLICY_KEYS = ['privacyVerified', 'privacyNote', 'privacyVerifiedBy', 'privacyVerifiedAt', 'redactPII', 'privacyUrl', 'termsUrl'];
+  const connChanged = Object.keys(body.config || {}).some(k => POLICY_KEYS.indexOf(k) === -1
+    && JSON.stringify(before.config[k]) !== JSON.stringify((existing.config || {})[k]));
+  const secretChanged = Object.keys(body.secrets || {}).some(k => body.secrets[k] === null || (typeof body.secrets[k] === 'string' && body.secrets[k].length));
+  if (connChanged || secretChanged) {
     if (existing.status === 'Connected') existing.status = 'Configured — not tested since the last change';
     existing.lastTestOk = false;
   }
   existing.updatedAt = new Date().toISOString();
   connections[id] = existing;
   writeConnections();
+  if (AI_CONNECTORS.indexOf(id) >= 0) {
+    // What changed, never a value of a secret.
+    const changed = Object.keys(body.config || {}).filter(k => JSON.stringify(before.config[k]) !== JSON.stringify((existing.config || {})[k]));
+    const secretKeys = Object.keys(body.secrets || {}).filter(k => body.secrets[k] === null || (typeof body.secrets[k] === 'string' && body.secrets[k].length));
+    if (changed.length || secretKeys.length) aiAudit(req, 'connector.config', { connector: id, fields: changed, secrets: secretKeys.map(k => k + (body.secrets[k] === null ? ' (cleared)' : ' (replaced)')) });
+    if (before.enabled !== !!existing.enabled) aiAudit(req, existing.enabled ? 'connector.enabled' : 'connector.disabled', { connector: id });
+    if (changed.indexOf('privacyVerified') >= 0) aiAudit(req, existing.config.privacyVerified ? 'privacy.verified' : 'privacy.withdrawn', { connector: id, note: String(existing.config.privacyNote || '').slice(0, 300) });
+  }
   res.json({ connection: publicConnection(id) });
 });
 
@@ -3444,6 +3547,7 @@ app.delete('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   if (!connections[id]) return res.status(404).json({ error: 'nothing stored for ' + id });
   delete connections[id];
   writeConnections();
+  if (AI_CONNECTORS.indexOf(id) >= 0) aiAudit(req, 'connector.removed', { connector: id });
   res.json({ id, deleted: true, connection: publicConnection(id) });
 });
 
@@ -3462,6 +3566,7 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
     c.lastTestMessage = result.message;
     connections[id] = c;
     writeConnections();
+    if (AI_CONNECTORS.indexOf(id) >= 0) aiAudit(req, 'connector.test', { connector: id, ok: !!result.ok, message: String(result.message || '').slice(0, 300) });
     res.json({ ok: !!result.ok, message: result.message, connection: publicConnection(id) });
   };
 
@@ -3501,6 +3606,20 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
   /* The firm's own model. The honest test is to ask it what it serves: a
      model list that answers proves the endpoint is up, reachable from this
      server, and speaking the protocol the assistant will use. */
+  if (kind === 'openaicompat') {
+    const base = String(config.baseUrl || '').replace(/\/+$/, '');
+    const bad = openaiCompatProblem(base);
+    if (bad) return finish({ ok: false, message: bad });
+    if (!secrets.apiKey) return finish({ ok: false, message: 'No API key is stored yet. Enter the key the provider issued and save first.' });
+    return httpProbeJsonAny({ url: base + '/models', headers: { Authorization: 'Bearer ' + secrets.apiKey } }, (r) => {
+      if (!r.ok) return finish({ ok: false, message: r.message });
+      const list = ((r.json && r.json.data) || []).map(m => m && m.id).filter(Boolean);
+      if (config.model && list.length && list.indexOf(config.model) === -1)
+        return finish({ ok: false, message: 'The provider answered, but your key cannot see \u201c' + config.model + '\u201d. It can see: ' + list.slice(0, 8).join(', ') + '.' });
+      return finish({ ok: true, message: 'Connected. The provider accepted the key' + (list.length ? ' and lists ' + list.length + ' model(s)' : '') + '.' });
+    });
+  }
+
   if (kind === 'selfhosted') {
     const base = String(config.baseUrl || '').replace(/\/+$/, '');
     if (!base) return finish({ ok: false, message: 'No endpoint is set. Put your model server\u2019s base URL here \u2014 the one ending /v1 on most of them.' });
@@ -3605,9 +3724,10 @@ function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens
   // The firm's own model, behind an OpenAI-compatible endpoint. Ollama, vLLM,
   // LM Studio and every enterprise gateway worth the name speak this, so one
   // adapter covers them all and the firm is not locked to a vendor.
-  if (kind === 'selfhosted') {
+  if (kind === 'selfhosted' || kind === 'openaicompat') {
     const base = String(config.baseUrl || '').replace(/\/+$/, '');
     if (!base) return cb({ ok: false, message: 'No endpoint is set. Put your model server’s base URL in the connector.' });
+    if (kind === 'openaicompat') { const bad = openaiCompatProblem(base); if (bad) return cb({ ok: false, message: bad }); }
     const model = config.model;
     if (!model) return cb({ ok: false, message: 'No model is set on the connector.' });
     const msgs = (system ? [{ role: 'system', content: system }] : []).concat(messages);
@@ -3661,30 +3781,193 @@ function httpProbeJsonAny(opts, cb) {
   req.end();
 }
 
-// POST /api/ai/chat  { connector, system?, messages:[{role,content}], maxTokens?, temperature? }
-// Returns { ok, text } or { ok:false, message, reason }. Signed-in users only.
-app.post('/api/ai/chat', checkApiKey, (req, res) => {
-  const t0 = Date.now();
-  const seq = ++aiCallSeq;
-  const body = req.body || {};
-  const id = String(body.connector || '').toLowerCase();
-  const deny = (code, message, extra) => {
-    console.log('[ai] #' + seq + ' ' + (id || '?') + ' refused: ' + code);
-    res.status(code === 'not_configured' ? 409 : 403)
-       .json(Object.assign({ ok: false, reason: code, message }, extra || {}));
-  };
-  if (AI_CONNECTORS.indexOf(id) === -1)
-    return deny('unknown', 'That is not a connector the assistant can speak through.');
-  const c = connections[id];
-  if (!c) return deny('not_configured', 'That connector has not been set up yet.');
-  if (!c.enabled) return deny('disabled', 'That connector is switched off. Tick “Enable this channel” on it.');
-  if (c.status !== 'Connected')
-    return deny('not_connected', 'That connector is not connected. Test it in Setup → Connections first.');
-  /* The gate. A public API with unverified terms gets nothing, however good
-     its key is — which is the whole point of the requirement. */
-  const p = aiPrivacyState(id);
-  if (!p.ok) return deny('privacy', p.why, { privacy: p });
+/* ---------------------------------------------------------------------
+   THE AI MODEL GATEWAY
 
+   One place decides which model answers. An administrator picks the active
+   conversational model and an ordered list of fallbacks in Setup →
+   Connections → AI Model Connections; every chat in BOSS (LEXI, RIA AI,
+   reports, RIA's "Explain") asks the gateway, not a provider. If the active
+   model is unavailable or errors, the next usable one answers and the reply
+   says so. The conversation itself lives in the page and is the same plain
+   list of turns whichever model reads it, so switching models loses nothing.
+
+   A provider is usable only when it is set up, switched on, has passed a
+   real test since its last change, and — if it is somebody else's public
+   service — an administrator has verified its privacy terms. Nothing can be
+   made active or fallback until all of that is true, and a provider that
+   stops being usable is skipped at the moment of the call, whatever the
+   gateway says.
+
+   The Python engines (RIA analysis, the advisor) never call a model. They
+   compute; the gateway only phrases. So changing the model changes no
+   number BOSS shows.
+   --------------------------------------------------------------------- */
+const AI_GATEWAY_KEY = 'ai:gateway';
+const AI_AUDIT_FILE = process.env.CRM_AI_AUDIT_FILE || path.join(path.dirname(DB_FILE), 'ai-gateway-audit.log');
+const AI_PROVIDER_NAMES = { bossai: 'BOSS AI (your own model)', claude: 'Claude (Anthropic)', gemini: 'Gemini (Google)', openai: 'Other AI model (OpenAI-compatible)' };
+const aiStats = {};     // per provider, since this process started: counts and the last error — never content
+function auditWho(req) {
+  const u = signedInUser(req) || {};
+  let name = '';
+  try { const m = storeList('team').find(t => t && String(t.email || '').toLowerCase() === String(u.email || '').toLowerCase()); name = (m && m.name) || ''; } catch (e) { /* no team yet */ }
+  return { email: u.email || '', name, role: u.role || '' };
+}
+/* The gateway's own log: one JSON line per event, 0600, beside the store.
+   It records who changed what and which model answered or failed. It never
+   records a prompt, an answer, a key or a record. */
+function aiAudit(req, event, detail) {
+  const who = req ? auditWho(req) : { email: 'system', name: 'BOSS', role: 'system' };
+  const row = Object.assign({ at: new Date().toISOString(), event, by: who.name || who.email, email: who.email, role: who.role }, detail || {});
+  try {
+    try { if (fs.statSync(AI_AUDIT_FILE).size > 5 * 1024 * 1024) fs.renameSync(AI_AUDIT_FILE, AI_AUDIT_FILE + '.1'); } catch (e) { /* no file yet */ }
+    fs.appendFileSync(AI_AUDIT_FILE, JSON.stringify(row) + '\n', { mode: 0o600 });
+  } catch (e) { console.error('[ai] could not write the gateway audit log:', e.message); }
+}
+function aiAuditTail(limit) {
+  let text = '';
+  try { text = fs.readFileSync(AI_AUDIT_FILE, 'utf8'); } catch (e) { return []; }
+  return text.trim().split('\n').filter(Boolean).slice(-limit).reverse().map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean);
+}
+/* A public OpenAI-compatible provider must be reached over https. Plain http
+   is accepted only on this machine itself (a local proxy or a test). */
+function openaiCompatProblem(base) {
+  if (!base) return 'No endpoint is set. Put the provider’s API base URL here — usually ending /v1.';
+  let u; try { u = new URL(base); } catch (e) { return 'That is not a valid URL.'; }
+  if (u.protocol === 'https:') return '';
+  if (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) return '';
+  return 'A public provider must be reached over https://, so that business data is never sent in the clear.';
+}
+/* Sensitive-data control. Personal identifiers are masked before anything
+   goes to a provider — on by default for public providers, optional for the
+   firm's own model. The masking happens on the server, after the page has
+   already sent only what the user may see. */
+const AI_PII_RULES = [
+  ['PAN', /\b[A-Z]{5}[0-9]{4}[A-Z]\b/g],
+  // A number is an identifier only when it stands alone: not part of a
+  // longer number, a decimal or an Indian-grouped amount (12,50,000).
+  ['AADHAAR', /(?<!\d|\d[.,])[2-9][0-9]{3}[\s-]?[0-9]{4}[\s-]?[0-9]{4}(?!\d|[.,]\d)/g],
+  ['EMAIL', /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g],
+  ['PHONE', /(?<!\d|\d[.,]|₹\s?)(?:\+91[\s-]?|0)?[6-9][0-9]{4}[\s-]?[0-9]{5}(?!\d|[.,]\d)/g],
+  ['IFSC', /\b[A-Z]{4}0[A-Z0-9]{6}\b/g],
+  ['ACCOUNT', /(\b(?:a\/c|acct|account|bank account)(?:\s*(?:no|number|#))?\.?\s*[:\-]?\s*)\d{6,18}\b/gi],
+];
+function aiRedactOn(id) {
+  const cfg = (connections[id] || {}).config || {};
+  if (cfg.redactPII === true || cfg.redactPII === false) return cfg.redactPII;
+  return CONNECTOR_REACH[id] === 'public';
+}
+function aiRedact(text, tally) {
+  let out = String(text || '');
+  AI_PII_RULES.forEach(([label, rx]) => {
+    out = out.replace(rx, (m, pre) => {
+      tally[label] = (tally[label] || 0) + 1;
+      return label === 'ACCOUNT' ? pre + '[ACCOUNT]' : '[' + label + ']';
+    });
+  });
+  return out;
+}
+/* Usable now, and if not, why not — in the words the page shows. */
+function aiUsable(id) {
+  if (AI_CONNECTORS.indexOf(id) === -1) return { ok: false, reason: 'unknown', why: 'That is not a model BOSS can talk to.' };
+  const c = connections[id];
+  if (!c) return { ok: false, reason: 'not_configured', why: 'It has not been set up yet.' };
+  if (!c.enabled) return { ok: false, reason: 'disabled', why: 'It is switched off.' };
+  if (c.status !== 'Connected') return { ok: false, reason: 'not_connected', why: 'It has not passed a connection test since it was last changed.' };
+  const p = aiPrivacyState(id);
+  if (!p.ok) return { ok: false, reason: 'privacy', why: p.why, privacy: p };
+  return { ok: true, privacy: p };
+}
+function gatewayConfig() {
+  const g = (connections[AI_GATEWAY_KEY] || {}).config || {};
+  const active = AI_CONNECTORS.indexOf(g.active) >= 0 ? g.active : null;
+  const fallback = (Array.isArray(g.fallback) ? g.fallback : []).filter((id, i, a) => AI_CONNECTORS.indexOf(id) >= 0 && id !== active && a.indexOf(id) === i);
+  return { mode: active ? 'manual' : 'automatic', active, fallback, updatedBy: g.updatedBy || null, updatedAt: g.updatedAt || null };
+}
+/* The order models are tried in. Chosen by an administrator, or, until one
+   chooses, every model in the order that keeps data closest: the firm's
+   own first. */
+function gatewayChain() {
+  const g = gatewayConfig();
+  return g.active ? [g.active].concat(g.fallback) : AI_CONNECTORS.slice();
+}
+function gatewayState() {
+  const g = gatewayConfig();
+  const chain = gatewayChain();
+  const usable = chain.filter(id => aiUsable(id).ok);
+  return Object.assign({}, g, { chain, usable, effective: usable[0] || null,
+    activeUsable: g.active ? aiUsable(g.active).ok : null, names: AI_PROVIDER_NAMES });
+}
+function aiNote(id, ok, message) {
+  const st = aiStats[id] = aiStats[id] || { ok: 0, failed: 0 };
+  if (ok) { st.ok++; st.lastOkAt = new Date().toISOString(); }
+  else { st.failed++; st.lastFailAt = new Date().toISOString(); st.lastError = String(message || '').slice(0, 300); }
+}
+/* Ask through the gateway. connector 'auto' (or none) walks the chain and
+   falls back; a named connector is that connector only.
+   done({ok, text, connector, primary, fallback, tried, reach, via, redacted}
+      | {ok:false, status, reason, message, tried}) */
+function aiRoute(opts, done) {
+  const t0 = Date.now(), seq = ++aiCallSeq;
+  const named = String(opts.connector || '').toLowerCase();
+  const explicit = named && named !== 'auto';
+  const chain = explicit ? [named] : gatewayChain();
+  const wanted = chain[0] || null;
+  const tried = [];
+  const size = (opts.messages || []).reduce((n, m) => n + String(m.content || '').length, 0) + String(opts.system || '').length;
+  const next = (i) => {
+    if (i >= chain.length) {
+      const failed = tried.filter(t => !t.skipped);
+      if (failed.length) {
+        aiAudit(opts.req, 'ai.all_failed', { source: opts.source || 'chat', tried: tried.map(t => t.id + ': ' + (t.message || t.why)).slice(0, 6) });
+        return done({ ok: false, status: 502, reason: 'provider', tried,
+          message: failed.length > 1 ? 'No model could answer — ' + failed.map(t => (AI_PROVIDER_NAMES[t.id] || t.id) + ': ' + t.message).join(' · ') : failed[0].message });
+      }
+      const skip = tried[0];
+      return done({ ok: false, status: skip && skip.reason === 'privacy' ? 403 : 409, reason: skip ? skip.reason : 'not_configured', tried,
+        message: !skip ? 'No AI model is connected. An administrator connects one in Setup → Connections → AI Model Connections.'
+          : chain.length === 1 ? (AI_PROVIDER_NAMES[skip.id] || skip.id) + ': ' + skip.why
+          : 'No AI model is available. An administrator connects and verifies one in Setup → Connections → AI Model Connections.',
+        privacy: skip && skip.privacy });
+    }
+    const id = chain[i];
+    const u = aiUsable(id);
+    if (!u.ok) { tried.push({ id, skipped: true, reason: u.reason, why: u.why, privacy: u.privacy }); return next(i + 1); }
+    const c = connections[id];
+    const tally = {};
+    const redact = aiRedactOn(id);
+    const system = redact ? aiRedact(opts.system || '', tally) : String(opts.system || '');
+    const messages = (opts.messages || []).map(m => ({ role: m.role, content: redact ? aiRedact(m.content, tally) : m.content }));
+    aiProviderCall({ id, kind: CONNECTOR_KIND[id], config: c.config || {}, secrets: c.secrets || {}, system, messages,
+      maxTokens: opts.maxTokens, temperature: opts.temperature }, (r) => {
+      aiNote(id, r.ok, r.message);
+      /* The process log: who, through what, how big, how long, whether it
+         worked. Not the prompt, not the answer, not a record id. */
+      console.log('[ai] #' + seq + ' ' + id + (opts.source ? ' (' + opts.source + ')' : '') + ' ' + (r.ok ? 'ok' : 'failed')
+        + ' in=' + size + 'ch out=' + (r.ok ? String(r.text).length : 0) + 'ch ' + (Date.now() - t0) + 'ms');
+      if (!r.ok) {
+        tried.push({ id, message: r.message });
+        aiAudit(opts.req, 'ai.request_failed', { connector: id, source: opts.source || 'chat', message: String(r.message || '').slice(0, 300) });
+        return next(i + 1);
+      }
+      const fellBack = !explicit && id !== wanted;
+      if (fellBack) aiAudit(opts.req, 'ai.fallback', { from: wanted, to: id, source: opts.source || 'chat',
+        because: tried.map(t => t.id + ': ' + (t.message || t.why)).slice(0, 4) });
+      const n = Object.keys(tally).reduce((a, k) => a + tally[k], 0);
+      done({ ok: true, text: r.text, connector: id, name: AI_PROVIDER_NAMES[id] || id, primary: wanted, fallback: fellBack, tried,
+        reach: u.privacy.reach, via: u.privacy.by || u.privacy.reach, redacted: n ? tally : null });
+    });
+  };
+  next(0);
+}
+
+// POST /api/ai/chat  { connector?: 'auto' | id, system?, messages:[{role,content}], maxTokens?, temperature? }
+// Returns { ok, text, connector, primary, fallback, ... } or { ok:false, message, reason }. Signed-in users only.
+app.post('/api/ai/chat', checkApiKey, (req, res) => {
+  const body = req.body || {};
+  const id = String(body.connector || 'auto').toLowerCase();
+  if (id !== 'auto' && AI_CONNECTORS.indexOf(id) === -1)
+    return res.status(403).json({ ok: false, reason: 'unknown', message: 'That is not a connector the assistant can speak through.' });
   const messages = Array.isArray(body.messages) ? body.messages
     .filter(m => m && typeof m.content === 'string' && m.content.length)
     .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content) }))
@@ -3694,45 +3977,97 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
   if (size > AI_MAX_CHARS)
     return res.status(413).json({ ok: false, reason: 'too_big',
       message: 'That is ' + Math.round(size / 1000) + 'KB of context. Narrow the request — a filter, a shorter period, fewer records — so only what the task needs is sent.' });
-
-  aiProviderCall({ id, kind: CONNECTOR_KIND[id], config: c.config || {}, secrets: c.secrets || {},
-    system: body.system ? String(body.system) : '', messages,
-    maxTokens: body.maxTokens, temperature: body.temperature }, (r) => {
-    /* What goes in the log: who, through what, how big, how long, and whether
-       it worked. Not the prompt, not the answer, not a record id. */
-    console.log('[ai] #' + seq + ' ' + id + ' ' + (r.ok ? 'ok' : 'failed')
-      + ' in=' + size + 'ch out=' + (r.ok ? String(r.text).length : 0) + 'ch '
-      + (Date.now() - t0) + 'ms');
-    if (!r.ok) return res.status(502).json({ ok: false, reason: 'provider', message: r.message });
-    res.json({ ok: true, text: r.text, connector: id, reach: p.reach, via: p.by || p.reach });
+  aiRoute({ connector: id, system: body.system ? String(body.system) : '', messages, maxTokens: body.maxTokens,
+    temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24) }, (r) => {
+    if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy,
+      tried: (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })) });
+    res.json({ ok: true, text: r.text, connector: r.connector, name: r.name, primary: r.primary, fallback: r.fallback,
+      tried: r.tried.map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })), reach: r.reach, via: r.via, redacted: r.redacted });
   });
 });
-/* The same gate as /api/ai/chat, for a server-side caller (RIA's "Explain
-   with AI"): the connector must be set up, switched on, connected and
-   privacy-verified, or nothing is sent. done({ok, text} | {ok:false, status, message}). */
+/* The same gateway for a server-side caller (RIA's "Explain with AI").
+   connector '' or 'auto' uses the active model and its fallbacks.
+   done({ok, text, connector} | {ok:false, status, message}). */
 function aiAsk(connector, system, text, done) {
-  const id = String(connector || '').toLowerCase();
-  if (AI_CONNECTORS.indexOf(id) === -1) return done({ ok: false, status: 400, message: 'Choose an AI connector.' });
-  const c = connections[id];
-  if (!c || !c.enabled || c.status !== 'Connected') return done({ ok: false, status: 409, message: 'That connector is not set up, switched on and connected.' });
-  const p = aiPrivacyState(id);
-  if (!p.ok) return done({ ok: false, status: 403, message: p.why });
   if (String(text).length + String(system).length > AI_MAX_CHARS) return done({ ok: false, status: 413, message: 'The result is too large to send.' });
-  const seq = ++aiCallSeq, t0 = Date.now();
-  aiProviderCall({ id, kind: CONNECTOR_KIND[id], config: c.config || {}, secrets: c.secrets || {}, system: String(system),
-    messages: [{ role: 'user', content: String(text) }], maxTokens: 1200, temperature: 0.2 }, (r) => {
-    console.log('[ai] #' + seq + ' ' + id + ' (ria) ' + (r.ok ? 'ok' : 'failed') + ' in=' + String(text).length + 'ch ' + (Date.now() - t0) + 'ms');
-    done(r.ok ? { ok: true, text: r.text } : { ok: false, status: 502, message: r.message });
+  aiRoute({ connector: connector || 'auto', system: String(system), messages: [{ role: 'user', content: String(text) }],
+    maxTokens: 1200, temperature: 0.2, source: 'ria' }, (r) => {
+    done(r.ok ? { ok: true, text: r.text, connector: r.connector, fallback: r.fallback } : { ok: false, status: r.status || 502, message: r.message });
   });
 }
-// GET /api/ai/status -> which connectors the assistant may actually use, and why not where it may not.
+// GET /api/ai/status -> which models the assistant may use, why not where it may not, and which one answers.
 app.get('/api/ai/status', checkApiKey, (req, res) => {
   res.json({ connectors: AI_CONNECTORS.map(id => {
     const c = connections[id] || {};
     const p = aiPrivacyState(id);
-    return { id, enabled: !!c.enabled, status: connectorStatusOf(id), reach: p.reach,
-             usable: !!c.enabled && c.status === 'Connected' && p.ok, privacy: p };
-  }) });
+    return { id, name: AI_PROVIDER_NAMES[id], enabled: !!c.enabled, status: connectorStatusOf(id), reach: p.reach,
+             usable: aiUsable(id).ok, privacy: p, model: (c.config || {}).model || null };
+  }), gateway: gatewayState() });
+});
+
+/* ---- the gateway, where an administrator runs it ---- */
+function requireAiAdmin(req, res, next) {
+  const user = signedInUser(req);
+  if (user && user.role === 'admin') return next();
+  res.status(403).json({ ok: false, message: 'Only an administrator can connect AI models or change which one is active.' });
+}
+function gatewayProviders() {
+  return AI_CONNECTORS.map(id => {
+    const c = connections[id] || {};
+    const u = aiUsable(id);
+    return { id, name: AI_PROVIDER_NAMES[id], kind: CONNECTOR_KIND[id], reach: CONNECTOR_REACH[id], enabled: !!c.enabled,
+      status: connectorStatusOf(id), usable: u.ok, why: u.ok ? '' : u.why, model: (c.config || {}).model || null,
+      redactPII: aiRedactOn(id), privacy: aiPrivacyState(id), lastTestAt: c.lastTestAt || null, lastTestOk: c.lastTestOk === true,
+      lastTestMessage: c.lastTestMessage || null, stats: aiStats[id] || { ok: 0, failed: 0 } };
+  });
+}
+app.get('/api/ai/gateway', checkApiKey, requireAiAdmin, (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ ok: true, gateway: gatewayState(), providers: gatewayProviders() });
+});
+// PUT /api/ai/gateway { active: id | null, fallback: [id...] }
+app.put('/api/ai/gateway', checkApiKey, requireAiAdmin, (req, res) => {
+  const body = req.body || {};
+  const before = gatewayConfig();
+  const active = body.active === null || body.active === '' || body.active === 'auto' ? null : String(body.active || before.active || '').toLowerCase() || null;
+  const fallback = Array.isArray(body.fallback) ? body.fallback.map(x => String(x).toLowerCase()) : before.fallback;
+  const problems = [];
+  if (active) {
+    const u = aiUsable(active);
+    if (!u.ok) problems.push((AI_PROVIDER_NAMES[active] || active) + ' cannot be made active: ' + u.why);
+  }
+  fallback.forEach(id => {
+    if (id === active) return;
+    const u = aiUsable(id);
+    if (!u.ok) problems.push((AI_PROVIDER_NAMES[id] || id) + ' cannot be a fallback: ' + u.why);
+  });
+  if (problems.length) {
+    aiAudit(req, 'gateway.refused', { active, fallback, problems });
+    return res.status(409).json({ ok: false, message: problems.join(' '), problems });
+  }
+  const who = auditWho(req);
+  connections[AI_GATEWAY_KEY] = { config: { active, fallback: fallback.filter((id, i, a) => id !== active && a.indexOf(id) === i),
+    updatedBy: who.name || who.email, updatedAt: new Date().toISOString() } };
+  writeConnections();
+  const after = gatewayConfig();
+  aiAudit(req, 'gateway.changed', { from: { active: before.active, fallback: before.fallback }, to: { active: after.active, fallback: after.fallback } });
+  res.json({ ok: true, gateway: gatewayState(), providers: gatewayProviders() });
+});
+// POST /api/ai/gateway/test { connector?: id }  — a real, tiny completion, no business data in it.
+app.post('/api/ai/gateway/test', checkApiKey, requireAiAdmin, (req, res) => {
+  const id = String((req.body || {}).connector || 'auto').toLowerCase();
+  const t0 = Date.now();
+  aiRoute({ connector: id, system: 'You are a connectivity check. Reply with the single word OK.',
+    messages: [{ role: 'user', content: 'Reply with OK.' }], maxTokens: 20, temperature: 0, req, source: 'test' }, (r) => {
+    aiAudit(req, 'gateway.test', { connector: id, ok: !!r.ok, answeredBy: r.connector || null, fallback: !!r.fallback, ms: Date.now() - t0,
+      message: r.ok ? '' : String(r.message || '').slice(0, 300) });
+    res.json({ ok: !!r.ok, connector: r.connector || null, name: r.name || null, fallback: !!r.fallback, ms: Date.now() - t0,
+      message: r.ok ? 'Answered by ' + (r.name || r.connector) + (r.fallback ? ' (fallback)' : '') + ' in ' + (Date.now() - t0) + ' ms.' : r.message,
+      tried: (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })) });
+  });
+});
+app.get('/api/ai/gateway/audit', checkApiKey, requireAiAdmin, (req, res) => {
+  const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 100));
+  res.set('Cache-Control', 'no-store').json({ ok: true, rows: aiAuditTail(limit) });
 });
 
 /* The editors' way in. Not behind the CRM's API key: an extension running on

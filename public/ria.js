@@ -654,8 +654,9 @@ async function riaExplain(rid){
     const st = typeof aiRefreshStatus === 'function' ? await aiRefreshStatus(true) : {connectors: []};
     const conn = (st.connectors || []).find(c=>c.usable);
     if(!conn) throw new Error(typeof aiBlockedReason === 'function' ? aiBlockedReason() : 'No AI connector is available.');
-    const j = await riaApi('POST', '/api/ria/runs/' + encodeURIComponent(rid) + '/explain', {connector: conn.id});
-    S.explains[rid] = {text: j.text, connector: j.connector};
+    // The gateway picks the model (the active one, then its fallbacks).
+    const j = await riaApi('POST', '/api/ria/runs/' + encodeURIComponent(rid) + '/explain', {connector: 'auto'});
+    S.explains[rid] = {text: j.text, connector: j.connector, fallback: j.fallback};
   }catch(e){ S.explains[rid] = {error: e.message}; }
   redraw();
 }
@@ -663,7 +664,8 @@ function riaExplainHtml(x){
   if(x.busy) return `<div class="card ria-ai"><span class="ria-spin"></span> The AI model is reading the computed results…</div>`;
   if(x.error) return `<div class="ria-alert warn">${riaEsc(x.error)}</div>`;
   return `<div class="card ria-ai"><div class="ria-ai-label">AI interpretation — written by an AI model from the computed results above. It is an interpretation, not source data; check it against the figures.</div>
-    <div class="ria-ai-text">${riaEsc(x.text || '')}</div></div>`;
+    <div class="ria-ai-text">${riaEsc(x.text || '')}</div>
+    ${x.connector ? `<div class="ria-note">Model: ${riaEsc(typeof aiModelName === 'function' ? aiModelName(x.connector) : x.connector)}${x.fallback ? ' — fallback, the active model was unavailable' : ''}</div>` : ''}</div>`;
 }
 
 /* ---------- charts (SVG; hover for values; a table view for every chart) ---------- */
