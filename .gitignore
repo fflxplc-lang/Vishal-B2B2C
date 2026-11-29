@@ -28,3 +28,4 @@ ria-data/
 
 # Browser-suite scratch (servers, stores, logs)
 tests/.work/
+tests/.times
