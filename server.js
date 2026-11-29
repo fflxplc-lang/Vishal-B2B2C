@@ -445,7 +445,7 @@ function publicConnection(id) {
     lastTestMessage: c.lastTestMessage || null,
     updatedAt: c.updatedAt || null,
     // What the assistant is allowed to do through this connector, and why.
-    ai: AI_CONNECTORS.indexOf(id) >= 0 ? aiPrivacyState(id) : null,
+    ai: isAiModel(id) ? aiPrivacyState(id) : null,
     statusDetail: connectorStatusOf(id),
   };
 }
@@ -2233,11 +2233,37 @@ const CONNECTOR_KIND = {
 /* Which connectors the AI Assistant may speak through at all. The others are
    mail, calendars and transaction platforms: nothing about them is a model. */
 const AI_CONNECTORS = ['bossai', 'claude', 'gemini', 'openai'];
+/* Beyond the four built in, an administrator can add any number of model
+   connections of a supported kind (Setup → AI Control Center → Models): a
+   second Claude account, a GPU server, an Azure deployment. Each is a
+   connections entry 'aim-<slug>' whose config.kind says which adapter
+   speaks to it. No code changes per provider. */
+const DYN_AI_KINDS = { anthropic: 'https', gemini: 'https', openaicompat: 'openaicompat', selfhosted: 'selfhosted' };
+const DYN_AI_PRESET = {
+  anthropic: { provider: 'Anthropic API', testUrl: 'https://api.anthropic.com/v1/models?limit=1', authStyle: 'API key header', headerName: 'x-api-key', staticHeaders: 'anthropic-version: 2023-06-01' },
+  gemini: { provider: 'Google AI Studio', testUrl: 'https://generativelanguage.googleapis.com/v1beta/models', authStyle: 'Query parameter', paramName: 'key' },
+  openaicompat: { provider: 'Other (OpenAI-compatible)' }, selfhosted: {},
+};
+function isDynAi(id) {
+  const c = /^aim-[\w-]{1,60}$/.test(id) ? connections[id] : null;
+  return !!(c && c.config && DYN_AI_KINDS[c.config.kind]);
+}
+function aiModelIds() { return AI_CONNECTORS.concat(Object.keys(connections).filter(isDynAi)); }
+function isAiModel(id) { return AI_CONNECTORS.indexOf(id) >= 0 || isDynAi(id); }
+function connKind(id) { return CONNECTOR_KIND[id] || (isDynAi(id) ? DYN_AI_KINDS[connections[id].config.kind] : null); }
+// Which adapter: anthropic, gemini, openaicompat or selfhosted.
+function aiFamily(id) {
+  if (id === 'claude') return 'anthropic';
+  if (id === 'gemini') return 'gemini';
+  if (isDynAi(id)) return connections[id].config.kind;
+  return CONNECTOR_KIND[id];
+}
 /* Where a connector's traffic goes. 'private' is an endpoint the firm runs or
    contracts for; 'public' is somebody else's multi-tenant API. The distinction
    is not cosmetic: it decides whether BOSS will put business data through it.
    An inbound connector sends nothing anywhere, so it is neither. */
 const CONNECTOR_REACH = { bossai: 'private', claude: 'public', gemini: 'public', openai: 'public' };
+function reachOf(id) { return CONNECTOR_REACH[id] || (isDynAi(id) ? (connections[id].config.kind === 'selfhosted' ? 'private' : 'public') : null); }
 /* An administrator attests, per connector, that its privacy terms have been
    read and meet the firm's requirements — zero retention, no training on our
    data, no sharing. Until they do, a public endpoint is refused business data,
@@ -2250,7 +2276,7 @@ const CONNECTOR_REACH = { bossai: 'private', claude: 'public', gemini: 'public',
 function aiPrivacyState(id) {
   const c = connections[id] || {};
   const config = c.config || {};
-  const reach = CONNECTOR_REACH[id] || null;
+  const reach = reachOf(id);
   if (!reach) return { ok: false, reach: null, why: 'This connector is not a model BOSS can talk to.' };
   if (reach === 'private') {
     return { ok: true, reach, verified: true, by: 'deployment',
@@ -2269,7 +2295,7 @@ function aiPrivacyState(id) {
 function connectorStatusOf(id) {
   const c = connections[id] || {};
   const stored = c.status || 'Not Connected';
-  if (AI_CONNECTORS.indexOf(id) >= 0 && stored === 'Connected') {
+  if (isAiModel(id) && stored === 'Connected') {
     const p = aiPrivacyState(id);
     if (!p.ok) return 'Privacy Requirements Not Verified';
   }
@@ -2339,7 +2365,7 @@ app.get('/api/connections', checkApiKey, (req, res) => {
 // null for one clears it.
 app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   const id = req.params.id;
-  if (!CONNECTOR_KIND[id]) return res.status(404).json({ error: 'unknown connector: ' + id });
+  if (!connKind(id)) return res.status(404).json({ error: 'unknown connector: ' + id });
   const body = req.body || {};
   const existing = connections[id] || { config: {}, secrets: {} };
   const before = { config: Object.assign({}, existing.config || {}), enabled: !!existing.enabled };
@@ -2347,7 +2373,8 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   if (typeof body.enabled === 'boolean') existing.enabled = body.enabled;
   /* Who verified a provider's privacy terms, and when, is stamped here from
      the signed-in account — not taken from what the page sent. */
-  if (AI_CONNECTORS.indexOf(id) >= 0) {
+  if (isAiModel(id)) {
+    if (isDynAi(id)) existing.config.kind = before.config.kind;   // a connection's kind is fixed once made
     const cfg = existing.config || {};
     const who = auditWho(req);
     if (cfg.privacyVerified === true && before.config.privacyVerified !== true) {
@@ -2384,7 +2411,7 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   existing.updatedAt = new Date().toISOString();
   connections[id] = existing;
   writeConnections();
-  if (AI_CONNECTORS.indexOf(id) >= 0) {
+  if (isAiModel(id)) {
     // What changed, never a value of a secret.
     const changed = Object.keys(body.config || {}).filter(k => JSON.stringify(before.config[k]) !== JSON.stringify((existing.config || {})[k]));
     const secretKeys = Object.keys(body.secrets || {}).filter(k => body.secrets[k] === null || (typeof body.secrets[k] === 'string' && body.secrets[k].length));
@@ -3547,14 +3574,14 @@ app.delete('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
   if (!connections[id]) return res.status(404).json({ error: 'nothing stored for ' + id });
   delete connections[id];
   writeConnections();
-  if (AI_CONNECTORS.indexOf(id) >= 0) aiAudit(req, 'connector.removed', { connector: id });
+  if (AI_CONNECTORS.indexOf(id) >= 0 || /^aim-/.test(id)) aiAudit(req, 'connector.removed', { connector: id });
   res.json({ id, deleted: true, connection: publicConnection(id) });
 });
 
 // POST /api/connections/:id/test -> runs a real check and records what happened
 app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) => {
   const id = req.params.id;
-  const kind = CONNECTOR_KIND[id];
+  const kind = connKind(id);
   if (!kind) return res.status(404).json({ error: 'unknown connector: ' + id });
   const c = connections[id] || { config: {}, secrets: {} };
   const config = c.config || {}, secrets = c.secrets || {};
@@ -3566,7 +3593,7 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
     c.lastTestMessage = result.message;
     connections[id] = c;
     writeConnections();
-    if (AI_CONNECTORS.indexOf(id) >= 0) aiAudit(req, 'connector.test', { connector: id, ok: !!result.ok, message: String(result.message || '').slice(0, 300) });
+    if (isAiModel(id)) aiAudit(req, 'connector.test', { connector: id, ok: !!result.ok, message: String(result.message || '').slice(0, 300) });
     res.json({ ok: !!result.ok, message: result.message, connection: publicConnection(id) });
   };
 
@@ -3678,13 +3705,14 @@ let aiCallSeq = 0;
    Sent on every call so the posture does not depend on somebody having
    ticked a box in a console. */
 function aiPrivacyHeaders(id) {
-  if (id === 'claude') return { 'anthropic-version': '2023-06-01' };
+  if (aiFamily(id) === 'anthropic') return { 'anthropic-version': '2023-06-01' };
   return {};
 }
 function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens, temperature }, cb) {
   const cap = Math.min(Number(maxTokens) || 1500, 4000);
   const temp = temperature === undefined ? 0.2 : Math.max(0, Math.min(1, Number(temperature) || 0));
-  if (id === 'claude') {
+  const fam = aiFamily(id);
+  if (fam === 'anthropic') {
     const model = config.model;
     if (!model) return cb({ ok: false, message: 'No model is set on the Claude connector. Put the model identifier from your account’s documentation in its Model field.' });
     return httpsProbeJson({
@@ -3700,7 +3728,7 @@ function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens
       cb(text ? { ok: true, text } : { ok: false, message: 'The provider answered, but with nothing in it.' });
     });
   }
-  if (id === 'gemini') {
+  if (fam === 'gemini') {
     const model = config.model;
     if (!model) return cb({ ok: false, message: 'No model is set on the Gemini connector. Put the model identifier from Google’s documentation in its Model field.' });
     const contents = messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user',
@@ -3806,6 +3834,7 @@ function httpProbeJsonAny(opts, cb) {
 const AI_GATEWAY_KEY = 'ai:gateway';
 const AI_AUDIT_FILE = process.env.CRM_AI_AUDIT_FILE || path.join(path.dirname(DB_FILE), 'ai-gateway-audit.log');
 const AI_PROVIDER_NAMES = { bossai: 'BOSS AI (your own model)', claude: 'Claude (Anthropic)', gemini: 'Gemini (Google)', openai: 'Other AI model (OpenAI-compatible)' };
+function aiName(id) { return AI_PROVIDER_NAMES[id] || (isDynAi(id) && connections[id].config.label) || id; }
 const aiStats = {};     // per provider, since this process started: counts and the last error — never content
 function auditWho(req) {
   const u = signedInUser(req) || {};
@@ -3855,7 +3884,7 @@ const AI_PII_RULES = [
 function aiRedactOn(id) {
   const cfg = (connections[id] || {}).config || {};
   if (cfg.redactPII === true || cfg.redactPII === false) return cfg.redactPII;
-  return CONNECTOR_REACH[id] === 'public';
+  return reachOf(id) === 'public';
 }
 function aiRedact(text, tally) {
   let out = String(text || '');
@@ -3869,7 +3898,7 @@ function aiRedact(text, tally) {
 }
 /* Usable now, and if not, why not — in the words the page shows. */
 function aiUsable(id) {
-  if (AI_CONNECTORS.indexOf(id) === -1) return { ok: false, reason: 'unknown', why: 'That is not a model BOSS can talk to.' };
+  if (!isAiModel(id)) return { ok: false, reason: 'unknown', why: 'That is not a model BOSS can talk to.' };
   const c = connections[id];
   if (!c) return { ok: false, reason: 'not_configured', why: 'It has not been set up yet.' };
   if (!c.enabled) return { ok: false, reason: 'disabled', why: 'It is switched off.' };
@@ -3880,8 +3909,8 @@ function aiUsable(id) {
 }
 function gatewayConfig() {
   const g = (connections[AI_GATEWAY_KEY] || {}).config || {};
-  const active = AI_CONNECTORS.indexOf(g.active) >= 0 ? g.active : null;
-  const fallback = (Array.isArray(g.fallback) ? g.fallback : []).filter((id, i, a) => AI_CONNECTORS.indexOf(id) >= 0 && id !== active && a.indexOf(id) === i);
+  const active = isAiModel(g.active) ? g.active : null;
+  const fallback = (Array.isArray(g.fallback) ? g.fallback : []).filter((id, i, a) => isAiModel(id) && id !== active && a.indexOf(id) === i);
   return { mode: active ? 'manual' : 'automatic', active, fallback, updatedBy: g.updatedBy || null, updatedAt: g.updatedAt || null };
 }
 /* The order models are tried in. Chosen by an administrator, or, until one
@@ -3889,14 +3918,14 @@ function gatewayConfig() {
    own first. */
 function gatewayChain() {
   const g = gatewayConfig();
-  return g.active ? [g.active].concat(g.fallback) : AI_CONNECTORS.slice();
+  return g.active ? [g.active].concat(g.fallback) : aiModelIds();
 }
 function gatewayState() {
   const g = gatewayConfig();
   const chain = gatewayChain();
   const usable = chain.filter(id => aiUsable(id).ok);
   return Object.assign({}, g, { chain, usable, effective: usable[0] || null,
-    activeUsable: g.active ? aiUsable(g.active).ok : null, names: AI_PROVIDER_NAMES });
+    activeUsable: g.active ? aiUsable(g.active).ok : null, names: Object.fromEntries(aiModelIds().map(id => [id, aiName(id)])) });
 }
 function aiNote(id, ok, message) {
   const st = aiStats[id] = aiStats[id] || { ok: 0, failed: 0 };
@@ -3911,22 +3940,38 @@ function aiRoute(opts, done) {
   const t0 = Date.now(), seq = ++aiCallSeq;
   const named = String(opts.connector || '').toLowerCase();
   const explicit = named && named !== 'auto';
-  const chain = explicit ? [named] : gatewayChain();
+  /* A task may have its own models (AI Control Center → Models), tried
+     ahead of the gateway's chain, which stays behind them as fallback. */
+  const taskFirst = !explicit && aiPlatform && opts.task ? aiPlatform.taskChain(opts.task) : [];
+  const chain = explicit ? [named] : taskFirst.concat(gatewayChain()).filter((x, i, a) => a.indexOf(x) === i);
   const wanted = chain[0] || null;
   const tried = [];
+  /* The firm's knowledge base: passages this person may read, for this
+     engine, put in front of the question. Searched once, whichever model answers. */
+  let knowledge = [];
+  if (aiPlatform && opts.kb && opts.kb.query && opts.kb.who && aiPlatform.featureCheck(opts.kb.who, 'knowledge').ok) {
+    knowledge = aiPlatform.kbSearch(opts.kb.who, opts.kb.query, opts.kb.engine || 'knowledge');
+    if (knowledge.length && opts.messages && opts.messages.length) {
+      const last = opts.messages[opts.messages.length - 1];
+      opts.messages = opts.messages.slice(0, -1).concat([{ role: last.role, content: aiPlatform.kbBlock(knowledge) + last.content }]);
+    }
+  }
   const size = (opts.messages || []).reduce((n, m) => n + String(m.content || '').length, 0) + String(opts.system || '').length;
+  const usage = (ok, id, outChars, fellBack) => { if (aiPlatform) aiPlatform.recordUsage({ connector: id, task: opts.task, feature: opts.feature, ok,
+    inChars: size, outChars, ms: Date.now() - t0, fallback: fellBack, kind: opts.kb && opts.kb.who ? (opts.kb.who.admin ? 'admin' : (opts.kb.who.tokens[0] || 'user')) : opts.source }); };
   const next = (i) => {
     if (i >= chain.length) {
       const failed = tried.filter(t => !t.skipped);
+      usage(false, failed.length ? failed[failed.length - 1].id : null, 0, false);
       if (failed.length) {
         aiAudit(opts.req, 'ai.all_failed', { source: opts.source || 'chat', tried: tried.map(t => t.id + ': ' + (t.message || t.why)).slice(0, 6) });
         return done({ ok: false, status: 502, reason: 'provider', tried,
-          message: failed.length > 1 ? 'No model could answer — ' + failed.map(t => (AI_PROVIDER_NAMES[t.id] || t.id) + ': ' + t.message).join(' · ') : failed[0].message });
+          message: failed.length > 1 ? 'No model could answer — ' + failed.map(t => (aiName(t.id)) + ': ' + t.message).join(' · ') : failed[0].message });
       }
       const skip = tried[0];
       return done({ ok: false, status: skip && skip.reason === 'privacy' ? 403 : 409, reason: skip ? skip.reason : 'not_configured', tried,
         message: !skip ? 'No AI model is connected. An administrator connects one in Setup → Connections → AI Model Connections.'
-          : chain.length === 1 ? (AI_PROVIDER_NAMES[skip.id] || skip.id) + ': ' + skip.why
+          : chain.length === 1 ? (aiName(skip.id)) + ': ' + skip.why
           : 'No AI model is available. An administrator connects and verifies one in Setup → Connections → AI Model Connections.',
         privacy: skip && skip.privacy });
     }
@@ -3938,7 +3983,7 @@ function aiRoute(opts, done) {
     const redact = aiRedactOn(id);
     const system = redact ? aiRedact(opts.system || '', tally) : String(opts.system || '');
     const messages = (opts.messages || []).map(m => ({ role: m.role, content: redact ? aiRedact(m.content, tally) : m.content }));
-    aiProviderCall({ id, kind: CONNECTOR_KIND[id], config: c.config || {}, secrets: c.secrets || {}, system, messages,
+    aiProviderCall({ id, kind: connKind(id), config: c.config || {}, secrets: c.secrets || {}, system: [system, aiPlatform ? aiPlatform.serverLayers(id) : ''].filter(Boolean).join('\n\n'), messages,
       maxTokens: opts.maxTokens, temperature: opts.temperature }, (r) => {
       aiNote(id, r.ok, r.message);
       /* The process log: who, through what, how big, how long, whether it
@@ -3954,8 +3999,10 @@ function aiRoute(opts, done) {
       if (fellBack) aiAudit(opts.req, 'ai.fallback', { from: wanted, to: id, source: opts.source || 'chat',
         because: tried.map(t => t.id + ': ' + (t.message || t.why)).slice(0, 4) });
       const n = Object.keys(tally).reduce((a, k) => a + tally[k], 0);
-      done({ ok: true, text: r.text, connector: id, name: AI_PROVIDER_NAMES[id] || id, primary: wanted, fallback: fellBack, tried,
-        reach: u.privacy.reach, via: u.privacy.by || u.privacy.reach, redacted: n ? tally : null });
+      usage(true, id, String(r.text).length, fellBack);
+      done({ ok: true, text: r.text, connector: id, name: aiName(id), primary: wanted, fallback: fellBack, tried,
+        reach: u.privacy.reach, via: u.privacy.by || u.privacy.reach, redacted: n ? tally : null,
+        knowledge: knowledge.map(k => ({ id: k.id, title: k.title, category: k.category, version: k.version })).filter((k, i2, a) => a.findIndex(x => x.id === k.id) === i2) });
     });
   };
   next(0);
@@ -3966,7 +4013,17 @@ function aiRoute(opts, done) {
 app.post('/api/ai/chat', checkApiKey, (req, res) => {
   const body = req.body || {};
   const id = String(body.connector || 'auto').toLowerCase();
-  if (id !== 'auto' && AI_CONNECTORS.indexOf(id) === -1)
+  /* Who may use which AI feature (AI Control Center → Features & access),
+     checked here, not trusted from the page. */
+  const FEATURE_OF = { chat: 'chat', writing: 'writing', reports: 'reports', knowledge: 'knowledge' };
+  const feature = FEATURE_OF[String(body.feature || 'chat')] || 'chat';
+  const who = aiPlatform ? aiPlatform.whoOf(req) : null;
+  if (aiPlatform) {
+    const f = aiPlatform.featureCheck(who, feature);
+    if (!f.ok) return res.status(who ? 403 : 401).json({ ok: false, reason: 'feature', message: f.why });
+  }
+  const TASK_OF = { chat: 'chat', knowledge: 'chat', writing: 'writing', reports: 'reports' };
+  if (id !== 'auto' && !isAiModel(id))
     return res.status(403).json({ ok: false, reason: 'unknown', message: 'That is not a connector the assistant can speak through.' });
   const messages = Array.isArray(body.messages) ? body.messages
     .filter(m => m && typeof m.content === 'string' && m.content.length)
@@ -3977,12 +4034,15 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
   if (size > AI_MAX_CHARS)
     return res.status(413).json({ ok: false, reason: 'too_big',
       message: 'That is ' + Math.round(size / 1000) + 'KB of context. Narrow the request — a filter, a shorter period, fewer records — so only what the task needs is sent.' });
+  const kbQuery = typeof body.knowledge === 'string' ? body.knowledge.slice(0, 1000) : '';
   aiRoute({ connector: id, system: body.system ? String(body.system) : '', messages, maxTokens: body.maxTokens,
-    temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24) }, (r) => {
+    temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24), task: TASK_OF[feature], feature,
+    kb: kbQuery && who ? { query: kbQuery, who, engine: 'knowledge' } : (who ? { who } : null) }, (r) => {
     if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy,
       tried: (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })) });
     res.json({ ok: true, text: r.text, connector: r.connector, name: r.name, primary: r.primary, fallback: r.fallback,
-      tried: r.tried.map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })), reach: r.reach, via: r.via, redacted: r.redacted });
+      tried: r.tried.map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })), reach: r.reach, via: r.via, redacted: r.redacted,
+      knowledge: r.knowledge || [] });
   });
 });
 /* The same gateway for a server-side caller (RIA's "Explain with AI").
@@ -3991,16 +4051,34 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
 function aiAsk(connector, system, text, done) {
   if (String(text).length + String(system).length > AI_MAX_CHARS) return done({ ok: false, status: 413, message: 'The result is too large to send.' });
   aiRoute({ connector: connector || 'auto', system: String(system), messages: [{ role: 'user', content: String(text) }],
-    maxTokens: 1200, temperature: 0.2, source: 'ria' }, (r) => {
+    maxTokens: 1200, temperature: 0.2, source: 'ria', task: 'explain', feature: 'analytics' }, (r) => {
     done(r.ok ? { ok: true, text: r.text, connector: r.connector, fallback: r.fallback } : { ok: false, status: r.status || 502, message: r.message });
   });
 }
+/* The configuration-driven platform (ai-platform.js), installed further
+   down once the RIA bridge exists; read at request time. */
+let aiPlatform = null;
+// POST /api/ai/models {label, kind} — a new model connection of a supported kind.
+app.post('/api/ai/models', checkApiKey, requireAiAdmin, (req, res) => {
+  const b = req.body || {};
+  const kind = String(b.kind || '');
+  const label = String(b.label || '').trim().slice(0, 60);
+  if (!DYN_AI_KINDS[kind]) return res.status(400).json({ ok: false, message: 'Choose what kind of model this is: Anthropic, Gemini, OpenAI-compatible API, or your own server.' });
+  if (!label) return res.status(400).json({ ok: false, message: 'Give the model connection a name.' });
+  if (aiModelIds().some(id => aiName(id).toLowerCase() === label.toLowerCase())) return res.status(409).json({ ok: false, message: 'A model connection with that name already exists.' });
+  if (Object.keys(connections).filter(isDynAi).length >= 30) return res.status(409).json({ ok: false, message: 'At most 30 added model connections.' });
+  const id = 'aim-' + (label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'model') + '-' + crypto.randomBytes(2).toString('hex');
+  connections[id] = { config: Object.assign({ kind, label }, DYN_AI_PRESET[kind]), secrets: {}, enabled: false, status: 'Not Connected', updatedAt: new Date().toISOString() };
+  writeConnections();
+  aiAudit(req, 'model.added', { connector: id, label, kind });
+  res.json({ ok: true, id, connection: publicConnection(id) });
+});
 // GET /api/ai/status -> which models the assistant may use, why not where it may not, and which one answers.
 app.get('/api/ai/status', checkApiKey, (req, res) => {
-  res.json({ connectors: AI_CONNECTORS.map(id => {
+  res.json({ connectors: aiModelIds().map(id => {
     const c = connections[id] || {};
     const p = aiPrivacyState(id);
-    return { id, name: AI_PROVIDER_NAMES[id], enabled: !!c.enabled, status: connectorStatusOf(id), reach: p.reach,
+    return { id, name: aiName(id), family: aiFamily(id), enabled: !!c.enabled, status: connectorStatusOf(id), reach: p.reach,
              usable: aiUsable(id).ok, privacy: p, model: (c.config || {}).model || null };
   }), gateway: gatewayState() });
 });
@@ -4012,10 +4090,10 @@ function requireAiAdmin(req, res, next) {
   res.status(403).json({ ok: false, message: 'Only an administrator can connect AI models or change which one is active.' });
 }
 function gatewayProviders() {
-  return AI_CONNECTORS.map(id => {
+  return aiModelIds().map(id => {
     const c = connections[id] || {};
     const u = aiUsable(id);
-    return { id, name: AI_PROVIDER_NAMES[id], kind: CONNECTOR_KIND[id], reach: CONNECTOR_REACH[id], enabled: !!c.enabled,
+    return { id, name: aiName(id), kind: connKind(id), family: aiFamily(id), reach: reachOf(id), enabled: !!c.enabled,
       status: connectorStatusOf(id), usable: u.ok, why: u.ok ? '' : u.why, model: (c.config || {}).model || null,
       redactPII: aiRedactOn(id), privacy: aiPrivacyState(id), lastTestAt: c.lastTestAt || null, lastTestOk: c.lastTestOk === true,
       lastTestMessage: c.lastTestMessage || null, stats: aiStats[id] || { ok: 0, failed: 0 } };
@@ -4033,12 +4111,12 @@ app.put('/api/ai/gateway', checkApiKey, requireAiAdmin, (req, res) => {
   const problems = [];
   if (active) {
     const u = aiUsable(active);
-    if (!u.ok) problems.push((AI_PROVIDER_NAMES[active] || active) + ' cannot be made active: ' + u.why);
+    if (!u.ok) problems.push((aiName(active)) + ' cannot be made active: ' + u.why);
   }
   fallback.forEach(id => {
     if (id === active) return;
     const u = aiUsable(id);
-    if (!u.ok) problems.push((AI_PROVIDER_NAMES[id] || id) + ' cannot be a fallback: ' + u.why);
+    if (!u.ok) problems.push(aiName(id) + ' cannot be a fallback: ' + u.why);
   });
   if (problems.length) {
     aiAudit(req, 'gateway.refused', { active, fallback, problems });
@@ -6169,8 +6247,18 @@ const sdcServer = require('./skill-center-server').install({ app, checkApiKey, s
   dataDir: path.dirname(DB_FILE) });
 /* RIA AI — DATA ANALYSIS: the Python analysis service and its routes
    (ria-bridge.js, ria/). */
-require('./ria-bridge').install({ app, checkApiKey, signedInUser, access, rawStore: (k) => store[k], storeList,
-  dataDir: path.dirname(DB_FILE), aiAsk, firmName: () => branding().name });
+const riaBridge = require('./ria-bridge').install({ app, checkApiKey, signedInUser, access, rawStore: (k) => store[k], storeList,
+  dataDir: path.dirname(DB_FILE), aiAsk, firmName: () => branding().name, platform: () => aiPlatform });
+/* RIA AI / LEXI — the configuration-driven AI platform (ai-platform.js):
+   engines, features, routing, prompts, task models, financial parameters,
+   data sources and the knowledge base, all managed in Setup. */
+aiPlatform = require('./ai-platform').install({ app, checkApiKey, signedInUser, access, storeList, dataDir: path.dirname(DB_FILE), aiAudit,
+  extract: riaBridge.extract,
+  gateway: {
+    isModel: isAiModel, usable: aiUsable, name: aiName, models: aiModelIds,
+    ask: ({ system, question, req, task }, cb) => aiRoute({ connector: 'auto', system, messages: [{ role: 'user', content: question }],
+      maxTokens: 600, temperature: 0.2, req, source: 'prompt-test', task }, cb),
+  } });
 /* The separate partner login is gone: partners sign in to BOSS itself
    (Setup › Partner Levels). An old link or bookmark lands on the one
    sign-in page rather than on nothing. */

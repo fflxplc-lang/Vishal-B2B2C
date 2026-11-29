@@ -159,6 +159,11 @@ class Handler(BaseHTTPRequestHandler):
         st = ENGINE.store
         if parts == ['catalog'] and m == 'GET':
             return self._send(200, {'catalog': internal.public_catalog()})
+        if parts == ['extract'] and m == 'POST':
+            # A knowledge document (SOP, policy, manual) -> plain text. Nothing is stored here.
+            from . import knowledge
+            name = urllib.parse.unquote(self.headers.get('X-RIA-Filename', 'upload'))
+            return self._send(200, dict(knowledge.extract(self._body(), name, self.headers.get('Content-Type', '')), ok=True))
         if parts == ['ingest'] and m == 'POST':
             data = self._body()
             name = urllib.parse.unquote(self.headers.get('X-RIA-Filename', 'upload'))

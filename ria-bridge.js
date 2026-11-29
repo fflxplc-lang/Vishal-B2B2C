@@ -49,7 +49,7 @@ const MODULE_OF = {
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MAX_TEXT = 2000;
 
-function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, dataDir, aiAsk, firmName }) {
+function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, dataDir, aiAsk, firmName, platform }) {
   const ROOT = __dirname;
   const DATA = process.env.CRM_RIA_DATA_DIR || path.join(dataDir, 'ria-data');
   const AUDIT = process.env.CRM_RIA_AUDIT_FILE || path.join(dataDir, 'ria-audit.log');
@@ -173,6 +173,20 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     if (w.error === 403) { res.status(403).json({ error: 'RIA is not enabled for your account. An administrator can turn on “Use the RIA AI Assistant” for you.' }); return null; }
     return w;
   }
+  /* AI Control Center: is this feature on, and for this person's role?
+     Checked here for every route, not trusted from the page. */
+  function allow(req, res, feature) {
+    const P = platform && platform();
+    if (!P) return true;
+    const c = P.featureCheck(P.whoOf(req), feature);
+    if (c.ok) return true;
+    res.status(403).json({ error: c.why, feature });
+    return false;
+  }
+  // Which feature an advisor answer belongs to, from the intents RIA detected.
+  const ADVISOR_FEATURE = { market: 'market', stock: 'market', compare_funds: 'comparison', fi: 'planning', sip_calc: 'planning', retirement: 'planning',
+    goals: 'planning', strategy: 'planning', health: 'planning', overview: 'planning' };
+  const advisorFeature = (intents) => ADVISOR_FEATURE[(intents || [])[0]] || 'portfolio';
   function mayReadModule(w, key) {
     if (w.admin) return true;
     const mod = MODULE_OF[key];
@@ -203,9 +217,10 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const partnerMap = () => partners || (partners = new Map(visibleRows(w, 'pjOnboarding').map((r) => [r.id,
       [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || r.partnerCode || r.name || r.id])));
     const out = {}, counts = {};
+    const P = platform && platform();
     keys.forEach((key) => {
       const spec = cat[key];
-      if (!spec || !mayReadModule(w, key)) return;
+      if (!spec || !mayReadModule(w, key) || (P && !P.sourceOn(key))) return;
       const rows = visibleRows(w, key);
       const proj = rows.map((r) => {
         const o = {};
@@ -236,7 +251,8 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     return { data: out, counts };
   }
   function allowedKeys(w) {
-    return Object.keys(svc.catalog || {}).filter((k) => mayReadModule(w, k));
+    const P = platform && platform();
+    return Object.keys(svc.catalog || {}).filter((k) => mayReadModule(w, k) && (!P || P.sourceOn(k)));
   }
 
   /* ---- routes -------------------------------------------------------------------------- */
@@ -259,6 +275,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   // Uploads: the file itself as the body (no base64, no JSON).
   app.post('/api/ria/datasets', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
+    if (!allow(req, res, 'documents')) return;
     const len = Number(req.get('Content-Length') || 0);
     if (len > MAX_UPLOAD) return res.status(413).json({ error: 'The file is larger than 100 MB.' });
     const chunks = []; let size = 0, over = false;
@@ -335,12 +352,16 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const question = String(b.question || '').trim().slice(0, 1000);
     if (!question) return res.status(400).json({ error: 'Ask a question.' });
     const datasets = (Array.isArray(b.datasets) ? b.datasets : []).map((d) => String(d).replace(/[^\w-]/g, '')).filter(Boolean).slice(0, 10);
+    if (!allow(req, res, datasets.length ? 'documents' : 'analytics')) return;
     const useInternal = b.internal !== false;
     const t0 = Date.now();
     ready().then(() => {
       const allowed = allowedKeys(w);
       return call('POST', '/plan', { who: w, json: { question, datasets, allowed } }).then((r) => {
         const plan = jsonOf(r);
+        const intents = (plan.parsed && plan.parsed.intents) || [];
+        if (intents.indexOf('sentiment') >= 0 && !allow(req, res, 'sentiment')) return;
+        if (intents.indexOf('forecast') >= 0 && !allow(req, res, 'predictive')) return;
         const keys = useInternal ? (plan.internal || []).filter((k) => allowed.indexOf(k) >= 0) : [];
         const got = internalData(w, keys);
         return call('POST', '/analyze', { who: w, json: { question, datasets, internal: keys.length ? got.data : (useInternal && !datasets.length ? {} : null),
@@ -358,12 +379,14 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   app.post('/api/ria/runs/:id/explain', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
     if (typeof aiAsk !== 'function') return res.status(409).json({ error: 'No AI connector is available on this server.' });
+    if (!allow(req, res, 'analytics')) return;
     const connector = String((req.body || {}).connector || '').toLowerCase();
     call('GET', '/runs/' + id(req.params.id), { who: w }).then((r) => {
       if (r.status !== 200) return pass(res, r);
       const run = jsonOf(r);
       const brief = summarise(run);
-      const system = 'You explain the results of a data analysis to a business user at an Indian financial-services firm. '
+      const P = platform && platform();
+      const system = (P && P.promptText('explain')) || 'You explain the results of a data analysis to a business user at an Indian financial-services firm. '
         + 'Use ONLY the computed results given. Do not invent numbers, causes or data. If something cannot be concluded from them, say so. '
         + 'Write 4-8 short paragraphs or bullets: what the result means, what may explain it (clearly marked as possibilities), what to check next.';
       aiAsk(connector || 'auto', system, brief, (out) => {
@@ -404,11 +427,13 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
      ========================================================================= */
   let POLICY = null;
   try { POLICY = require('./public/boss-policy.js'); } catch (e) { console.error('[ria] the investment policy could not be read:', e.message); }
+  // The policy's numbers an administrator may set (AI Control Center → Financial), validated there.
+  const finance = () => { const X = platform && platform(); return (X && X.finance()) || {}; };
   function policyData() {
     const cfg = (storeValueSafe('config') || {});
     const P = POLICY || {};
     return { policy: P.BOSS_POLICY || [], cats: P.LEXI_CATS || [], catOfLine: P.LEXI_CAT_OF_LINE || {}, notRecommended: P.LEXI_NOT_RECOMMENDED || [],
-      target: P.LEXI_TARGET || null, zones: P.LEXI_ZONES || [], aliases: (P.LEXI_ALIAS || []).map((a) => [a[0].source, a[1]]),
+      target: finance().targets || P.LEXI_TARGET || null, zones: P.LEXI_ZONES || [], aliases: (P.LEXI_ALIAS || []).map((a) => [a[0].source, a[1]]),
       drop: P.LEXI_DROP ? Array.from(P.LEXI_DROP) : null, zone: cfg.marketZone || null };
   }
   function storeValueSafe(key) {
@@ -536,6 +561,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const b = req.body || {};
     const question = String(b.question || '').trim().slice(0, 1000);
     if (!question) return res.status(400).json({ error: 'Ask a question.' });
+    if (!allow(req, res, 'advisory')) return;
     const c = resolveClient(w, question, b.clientId ? String(b.clientId) : '');
     if (b.clientId && !c) return res.status(403).json({ error: 'That client is not within your access.' });
     const family = !!b.family || /\b(family|parivar|household|combined)\b/i.test(question);
@@ -548,6 +574,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
         j.warnings.push(bundle.hiddenMembers + ' family member(s) are outside your access and are not included.');
       audit(w, 'advise', { question: question.slice(0, 300), client: c ? c.id : null, clientName: c ? clientName(c) : null, scope: book ? 'book' : bundle ? bundle.scope : null,
         members: book ? bundle.clients.length : bundle ? bundle.members.length : 0, run: j.id, ok: r.status === 200, ms: Date.now() - t0 });
+      if (r.status === 200 && !allow(req, res, advisorFeature(j.intents))) return;
       if (r.status === 200) { j.client = c ? { id: c.id, name: clientName(c), scope: bundle.scope, members: bundle.members.map((m) => m.name) } : null; return res.json(j); }
       pass(res, r);
     }, (e) => fail(res, e));
@@ -566,6 +593,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   }
   app.post('/api/ria/advice', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
+    if (!allow(req, res, 'recommendations')) return;
     const b = req.body || {};
     call('GET', '/runs/' + id(b.run), { who: w }).then((r) => {
       if (r.status !== 200) return pass(res, r);
@@ -593,6 +621,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   });
   app.post('/api/ria/advice/:id/act', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
+    if (!allow(req, res, 'recommendations')) return;
     const b = req.body || {};
     checkAdvice(w, req.params.id).then((x) => {
       if (x.r) return pass(res, x.r);
@@ -713,7 +742,24 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     monitorAll().then((r) => res.json(Object.assign({ ok: true }, r)), (e) => fail(res, e));
   });
 
-  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start };
+  /* A knowledge document (any common format) -> plain text, by RIA's readers.
+     resolve({ok, text, kind, notes} | {ok:false, status, message}). */
+  function extract(buf, name, mime) {
+    return call('POST', '/extract', { raw: buf, headers: { 'Content-Type': String(mime || 'application/octet-stream').slice(0, 120), 'X-RIA-Filename': encodeURIComponent(name) }, timeout: 300000 })
+      .then((r) => { const j = jsonOf(r); return r.status === 200 ? Object.assign({ ok: true }, j) : { ok: false, status: r.status === 422 ? 422 : 502, message: j.error || 'The file could not be read.' }; },
+        (e) => ({ ok: false, status: 503, message: 'RIA’s document reader is not available: ' + e.message }));
+  }
+  // Market data on the schedule set in AI Control Center → Data sources.
+  let lastRefresh = Date.now();
+  if (!OFF) setInterval(() => {
+    const P = platform && platform();
+    const h = P ? P.marketRefreshHours() : null;
+    if (!h || svc.state !== 'ready' || Date.now() - lastRefresh < h * 3600000) return;
+    lastRefresh = Date.now();
+    call('POST', '/market/refresh', { who: SYSTEM, json: {} }).catch(() => {});
+  }, 10 * 60 * 1000).unref();
+
+  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start, extract };
 }
 
 module.exports = { install, MODULE_OF };
