@@ -193,9 +193,9 @@ What BOSS does with each kind of post:
 - An RM on Own or Team scope sees only the results of their own leads.
 - Partners don't get the page. Through the data layer they would only receive results tied to their own leads, the same rule as an RM.
 
-## RIA Analysis (AI-powered data analysis)
+## RIA AI — data analysis
 
-Insights › **RIA Analysis** (`public/ria.js`, `ria-bridge.js`, the Python engine in `ria/`). Open to administrators, partners on L7, and anyone given **Use the RIA AI Assistant**; the RIA assistant panel links to it (📊 Analysis).
+Everything is behind the **RIA AI** button in the top bar — there is no separate page. The panel has tabs: **Chat** (the assistant), **📊 Analyse**, **Datasets**, **History**, **Models**, **Sources** and, for administrators, **Log** (`public/ria.js`, `ria-bridge.js`, the Python engine in `ria/`). The analysis tabs widen the panel so charts and tables have room. A chat question that reads like an analysis (a trend, ranking, forecast, comparison) gets a “📊 Analyse this with charts” button. Without a usable AI connector the chat cannot answer, so the panel opens on Analyse, which runs on this server and needs none. Open to administrators, partners on L7, and anyone given **Use the RIA AI Assistant**.
 
 **Asking.** A question in plain words — English or Hinglish, no SQL — is read by `ria/nlq.py` into the analyses it needs, the period ("last 6 months", "FY 2024-25", "March 2025", "pichle 3 mahine"), the figure, the grouping, how many, and values to compare. The words are matched to the data's own column names and values. Analyses (`ria/analyses/`): overview, ranking with concentration, trend (with declining/growing groups), period and group comparison, diagnosis of a change (volume vs ticket size, which groups moved it), forecast (several methods back-tested on the series' own past; the best one is used and its errors set the 80% range), unusual values (robust z-scores, Isolation Forest) and data quality, correlation, and sentiment (VADER plus finance and Hinglish words, with themes). Documents (PDF, Word, text) get key sentences and stated figures quoted verbatim, and their sentiment.
 

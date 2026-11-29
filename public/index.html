@@ -2875,7 +2875,17 @@ html.dark .boss-ins-row summary{color:var(--text)}
 .ai-foot{padding:0 14px 10px;font-size:11px;color:var(--muted);line-height:1.45}
 .ai-selbtn{position:absolute;z-index:880;border:1px solid var(--gold-deep);background:var(--gold-light);color:var(--ink);
   border-radius:14px;padding:4px 11px;font-size:11.5px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px rgba(10,20,30,.14)}
-@media (max-width:620px){ .ai-panel{width:100vw} }
+/* The panel's tabs: the chat, and RIA's analysis (ria.js). The analysis
+   tabs widen the panel so charts and tables have room. */
+.ai-panel.wide{width:min(1180px,100vw)}
+.ai-tabs{display:flex;gap:2px;padding:0 8px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none;scrollbar-width:thin}
+.ai-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:9px 11px;font-size:12.5px;font-weight:700;
+  color:var(--muted);cursor:pointer;white-space:nowrap;font-family:inherit}
+.ai-tabs button.on{color:var(--navy);border-bottom-color:var(--gold)}
+html.dark .ai-tabs button.on{color:var(--text)}
+.ai-ria{flex:1;overflow:auto;padding:14px 16px;background:var(--bg)}
+.ai-analyse{margin-top:6px}
+@media (max-width:620px){ .ai-panel,.ai-panel.wide{width:100vw} }
 
 /* =====================================================================
    THE SHARED STATES
@@ -38056,7 +38066,6 @@ function render(){
     mypj:['My Partner Journey','Your tasks, performance and payouts'],
     skills:['Skill Development Center','Browse, manage, and learn structured skill courses'],
     webfq:['Website FQ Results','Every FQ test taken on the website, in full'],
-    ria:['RIA Analysis','Ask questions of your data — answers with charts, sources and calculations'],
     myteam:['My Team','The RMs and Operations staff you have built your team with'],
     pydash:['Payout Dashboard','Brokerage, payouts and compliance'], pyimports:['Data Import','Registrar files in'],
     pyclients:['Clients & Map','The payout team and who earns on each client'], pyreports:['Brokerage Settlements','Payouts, invoices and reconciliation'],
@@ -38067,7 +38076,7 @@ function render(){
   // topbar one would just repeat it.
   const ownsHeader = (blueprintModuleFor(currentView) && window['_bpRec_'+blueprintModuleFor(currentView).type]
                       && planRecordOf(window['_bpRec_'+blueprintModuleFor(currentView).type]))
-    || ['lms','cms','rms','dst','queries','business','djt','campaigns','projects','calls','mis','pps','pms','pob','pqs','ppo','ppf','mypj','analytics','skills','webfq','ria'].includes(currentView)
+    || ['lms','cms','rms','dst','queries','business','djt','campaigns','projects','calls','mis','pps','pms','pob','pqs','ppo','ppf','mypj','analytics','skills','webfq'].includes(currentView)
     || (typeof pyIsView === 'function' && pyIsView(currentView))
     || (currentView==='settings' && !settingsTab)
     || (currentView==='lms' && leadDetailId) || (currentView==='cms' && clientDetailId)
@@ -38151,7 +38160,6 @@ function render(){
   else if(currentView==='ppf') c.innerHTML = viewPPF();
   else if(currentView==='mypj') c.innerHTML = viewMyPartnerJourney();
   else if(currentView==='myteam') c.innerHTML = viewMyTeam();
-  else if(currentView==='ria') c.innerHTML = typeof viewRia === 'function' ? viewRia() : '<div class="card"><div class="empty">RIA Analysis did not load. Reload the page.</div></div>';
   else if(currentView==='webfq') c.innerHTML = typeof viewWebsiteFq === 'function' ? viewWebsiteFq() : '<div class="card"><div class="empty">Website FQ Results did not load. Reload the page.</div></div>';
   else if(currentView==='skills') c.innerHTML = typeof viewSkillCenter === 'function' ? viewSkillCenter() : '<div class="card"><div class="empty">The Skill Development Center did not load. Reload the page.</div></div>';
   else if(typeof pyIsView === 'function' && pyIsView(currentView)) c.innerHTML = pyRender(currentView);
@@ -38286,7 +38294,7 @@ function watchTableHeads(){
   }).observe(document.body, {childList:true, subtree:true});
 }
 const NAV_ICONS = {
-  skills:'🎓', webfq:'🌐', ria:'🧠',
+  skills:'🎓', webfq:'🌐',
   dashboard:'📊', lms:'🎯', cms:'👥', rms:'📈', dst:'✅', calls:'📞',
   recommendations:'💡', meetings:'📅', calendar:'🗓️',
   business:'💰', transactions:'💳', partners:'🤝', campaigns:'📣', projects:'📁',
@@ -38302,7 +38310,7 @@ const NAV_ICONS = {
   pydash:'📊', pyimports:'⬆️', pyclients:'🗂️', pyreports:'🧾', pyrates:'💹', pypartner:'🤝', pyledger:'🏦', pyaudit:'📜', pysettings:'⚙️',
 };
 const NAV_LABELS = {
-  skills:'Skill Development Center', webfq:'Website FQ Results', ria:'RIA Analysis',
+  skills:'Skill Development Center', webfq:'Website FQ Results',
   dashboard:'Dashboard', lms:'Lead Management System', lng:'LNG · Lead Nurture Group', cms:'Client Management System', rms:'Review Management System',
   dst:'DST · Service Tasks',
   recommendations:'Execution Tracker', allocpdf:'Execution Tracker', planoutput:'Plan Output', sevenevents:SE_FULL, fsl:'FSL', gab:'GAB', meetings:'Meetings', calls:'Call Logs', calendar:'Calendar', business:'Daily Business Tracker',
@@ -38413,10 +38421,8 @@ const NAV_GROUPS = [
      this list would quietly remove all three. */
   {id:'organisation', icon:'🏢', label:'Organization', items:['teammembers'], setupOnly:true,
    about:'Who is in the business, what they may do and what they own. Administered in Setup.'},
-  /* RIA Analysis (ria.js): for whoever may use the RIA assistant. */
-  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis','ria'],
-   itemGate: v=>v!=='ria' || (typeof aiAvailable === 'function' && aiAvailable()),
-   about:'What the numbers say — the reports to pull, the management view over all of them, and RIA’s analysis of any question.'},
+  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis'],
+   about:'What the numbers say — the reports to pull, and the management view over all of them.'},
   /* The firm's learning library (skill-center.js): structured courses for
      employees and partners alike, built in the Center's own course builder. */
   {id:'learning', icon:'🎓', label:'Skill Development', items:['skills'],
@@ -66518,20 +66524,33 @@ function aiDrawPanel(){
   const conn = aiPickConnector();
   const blocked = !conn;
   const sel = ai.selection;
+  /* Two halves behind one button: the chat, and RIA's data analysis
+     (ria.js). Without a usable AI connector the chat cannot answer, but the
+     analysis — which runs on this server — still can, so it opens there. */
+  const hasRia = typeof riaPanelHtml === 'function';
+  const mode = hasRia ? (ai.mode || (blocked ? 'analysis' : 'chat')) : 'chat';
+  const R = hasRia ? riaState() : null;
+  const tabs = hasRia ? [['chat', '💬 Chat']].concat(riaPanelTabs()) : [];
+  const onTab = mode === 'chat' ? 'chat' : R.tab;
+  const keep = document.activeElement && host.contains(document.activeElement) && document.activeElement.id ? {id: document.activeElement.id,
+    at: document.activeElement.selectionStart} : null;
   host.innerHTML = `
     <div class="ai-scrim" onclick="aiCloseP()"></div>
-    <aside class="ai-panel" role="dialog" aria-label="RIA AI Assistant">
+    <aside class="ai-panel${mode === 'analysis' ? ' wide' : ''}" role="dialog" aria-label="RIA AI">
       <div class="ai-head">
         <div>
-          <b>RIA AI Assistant</b>
-          <div class="ai-sub">${esc(aiContextLine(ai.context)||'Ask about anything you can already see.')}</div>
+          <b>RIA AI</b>
+          <div class="ai-sub">${mode === 'analysis' ? 'Analyse your BOSS data, uploaded files or approved sources — answers with charts, sources and calculations.'
+            : esc(aiContextLine(ai.context)||'Ask about anything you can already see.')}</div>
         </div>
         <div class="row" style="gap:6px">
-          <button class="btn sm ghost" onclick="riaOpenFromPanel()" title="Charts, forecasts, uploads and reports on any question">📊 Analysis</button>
-          <button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>
-          <button class="btn sm ghost" onclick="aiCloseP()" aria-label="Close the assistant">✕</button>
+          ${mode === 'chat' ? `<button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>` : ''}
+          <button class="btn sm ghost" onclick="aiCloseP()" aria-label="Close RIA AI">✕</button>
         </div>
       </div>
+      ${tabs.length ? `<div class="ai-tabs" role="tablist">${tabs.map(([k, l])=>`<button role="tab" data-tab="${k}" class="${onTab === k ? 'on' : ''}" aria-selected="${onTab === k}"
+        onclick="${k === 'chat' ? 'aiShowChat()' : `riaTab('${k}')`}">${l}</button>`).join('')}</div>` : ''}
+      ${mode === 'analysis' ? `<div class="ai-ria">${riaPanelHtml()}</div>` : `
       <div class="ai-where">
         ${conn
           ? `<span class="badge ${conn.reach==='private'?'ok':'warn'}">${conn.reach==='private'
@@ -66544,6 +66563,7 @@ function aiDrawPanel(){
         ${ai.turns.length? ai.turns.map(t=>aiTurnHtml(t)).join('')
           : `<div class="ai-hint">
               <p>It can see exactly what you can see, and nothing else. It cannot change a record — it drafts, explains, and builds reports you download.</p>
+              ${hasRia ? `<p>For charts, trends, forecasts, comparisons, sentiment, or a file you want analysed, use <a href="#" onclick="riaTab('ask');return false">📊 Analyse</a>.</p>` : ''}
               <div class="ai-chips">
                 ${(ai.context && ai.context.module==='CMS' && ai.context.recordId
                     ? ['What is pending on this client?','Show this client\'s portfolio','When is the next review, and what should we discuss?','What is the process to update a nominee?']
@@ -66570,15 +66590,24 @@ function aiDrawPanel(){
           ${blocked?'disabled':''} onkeydown="aiComposeKey(event)">${esc(ai.draft||'')}</textarea>
         <button class="btn primary sm" ${blocked||ai.busy?'disabled':''} onclick="aiSend()">Send</button>
       </div>
-      <div class="ai-foot">Answers are generated. Check anything you are going to act on — and nothing here changes a BOSS record.</div>
+      <div class="ai-foot">Answers are generated. Check anything you are going to act on — and nothing here changes a BOSS record.</div>`}
     </aside>`;
   const t = document.getElementById('aiTurns');
   if(t) t.scrollTop = t.scrollHeight;
+  if(mode === 'analysis') riaBoot();
+  if(keep){ const el = document.getElementById(keep.id); if(el){ el.focus(); try{ if(keep.at !== null && keep.at !== undefined) el.setSelectionRange(keep.at, keep.at); }catch(e){} } }
+}
+function aiShowChat(){
+  ai.mode = 'chat';
+  aiDrawPanel();
+  setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
 }
 function aiTurnHtml(t){
   if(t.role==='user') return `<div class="ai-turn ai-me"><div class="ai-bubble">${esc(t.content)}</div></div>`;
   return `<div class="ai-turn ai-bot"><div class="ai-bubble${t.live?' ai-caret':''}"${t.live?' id="aiLiveBubble"':''}>${aiFormat(t.content)}</div>
     ${t.live? '' : bossTurnFoot(t)}
+    ${!t.live && t.analyse? `<div class="ai-acts ai-analyse"><button class="btn sm" onclick="riaAskInPanel(${JSON.stringify(t.analyse).replace(/"/g,'&quot;')})"
+      title="Run it on the data: charts, tables, the calculation and the sources">📊 Analyse this with charts</button></div>` : ''}
     ${t.replaceable? `<div class="ai-acts">
       <button class="btn sm ghost" onclick="aiCopy(${t.i})">Copy</button>
       <button class="btn sm" onclick="aiApplyRevision(${t.i})">Replace the selected text</button>
@@ -66618,6 +66647,11 @@ async function aiSend(){
   ai.busy = true; aiDrawPanel();
   const out = aiLooksLikeReport(q) ? await aiRunReport(q) : await bossRunChat(q);
   ai.busy = false; ai.phase = '';
+  // A trend, ranking, forecast or comparison: offer it to the analysis engine too.
+  if(typeof riaLooksAnalytical === 'function' && riaLooksAnalytical(q)){
+    const last = ai.turns[ai.turns.length - 1];
+    if(last && last.role === 'assistant') last.analyse = q;
+  }
   if(out && out.error) ai.error = out.error;
   aiDrawPanel();
 }

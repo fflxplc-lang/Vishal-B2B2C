@@ -10,8 +10,9 @@
      on Own scope analyses only their own records, and only from modules
      their role may view;
    · only an administrator approves external sources or reads the log;
-   · the page: Insights › RIA Analysis, a question asked, the answer with
-     its chart (and table view), the history and datasets tabs. */
+   · the RIA AI button: no separate page — the panel's Analyse tab, a
+     question asked, the answer with its chart (and table view), the
+     History and Datasets tabs, and back to the chat. */
 const http = require('http');
 const {suite, PORT} = require('../lib/harness');
 
@@ -180,12 +181,14 @@ suite(async t => {
     return rows.length + ' entries';
   });
 
-  await t.step('the page: Insights › RIA Analysis, a question, the answer with chart, table view, history, datasets', async () => {
+  await t.step('the RIA AI panel: Analyse tab, a question, the answer with chart, table view, history, datasets, back to chat', async () => {
     await t.home();
-    const navOk = await t.eval(() => typeof viewRia === 'function' && NAV_GROUPS.find(g => g.id === 'insights').items.includes('ria'));
-    if(!navOk) throw new Error('RIA Analysis is not in Insights');
-    await t.eval(() => navigate('ria'));
-    await t.page.waitForSelector('#riaRoot .ria-qrow textarea');
+    const separate = await t.eval(() => NAV_GROUPS.some(g => (g.items || []).includes('ria')));
+    if(separate) throw new Error('RIA analysis has a page of its own in the sidebar');
+    await t.eval(() => aiTogglePanel());
+    await t.page.waitForSelector('.ai-panel .ai-tabs button[data-tab="ask"]');
+    await t.page.click('.ai-tabs button[data-tab="ask"]');
+    await t.page.waitForSelector('.ai-panel.wide #riaRoot .ria-qrow textarea');
     await t.page.fill('#riaQ', 'Show business performance for the last 24 months by product');
     await t.page.click('.ria-qrow .ria-btn');
     await t.page.waitForSelector('.ria-result .ria-answer-a', {timeout: 60000});
@@ -196,12 +199,15 @@ suite(async t => {
     await t.page.click('.ria-chart .ria-chart-head button');
     const tableView = await t.eval(() => !!document.querySelector('.ria-chart .ria-chart-body table'));
     if(!tableView) throw new Error('table view did not open');
-    await t.eval(() => riaTab('history'));
+    await t.page.click('.ai-tabs button[data-tab="history"]');
     await t.page.waitForFunction(() => document.querySelectorAll('.ria-body tbody tr').length >= 3, null, {timeout: 15000});
-    await t.eval(() => riaTab('datasets'));
+    await t.page.click('.ai-tabs button[data-tab="datasets"]');
     await t.page.waitForFunction(() => /branch-sales/.test(document.querySelector('.ria-body').textContent), null, {timeout: 15000});
     await t.eval(() => riaOpenDataset(riaState().ds[0].id));
     await t.page.waitForFunction(() => /Versions/.test(document.querySelector('.ria-body').textContent) && document.querySelectorAll('.ria-body tbody tr').length >= 2, null, {timeout: 15000});
+    await t.page.click('.ai-tabs button[data-tab="chat"]');
+    const chat = await t.eval(() => ({wide: document.querySelector('.ai-panel').classList.contains('wide'), input: !!document.getElementById('aiInput')}));
+    if(chat.wide || !chat.input) throw new Error('back to chat: ' + JSON.stringify(chat));
     return shown.charts + ' chart(s); ' + shown.answer.slice(0, 70) + '…';
   });
 });

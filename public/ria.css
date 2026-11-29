@@ -1,4 +1,4 @@
-/* RIA ANALYSIS (ria.js). Scoped under .ria and built on the app's own tokens
+/* RIA ANALYSIS (ria.js), the analysis tabs of the RIA AI panel. Scoped under .ria and built on the app's own tokens
    (--card, --line, --text, --muted, --navy, --gold, --radius…), so it follows
    the firm's theme and dark mode. The chart series colours are a validated
    categorical palette (checked for colour-blind separation against both the
@@ -58,6 +58,8 @@ html.dark .ria-tabs button.on{color:var(--text)}
 .ria-scope-l{color:var(--muted);font-weight:600}
 .ria-scope select{padding:6px 10px;border:1px solid var(--line);border-radius:var(--pill);background:var(--card);color:var(--text);font-size:12.5px}
 .ria-check{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.ria-engine{margin-top:10px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ria.in-panel .ria-ask{padding:14px 16px}
 .ria-examples{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 .ria-upload{margin-top:10px;font-size:13px;display:flex;align-items:center;gap:10px}
 .ria-bar{display:inline-block;width:160px;height:6px;background:var(--line);border-radius:6px;overflow:hidden}

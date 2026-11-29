@@ -1,5 +1,5 @@
 /* =====================================================================
-   RIA AI — DATA ANALYSIS. Insights › RIA Analysis.
+   RIA AI — DATA ANALYSIS, inside the RIA AI panel (the ✦ RIA AI button).
 
    Ask a question in plain words (English or Hinglish) about BOSS data you
    can see, files you upload (Excel, CSV, PDF, Word, text, JSON) or approved
@@ -9,9 +9,12 @@
    RIA's Python engine (ria/); ria-bridge.js decides what data a question
    may read — the same records this person's own screens show.
 
-   Tabs: Ask · Datasets (uploads and their versions) · History (every
-   analysis, reopenable) · Models (forecast models and their accuracy) ·
-   Sources (approved external data) · Log (administrators).
+   The panel's tabs: Chat (the assistant, in index.html) · Analyse ·
+   Datasets (uploads and their versions) · History (every analysis,
+   reopenable) · Models (forecast models and their accuracy) · Sources
+   (approved external data) · Log (administrators). On the analysis tabs
+   the panel widens so charts and tables have room. There is no separate
+   page: everything is reached from the RIA AI button.
    ===================================================================== */
 
 const RIA_EXAMPLES = [
@@ -50,12 +53,21 @@ function riaWhen(s){
   return d.toLocaleString('en-IN', {day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 }
 
-/* ---------- the page ---------- */
-function viewRia(){
-  if(typeof aiAvailable === 'function' && !aiAvailable())
-    return `<div class="card"><div class="empty">RIA Analysis is not enabled for your account. An administrator can turn on “Use the RIA AI Assistant” for you in your access settings.</div></div>`;
-  setTimeout(riaBoot, 0);
-  return `<div id="riaRoot" class="ria">${riaHtml()}</div>`;
+/* ---------- in the RIA AI panel ---------- */
+const RIA_PANEL_TABS = [['ask', '📊 Analyse'], ['datasets', 'Datasets'], ['history', 'History'], ['models', 'Models'], ['sources', 'Sources'], ['log', 'Log']];
+function riaPanelTabs(){
+  const admin = !!(riaState().status || {}).admin;
+  return RIA_PANEL_TABS.filter(([k])=>k !== 'log' || admin);
+}
+/* The analysis part of the panel; aiDrawPanel() puts it in and calls riaBoot(). */
+function riaPanelHtml(){ return `<div id="riaRoot" class="ria in-panel">${riaHtml()}</div>`; }
+/* From the chat: run a question as an analysis, with charts. */
+function riaAskInPanel(q){
+  const S = riaState();
+  S.tab = 'ask';
+  if(typeof ai === 'object'){ ai.mode = 'analysis'; ai.open = true; }
+  if(typeof aiDrawPanel === 'function') aiDrawPanel();
+  if(q) riaAsk(q);
 }
 function riaBoot(){
   const S = riaState(), root = document.getElementById('riaRoot');
@@ -63,7 +75,9 @@ function riaBoot(){
   if(!root.dataset.wired){ root.dataset.wired = '1'; riaWire(root); }
   if(!S.booted){
     S.booted = true;
-    riaApi('GET', '/api/ria/status').then(s=>{ S.status = s; riaDraw(); }).catch(e=>{ S.status = {state: 'failed', error: e.message}; riaDraw(); });
+    // The panel's tabs depend on it (Log is for administrators), so the whole panel is redrawn.
+    const redraw = ()=>{ if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw(); };
+    riaApi('GET', '/api/ria/status').then(s=>{ S.status = s; redraw(); }).catch(e=>{ S.status = {state: 'failed', error: e.message}; redraw(); });
     riaLoadDatasets();
   }
   riaAfter();
@@ -71,6 +85,9 @@ function riaBoot(){
 function riaDraw(){
   const root = document.getElementById('riaRoot');
   if(!root) return;
+  // The panel's tab row names the tab: when it is behind, the whole panel is redrawn.
+  const on = document.querySelector('.ai-tabs button.on');
+  if(on && on.dataset.tab !== riaState().tab && typeof aiDrawPanel === 'function'){ aiDrawPanel(); return; }
   const keepFocus = document.activeElement && document.activeElement.id === 'riaQ';
   const caret = keepFocus ? document.activeElement.selectionStart : 0;
   root.innerHTML = riaHtml();
@@ -80,28 +97,20 @@ function riaDraw(){
 function riaHtml(){
   const S = riaState(), st = S.status || {};
   const admin = !!st.admin;
-  const tabs = [['ask', 'Ask'], ['datasets', 'Datasets'], ['history', 'History'], ['models', 'Models'], ['sources', 'Sources']].concat(admin ? [['log', 'Log']] : []);
   const svc = st.state === 'failed' || st.state === 'off'
     ? `<div class="ria-alert warn"><b>The analysis engine is not running.</b> ${riaEsc(st.error || '')}${admin ? ' — the server needs Python with the packages in ria/requirements.txt (the deploy script installs them).' : ' Ask an administrator.'}</div>` : '';
-  return `
-    <div class="ria-head">
-      <div><h1>RIA Analysis</h1>
-        <p>Ask about your business data, uploaded files or approved external sources. Every figure is calculated from the data shown under “Data used” — nothing is invented.</p></div>
-      <div class="ria-head-meta">${st.state === 'ready' ? '<span class="ria-dot ok"></span>Engine ready' : st.state ? '<span class="ria-dot"></span>Engine ' + riaEsc(st.state) : ''}</div>
-    </div>
-    ${svc}
-    <div class="ria-tabs" role="tablist">${tabs.map(([k, l])=>`<button role="tab" class="${S.tab === k ? 'on' : ''}" aria-selected="${S.tab === k}" onclick="riaTab('${k}')">${l}</button>`).join('')}</div>
-    <div class="ria-body">${({ask: riaAskHtml, datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml}[S.tab] || riaAskHtml)()}</div>`;
+  return `${svc}<div class="ria-body">${({ask: riaAskHtml, datasets: riaDatasetsHtml, history: riaHistoryHtml, models: riaModelsHtml, sources: riaSourcesHtml, log: riaLogHtml}[S.tab] || riaAskHtml)()}</div>`;
 }
 function riaTab(k){
   const S = riaState();
   S.tab = k;
+  if(typeof ai === 'object') ai.mode = 'analysis';
   if(k === 'history') riaLoadRuns();
   if(k === 'models') riaLoadModels();
   if(k === 'sources') riaLoadSources();
   if(k === 'log') riaLoadAudit();
   if(k === 'datasets') riaLoadDatasets();
-  riaDraw();
+  if(typeof aiDrawPanel === 'function') aiDrawPanel(); else riaDraw();
 }
 
 /* ---------- Ask ---------- */
@@ -127,6 +136,8 @@ function riaAskHtml(){
       </div>
       ${up ? `<div class="ria-upload">${up.error ? `<span class="ria-err">${riaEsc(up.error)}</span>` : up.done ? `✓ ${riaEsc(up.name)} read` : `Uploading ${riaEsc(up.name)}… <span class="ria-bar"><i style="width:${Math.round((up.pct || 0) * 100)}%"></i></span>`}</div>` : ''}
       ${up && up.result ? riaIngestSummary(up.result) : ''}
+      <div class="ria-engine">${(S.status || {}).state === 'ready' ? '<span class="ria-dot ok"></span>Analysis engine ready' : (S.status || {}).state ? '<span class="ria-dot"></span>Analysis engine ' + riaEsc(S.status.state) : ''}
+        · every figure is calculated from the data shown under “Data used” — nothing is invented.</div>
       <div class="ria-examples">${RIA_EXAMPLES.map(e=>`<button class="ria-chip" onclick="riaAsk(${riaEsc(JSON.stringify(e))})">${riaEsc(e)}</button>`).join('')}</div>
     </div>
     ${S.err ? `<div class="ria-alert danger">${riaEsc(S.err)}</div>` : ''}
@@ -664,10 +675,9 @@ function riaLogHtml(){
     ${rows.map(r=>`<tr><td>${riaEsc(riaWhen(r.at))}</td><td>${riaEsc(r.name || r.by)}</td><td>${riaEsc(what(r))}</td><td>${r.ok === false ? '<span class="ria-err">failed</span>' : 'ok'}${r.ms ? ' · ' + r.ms + ' ms' : ''}</td></tr>`).join('')}</tbody></table></div>`}</div>`;
 }
 
-/* The RIA assistant panel offers the full analysis page. */
-function riaOpenFromPanel(q){
-  const S = riaState();
-  if(q) S.q = q;
-  if(typeof aiCloseP === 'function') aiCloseP();
-  if(typeof navigate === 'function') navigate('ria');
+/* Does a chat question read like one the analysis engine answers better —
+   a trend, a ranking, a forecast, a comparison? The chat then offers to run
+   it as an analysis, with charts. */
+function riaLooksAnalytical(q){
+  return /\b(trend|forecast|predict|projection|growth|declin\w*|compar\w*|vs\.?|versus|top \d+|top|highest|lowest|ranking|sentiment|anomal\w*|unusual|outlier|correlat\w*|performance|month[- ]wise|monthly|quarterly|yoy|why did)\b/i.test(q || '');
 }
