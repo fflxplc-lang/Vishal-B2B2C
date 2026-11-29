@@ -22,7 +22,9 @@
 <script src="/skill-center.js"></script>
 <!-- Website FQ Results: every FQ test taken on the website, kept and readable in full. -->
 <script src="/website-fq.js"></script>
+<script src="/ria.js"></script>
 <link rel="stylesheet" href="/skill-center.css">
+<link rel="stylesheet" href="/ria.css">
 <!-- Merge Clients: duplicate detection, the merge, and the names a merged
      client is also known by, which the import matching reads. -->
 <script src="/client-merge.js"></script>
@@ -38054,6 +38056,7 @@ function render(){
     mypj:['My Partner Journey','Your tasks, performance and payouts'],
     skills:['Skill Development Center','Browse, manage, and learn structured skill courses'],
     webfq:['Website FQ Results','Every FQ test taken on the website, in full'],
+    ria:['RIA Analysis','Ask questions of your data — answers with charts, sources and calculations'],
     myteam:['My Team','The RMs and Operations staff you have built your team with'],
     pydash:['Payout Dashboard','Brokerage, payouts and compliance'], pyimports:['Data Import','Registrar files in'],
     pyclients:['Clients & Map','The payout team and who earns on each client'], pyreports:['Brokerage Settlements','Payouts, invoices and reconciliation'],
@@ -38064,7 +38067,7 @@ function render(){
   // topbar one would just repeat it.
   const ownsHeader = (blueprintModuleFor(currentView) && window['_bpRec_'+blueprintModuleFor(currentView).type]
                       && planRecordOf(window['_bpRec_'+blueprintModuleFor(currentView).type]))
-    || ['lms','cms','rms','dst','queries','business','djt','campaigns','projects','calls','mis','pps','pms','pob','pqs','ppo','ppf','mypj','analytics','skills','webfq'].includes(currentView)
+    || ['lms','cms','rms','dst','queries','business','djt','campaigns','projects','calls','mis','pps','pms','pob','pqs','ppo','ppf','mypj','analytics','skills','webfq','ria'].includes(currentView)
     || (typeof pyIsView === 'function' && pyIsView(currentView))
     || (currentView==='settings' && !settingsTab)
     || (currentView==='lms' && leadDetailId) || (currentView==='cms' && clientDetailId)
@@ -38148,6 +38151,7 @@ function render(){
   else if(currentView==='ppf') c.innerHTML = viewPPF();
   else if(currentView==='mypj') c.innerHTML = viewMyPartnerJourney();
   else if(currentView==='myteam') c.innerHTML = viewMyTeam();
+  else if(currentView==='ria') c.innerHTML = typeof viewRia === 'function' ? viewRia() : '<div class="card"><div class="empty">RIA Analysis did not load. Reload the page.</div></div>';
   else if(currentView==='webfq') c.innerHTML = typeof viewWebsiteFq === 'function' ? viewWebsiteFq() : '<div class="card"><div class="empty">Website FQ Results did not load. Reload the page.</div></div>';
   else if(currentView==='skills') c.innerHTML = typeof viewSkillCenter === 'function' ? viewSkillCenter() : '<div class="card"><div class="empty">The Skill Development Center did not load. Reload the page.</div></div>';
   else if(typeof pyIsView === 'function' && pyIsView(currentView)) c.innerHTML = pyRender(currentView);
@@ -38282,7 +38286,7 @@ function watchTableHeads(){
   }).observe(document.body, {childList:true, subtree:true});
 }
 const NAV_ICONS = {
-  skills:'🎓', webfq:'🌐',
+  skills:'🎓', webfq:'🌐', ria:'🧠',
   dashboard:'📊', lms:'🎯', cms:'👥', rms:'📈', dst:'✅', calls:'📞',
   recommendations:'💡', meetings:'📅', calendar:'🗓️',
   business:'💰', transactions:'💳', partners:'🤝', campaigns:'📣', projects:'📁',
@@ -38298,7 +38302,7 @@ const NAV_ICONS = {
   pydash:'📊', pyimports:'⬆️', pyclients:'🗂️', pyreports:'🧾', pyrates:'💹', pypartner:'🤝', pyledger:'🏦', pyaudit:'📜', pysettings:'⚙️',
 };
 const NAV_LABELS = {
-  skills:'Skill Development Center', webfq:'Website FQ Results',
+  skills:'Skill Development Center', webfq:'Website FQ Results', ria:'RIA Analysis',
   dashboard:'Dashboard', lms:'Lead Management System', lng:'LNG · Lead Nurture Group', cms:'Client Management System', rms:'Review Management System',
   dst:'DST · Service Tasks',
   recommendations:'Execution Tracker', allocpdf:'Execution Tracker', planoutput:'Plan Output', sevenevents:SE_FULL, fsl:'FSL', gab:'GAB', meetings:'Meetings', calls:'Call Logs', calendar:'Calendar', business:'Daily Business Tracker',
@@ -38409,8 +38413,10 @@ const NAV_GROUPS = [
      this list would quietly remove all three. */
   {id:'organisation', icon:'🏢', label:'Organization', items:['teammembers'], setupOnly:true,
    about:'Who is in the business, what they may do and what they own. Administered in Setup.'},
-  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis'],
-   about:'What the numbers say — the reports to pull, and the management view over all of them.'},
+  /* RIA Analysis (ria.js): for whoever may use the RIA assistant. */
+  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis','ria'],
+   itemGate: v=>v!=='ria' || (typeof aiAvailable === 'function' && aiAvailable()),
+   about:'What the numbers say — the reports to pull, the management view over all of them, and RIA’s analysis of any question.'},
   /* The firm's learning library (skill-center.js): structured courses for
      employees and partners alike, built in the Center's own course builder. */
   {id:'learning', icon:'🎓', label:'Skill Development', items:['skills'],
@@ -66521,6 +66527,7 @@ function aiDrawPanel(){
           <div class="ai-sub">${esc(aiContextLine(ai.context)||'Ask about anything you can already see.')}</div>
         </div>
         <div class="row" style="gap:6px">
+          <button class="btn sm ghost" onclick="riaOpenFromPanel()" title="Charts, forecasts, uploads and reports on any question">📊 Analysis</button>
           <button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>
           <button class="btn sm ghost" onclick="aiCloseP()" aria-label="Close the assistant">✕</button>
         </div>

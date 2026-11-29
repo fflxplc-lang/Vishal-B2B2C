@@ -192,3 +192,30 @@ What BOSS does with each kind of post:
 - Company staff with Everyone scope, and admins, see every result.
 - An RM on Own or Team scope sees only the results of their own leads.
 - Partners don't get the page. Through the data layer they would only receive results tied to their own leads, the same rule as an RM.
+
+## RIA Analysis (AI-powered data analysis)
+
+Insights › **RIA Analysis** (`public/ria.js`, `ria-bridge.js`, the Python engine in `ria/`). Open to administrators, partners on L7, and anyone given **Use the RIA AI Assistant**; the RIA assistant panel links to it (📊 Analysis).
+
+**Asking.** A question in plain words — English or Hinglish, no SQL — is read by `ria/nlq.py` into the analyses it needs, the period ("last 6 months", "FY 2024-25", "March 2025", "pichle 3 mahine"), the figure, the grouping, how many, and values to compare. The words are matched to the data's own column names and values. Analyses (`ria/analyses/`): overview, ranking with concentration, trend (with declining/growing groups), period and group comparison, diagnosis of a change (volume vs ticket size, which groups moved it), forecast (several methods back-tested on the series' own past; the best one is used and its errors set the 80% range), unusual values (robust z-scores, Isolation Forest) and data quality, correlation, and sentiment (VADER plus finance and Hinglish words, with themes). Documents (PDF, Word, text) get key sentences and stated figures quoted verbatim, and their sentiment.
+
+**What a result holds.** The answer, KPI tiles, charts (each with a table view), tables, findings, suggested next steps (derived by rule from the findings), the limits of the answer, how every figure was calculated, and the data used — which upload and version, which BOSS store and how many rows, or which external source and when it was retrieved. When the data cannot answer, RIA says so instead of estimating. Results download as an HTML report (prints to PDF) and CSV. **Explain with AI** sends the computed result — the answer, KPIs, findings and the first rows of each result table, never the underlying records — through the same privacy-verified connector as the RIA assistant; what comes back is labelled AI interpretation.
+
+**BOSS data and access.** For each question the engine names the stores it needs; Node reads each through `access.js` exactly as `/api/storage` does for that person (their own / team / partners' records), and for anybody not an administrator only from modules their role may **view** (`MODULE_OF` in `ria-bridge.js`). Of each record only the fields in the catalog (`ria/internal.py`) are passed on: dates, amounts, stages, categories, owners as names, and the client / partner name when that client or partner is itself visible. Mobile numbers, e-mails, PAN, Aadhaar, addresses, bank details and dates of birth never leave Node. HR stores are not analysed.
+
+**Uploads and history.** Excel, CSV, PDF, Word, text and JSON up to 100 MB. Each is read (a title above the header is skipped), cleaned (empty rows, duplicates — reported, never hidden) and typed (amounts like "₹1,20,000", "1.2 L", "3 Cr"; Indian day-first dates). A file uploaded again under the same name is a new **version**, compared with the previous one; files with the same columns form one history (a newer version replaces an older one where their dates overlap). A version that turns out wrong or outdated can be **excluded** (Datasets › Versions): it stays on record but no history, comparison or forecast reads it. Datasets are their uploader's (and administrators'), unless shared.
+
+**Learning.** Each forecast keeps its model (method, back-test error, predictions). When newer data arrives the previous forecast is checked against the actual figures, and the model is retrained on the longer history (Models › Retrain for uploads).
+
+**External data.** Only from sources an administrator approves in RIA › Sources — public HTTPS addresses (CSV, Excel, JSON, web-page tables, AMFI's NAV file). Internal addresses are refused, re-checked after every redirect; 20 MB / 30 s per fetch. Every fetch is kept as a version with its time and address.
+
+**Log.** Every analysis (question, which stores and how many rows), upload, download, source change and Explain is a line in `ria-audit.log` beside the data; administrators read it in RIA › Log. The data itself is never logged.
+
+**Running it.** Node starts the engine on first use (`python -m ria.server` on 127.0.0.1 with a random token) and restarts it if it stops; BOSS runs normally without it. `setup.sh` installs `python3-venv`, creates `/home/<user>/ria-venv` with `ria/requirements.txt`, and adds to `app.env`:
+
+    CRM_RIA_PYTHON=/home/<user>/ria-venv/bin/python
+    CRM_RIA_DATA_DIR=/home/<user>/ria-data
+
+The nginx site gets a `location /api/ria/` with a 110 MB body limit and 10-minute timeouts. Auto-deploy keeps the Python packages in line with `ria/requirements.txt` on every deploy (a warning, never a failed deploy, if pip cannot). `CRM_RIA=off` switches RIA off. Works with pandas 3 (Python 3.11+) and pandas 2.2 (Ubuntu 22.04's Python 3.10).
+
+**Tests.** `ria/.venv/bin/python -m unittest discover -s ria/tests -t .` (engine), and `tests/suites/ria-analytics.js` (API, access and the page). For local development: `python3 -m venv ria/.venv && ria/.venv/bin/python -m pip install -r ria/requirements.txt` — the server uses `ria/.venv` automatically when it exists.

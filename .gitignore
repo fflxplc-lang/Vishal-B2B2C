@@ -20,3 +20,11 @@ push-vapid.json
 reminders.json
 reminders.json.tmp
 backups/
+
+# RIA AI engine: its local virtual environment and its data
+ria/.venv/
+ria/**/__pycache__/
+ria-data/
+
+# Browser-suite scratch (servers, stores, logs)
+tests/.work/

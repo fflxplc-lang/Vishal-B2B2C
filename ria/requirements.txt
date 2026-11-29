@@ -1,0 +1,15 @@
+# RIA's analysis engine. Ranges rather than pins, so the newest release that
+# supports the server's own Python is installed (pandas 3 needs Python 3.11+;
+# an Ubuntu 22.04 server with Python 3.10 gets pandas 2.2, which RIA also
+# runs on). Tested with: pandas 3.1.1 / 2.2.3, numpy 2.5.5, scikit-learn
+# 1.9.1, scipy 1.18.1.
+pandas>=2.1,<4
+numpy>=1.24,<3
+scikit-learn>=1.3,<2
+scipy>=1.10,<2
+openpyxl>=3.1,<4
+xlrd>=2.0,<3
+pypdf>=4.0,<8
+python-docx>=1.1,<2
+lxml>=5.0,<7
+vaderSentiment>=3.3,<4

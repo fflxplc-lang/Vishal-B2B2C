@@ -3707,6 +3707,24 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
     res.json({ ok: true, text: r.text, connector: id, reach: p.reach, via: p.by || p.reach });
   });
 });
+/* The same gate as /api/ai/chat, for a server-side caller (RIA's "Explain
+   with AI"): the connector must be set up, switched on, connected and
+   privacy-verified, or nothing is sent. done({ok, text} | {ok:false, status, message}). */
+function aiAsk(connector, system, text, done) {
+  const id = String(connector || '').toLowerCase();
+  if (AI_CONNECTORS.indexOf(id) === -1) return done({ ok: false, status: 400, message: 'Choose an AI connector.' });
+  const c = connections[id];
+  if (!c || !c.enabled || c.status !== 'Connected') return done({ ok: false, status: 409, message: 'That connector is not set up, switched on and connected.' });
+  const p = aiPrivacyState(id);
+  if (!p.ok) return done({ ok: false, status: 403, message: p.why });
+  if (String(text).length + String(system).length > AI_MAX_CHARS) return done({ ok: false, status: 413, message: 'The result is too large to send.' });
+  const seq = ++aiCallSeq, t0 = Date.now();
+  aiProviderCall({ id, kind: CONNECTOR_KIND[id], config: c.config || {}, secrets: c.secrets || {}, system: String(system),
+    messages: [{ role: 'user', content: String(text) }], maxTokens: 1200, temperature: 0.2 }, (r) => {
+    console.log('[ai] #' + seq + ' ' + id + ' (ria) ' + (r.ok ? 'ok' : 'failed') + ' in=' + String(text).length + 'ch ' + (Date.now() - t0) + 'ms');
+    done(r.ok ? { ok: true, text: r.text } : { ok: false, status: 502, message: r.message });
+  });
+}
 // GET /api/ai/status -> which connectors the assistant may actually use, and why not where it may not.
 app.get('/api/ai/status', checkApiKey, (req, res) => {
   res.json({ connectors: AI_CONNECTORS.map(id => {
@@ -5814,6 +5832,10 @@ require('./partner-portal').install({ app, storeList, storeValue, putList, write
    (skill-center-server.js). */
 const sdcServer = require('./skill-center-server').install({ app, checkApiKey, signedInUser, storeList, storeValue,
   dataDir: path.dirname(DB_FILE) });
+/* RIA AI — DATA ANALYSIS: the Python analysis service and its routes
+   (ria-bridge.js, ria/). */
+require('./ria-bridge').install({ app, checkApiKey, signedInUser, access, rawStore: (k) => store[k], storeList,
+  dataDir: path.dirname(DB_FILE), aiAsk, firmName: () => branding().name });
 /* The separate partner login is gone: partners sign in to BOSS itself
    (Setup › Partner Levels). An old link or bookmark lands on the one
    sign-in page rather than on nothing. */

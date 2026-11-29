@@ -35,7 +35,9 @@ die() { printf '\n\033[31mSTOPPED: %s\033[0m\n' "$*" >&2; exit 1; }
 say "System packages"
 export DEBIAN_FRONTEND=noninteractive
 need=""
-for p in git nginx curl unzip openssl; do command -v $p >/dev/null || need="$need $p"; done
+for p in git nginx curl unzip openssl python3; do command -v $p >/dev/null || need="$need $p"; done
+# RIA's analysis engine runs in a Python virtualenv of its own.
+dpkg -s python3-venv >/dev/null 2>&1 || need="$need python3-venv"
 if [ -n "$need" ]; then apt-get update -q && apt-get install -y -q $need; fi
 NODE_OK=""
 if command -v node >/dev/null; then
@@ -109,6 +111,20 @@ chown -R $U:$U $HOME_DIR
 (cd $APP && runuser -u $U -- npm ci --omit=dev --no-audit --no-fund)
 runuser -u $U -- "$NODE" --check $APP/server.js
 
+say "RIA analysis engine (Python)"
+# pandas, scikit-learn & co. in $HOME_DIR/ria-venv. BOSS runs without it —
+# only RIA Analysis needs it — so a failure here is a warning, not a stop.
+RIA_VENV=$HOME_DIR/ria-venv
+if [ ! -x $RIA_VENV/bin/python ]; then runuser -u $U -- python3 -m venv $RIA_VENV || echo "WARNING: could not create $RIA_VENV"; fi
+if [ -x $RIA_VENV/bin/python ]; then
+  runuser -u $U -- $RIA_VENV/bin/python -m pip install -q --upgrade pip >/dev/null 2>&1 || true
+  if runuser -u $U -- $RIA_VENV/bin/python -m pip install -q -r $APP/ria/requirements.txt; then
+    echo "RIA engine: $($RIA_VENV/bin/python -c 'import pandas, sklearn; print("pandas", pandas.__version__, "· scikit-learn", sklearn.__version__)')"
+  else
+    echo "WARNING: the RIA engine's Python packages did not install; RIA Analysis will say so until they do."
+  fi
+fi
+
 say "Environment"
 if [ ! -f $ENV_FILE ]; then
   cat > $ENV_FILE <<EOF
@@ -124,6 +140,8 @@ CRM_COMPANY_HOSTS=$COMPANY_DOMAIN
 CRM_PARTNER_URL=https://$PARTNER_DOMAIN
 CRM_COMPANY_URL=https://$COMPANY_DOMAIN
 CRM_SDC_MEDIA_DIR=$HOME_DIR/media
+CRM_RIA_PYTHON=$HOME_DIR/ria-venv/bin/python
+CRM_RIA_DATA_DIR=$HOME_DIR/ria-data
 EOF
   echo "created $ENV_FILE with new secrets"
 else
@@ -133,6 +151,9 @@ else
   # Course videos live beside data/, not in it: the data backups taken on
   # every deploy must not copy gigabytes of video each time.
   grep -q '^CRM_SDC_MEDIA_DIR=' $ENV_FILE || echo "CRM_SDC_MEDIA_DIR=$HOME_DIR/media" >> $ENV_FILE
+  # RIA: the engine's interpreter, and its datasets beside data/ (uploads can be large).
+  grep -q '^CRM_RIA_PYTHON=' $ENV_FILE || echo "CRM_RIA_PYTHON=$HOME_DIR/ria-venv/bin/python" >> $ENV_FILE
+  grep -q '^CRM_RIA_DATA_DIR=' $ENV_FILE || echo "CRM_RIA_DATA_DIR=$HOME_DIR/ria-data" >> $ENV_FILE
 fi
 chown $U:$U $ENV_FILE && chmod 600 $ENV_FILE
 
@@ -180,7 +201,7 @@ done
 # Written when it is missing, and again when the addresses it answers on have
 # changed (the Partner and Company platforms were added). certbot puts its
 # HTTPS lines back below.
-if [ ! -f $SITE ] || ! grep -q "server_name $ALL_DOMAINS;" $SITE || ! grep -q "location /api/sdc/media" $SITE; then
+if [ ! -f $SITE ] || ! grep -q "server_name $ALL_DOMAINS;" $SITE || ! grep -q "location /api/sdc/media" $SITE || ! grep -q "location /api/ria/" $SITE; then
   [ -f $SITE ] && cp $SITE $SITE.bak
   cat > $SITE <<EOF
 server {
@@ -195,6 +216,18 @@ server {
         proxy_request_buffering off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    # RIA Analysis: uploads up to 100 MB, and an analysis can take minutes.
+    location /api/ria/ {
+        client_max_body_size 110m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
         proxy_pass http://127.0.0.1:$PORT;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;

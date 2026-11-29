@@ -38,9 +38,20 @@ healthy() {
   return 1
 }
 
+# RIA's Python packages follow ria/requirements.txt. Never fails the deploy:
+# BOSS runs without them, and RIA Analysis says what is missing.
+ria_packages() {
+  local py=$HOME_DIR/ria-venv/bin/python
+  if [ -x $py ] && [ -f $APP/ria/requirements.txt ]; then
+    as_app $py -m pip install -q -r $APP/ria/requirements.txt >/dev/null 2>&1 || echo "warning: RIA packages did not install"
+  fi
+  return 0
+}
+
 install_and_start() {   # $1 = commit
   as_app git -C $APP reset -q --hard "$1" &&
   (cd $APP && as_app npm ci --omit=dev --no-audit --no-fund --loglevel=error) &&
+  ria_packages &&
   as_app "$NODE" --check $APP/server.js &&
   systemctl restart $SERVICE &&
   healthy
