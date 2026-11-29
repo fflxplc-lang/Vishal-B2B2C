@@ -14,13 +14,14 @@ from ..util import fmt_num, fmt_pct, jsonable
 from . import advice as adv, funds, intents, market as mk, planning, risk
 from .policy import Policy
 from .portfolio import Portfolio, num
+from .views import Views
 
 
 def money(v):
     return fmt_num(v, money=True)
 
 
-class Advisor:
+class Advisor(Views):
     def __init__(self, root, store):
         self.market = mk.Market(root)
         from .workflow import Workflow
@@ -44,8 +45,14 @@ class Advisor:
             for w in pf.warnings:
                 o.warn(w)
         f = set(found)
-        if 'sip_calc' in f and not pf:
+        if bundle and bundle.get('book'):
+            self._book(bundle, pol, a, o, res)
+        elif 'stock' in f and not (pf and f & {'portfolio', 'family', 'overview'}):
+            self._stock(question, pf, a, o)
+        elif 'sip_calc' in f and not pf:
             self._sip_calc(question, a, o)
+        elif 'fi' in f and pf:
+            self._fi(pf, a, o)
         elif 'retirement' in f:
             self._retirement(question, pf, a, o)
         elif 'market' in f and not (f & {'portfolio', 'family', 'risk'}):
@@ -55,7 +62,11 @@ class Advisor:
         elif not pf:
             o.cannot('Choose a client first (⋯ → Choose a client, or name them in the question): this question is about a portfolio.')
         else:
-            if 'scenario' in f:
+            if 'overview' in f and not (f & {'scenario', 'report'}):
+                self._overview(pf, a, o, res)
+            elif 'performance' in f:
+                self._performance(pf, a, o)
+            elif 'scenario' in f:
                 self._scenarios(question, pf, a, o)
             elif 'health' in f and not (f & {'portfolio', 'report'}):
                 self._health(pf, a, o)
@@ -75,6 +86,8 @@ class Advisor:
                 only = next((x for x in ('underperform', 'exit', 'sell', 'hold') if x in f), None)
                 self._review(pf, a, o, res, only=only, full='report' in f or 'portfolio' in f or 'family' in f)
         self._sources(pf, res)
+        if pf and pf.total and 'overview' not in f:
+            self._snapshot(pf, a)
         return self._finish(res, o, owner, t0)
 
     # ---- portfolio review (the full one) ---------------------------------------------------
@@ -180,7 +193,8 @@ class Advisor:
         if only:
             label = {'underperform': 'underperforming or off-policy', 'exit': 'calling for a complete exit or switch', 'sell': 'to reduce', 'hold': 'to continue'}[only]
             o.say(f'{len(shown)} holding(s) {label}' + (': ' + '; '.join(f'{r["product"]} ({r["action"].lower()})' for r in shown[:6]) if shown else '') + '.')
-            res['advice_payload'] = jsonable({'recs': recs, 'moves': moves, 'context': ctx, 'summary': {'total': t, 'counts': counts, 'profile': pf.profile()}, 'rules_version': rv})
+            res['advice_payload'] = jsonable({'recs': recs, 'moves': moves, 'context': ctx, 'rules_version': rv,
+                                              'summary': {'total': t, 'counts': counts, 'profile': pf.profile(), 'profile_date': pf.head().get('iseqProfileDate')}})
             o.warn('These are recommendations for an authorised professional to review and approve — not advice to the client and not instructions to transact.')
             return
         sw = sum(r['amount'] or 0 for r in items if r['action'] in ('PARTIAL SELL', 'EXIT', 'SWITCH'))
@@ -198,8 +212,8 @@ class Advisor:
                f'{rules["min_history_years"]:g} years of NAV are reviewed, not judged. Policy: {ctx["policy_version"]}; list: {ctx["list_version"] or "—"}.')
         o.warn('These are recommendations for an authorised professional to review and approve — not advice to the client and not instructions to transact. '
                'Past performance does not guarantee future returns.')
-        res['advice_payload'] = jsonable({'recs': recs, 'moves': moves, 'context': ctx, 'summary': {'total': t, 'counts': counts, 'profile': pf.profile()},
-                                          'rules_version': rv})
+        res['advice_payload'] = jsonable({'recs': recs, 'moves': moves, 'context': ctx, 'rules_version': rv,
+                                          'summary': {'total': t, 'counts': counts, 'profile': pf.profile(), 'profile_date': pf.head().get('iseqProfileDate')}})
         for r in items:
             if r['action'] in ('SWITCH', 'EXIT', 'PARTIAL SELL') and r.get('reasons'):
                 o.insight('risk' if r['action'] != 'PARTIAL SELL' else 'watch', f'{r["action"].title()}: {r["product"]} — {r["reasons"][-1]["text"]}')
@@ -276,6 +290,7 @@ class Advisor:
 
     def _health(self, pf, a, o):
         o.heading('Financial health')
+        self._wealth(pf, o)
         h = planning.health(pf, a)
         o.kpis([{'label': 'Health score', 'value': f'{h["score"]}/100' if h['score'] is not None else '—'},
                 {'label': 'Net worth (recorded)', 'value': money(h['net_worth'])},
@@ -298,7 +313,8 @@ class Advisor:
         if not gs:
             o.cannot('No goals are recorded for this client (Goals tab or the financial plan). The policy starts from goals: "no goals = no investment policy".')
             return
-        plans = [planning.goal_plan(g, pf, a) for g in gs]
+        plans, gctx = planning.goal_progress(pf, a)
+        self._goal_table(plans, gctx, o)
         rows = []
         for p in plans:
             g = p['goal']
@@ -331,6 +347,13 @@ class Advisor:
         o.kpis([{'label': 'In 5 years (base)', 'value': money(r5['base'])}, {'label': '5-year range', 'value': f'{money(r5["lower"])} – {money(r5["higher"])}'},
                 {'label': 'In 10 years (base)', 'value': money(r10['base'])}, {'label': '10-year range', 'value': f'{money(r10["lower"])} – {money(r10["higher"])}'}])
         o.calc(f'Projection: today\'s {money(pf.total)} and {money(pj["sip"])}/month of live SIPs at {pj["return"]:.1f}% a year (the current mix at the assumption returns), ±2 points.')
+        mix = planning.strategy_mix(pf, a)
+        o.table(f'Where new money goes ({mix["profile"]} profile)', ['Horizon', 'Use', 'Goals', 'Equity / debt / gold', "Instruments (firm's list where it keeps one)"],
+                [[r['bucket'], r['use'], ', '.join(r['goals']) or '—', r['mix'], r['instruments']] for r in mix['rows']],
+                note=mix['stocks_note'] + ' Index funds, ETFs, G-secs and bonds appear as categories: the policy keeps no named list for them.')
+        fi = planning.financial_independence(pf, a)
+        if fi and fi.get('years') is not None:
+            o.insight('fact', f"Financial independence ({money(fi['fi_number_today'])} in today's money) is about {fi['years']:.1f} years away on the current course.")
         self._goals(pf, a, o)
         self._review(pf, a, o, res, full=False)
 
@@ -402,6 +425,24 @@ class Advisor:
                 note='Source: Yahoo Finance (unofficial, delayed). Not live prices.')
         for n in notes:
             o.warn('Stale: ' + n)
+        def move_rows(lst):
+            out = []
+            for sym, name in lst:
+                s, meta = self.market.prices(sym, rng='2y')
+                if len(s) < 5:
+                    continue
+                tr = funds.trailing(s)
+                out.append((name, s.iloc[-1], tr.get('1M'), tr.get('3M'), tr.get('1Y')))
+            return out
+        sec = move_rows(mk.SECTORS)
+        if sec:
+            sec.sort(key=lambda r: -(r[3] if r[3] is not None else -999))
+            o.chart('bar', 'Sectors: 3-month move', [r[0] for r in sec], [{'name': '3 months %', 'data': [round(r[3], 1) if r[3] is not None else None for r in sec]}], note='horizontal')
+            o.table('Sector indices', ['Sector', '1 month', '3 months', '1 year'], [[r[0], fmt_pct(r[2]), fmt_pct(r[3]), fmt_pct(r[4])] for r in sec])
+            o.insight('fact', f'Strongest sector over 3 months: {sec[0][0]} ({fmt_pct(sec[0][3])}); weakest: {sec[-1][0]} ({fmt_pct(sec[-1][3])}).')
+        glb = move_rows(mk.GLOBAL)
+        if glb:
+            o.table('Global markets, oil, gold and the dollar', ['Market', 'Level', '1 month', '1 year'], [[r[0], f'{r[1]:,.2f}', fmt_pct(r[2]), fmt_pct(r[4])] for r in glb])
         z = pol.zone_label()
         o.kpis([{'label': 'Firm\'s valuation zone', 'value': z}, {'label': 'Repo rate (assumption)', 'value': f'{a.get("repo_rate", 6.5):g}%'},
                 {'label': 'Inflation (assumption)', 'value': f'{a.get("inflation", 6):g}%'}, {'label': '10Y G-sec (assumption)', 'value': f'{a.get("gsec_10y", 7):g}%'}])
@@ -508,6 +549,24 @@ class Advisor:
         for g in pf.goals():
             if g.get('years') is not None and g['years'] <= 1 and g.get('amount') and alloc.get('Equity', 0) > 40:
                 made.append(self.flow.add_alert(cid, client_name, 'goal', 'high', f'Goal "{g.get("name")}" is due within a year while {alloc["Equity"]:.0f}% is in equity.'))
+        prev = self.flow.snapshots(cid, pf.scope)
+        gp, _ = planning.goal_progress(pf, a)
+        sc = planning.portfolio_score(pf, a, None, gp)
+        if prev and pf.total:
+            last = prev[-1]
+            if last['day'] != dt.date.today().isoformat() and last['value']:
+                ch = (pf.total / last['value'] - 1) * 100
+                if abs(ch) >= 10:
+                    made.append(self.flow.add_alert(cid, client_name, 'change', 'medium', f'Portfolio value moved {ch:+.0f}% since {last["day"]} ({money(last["value"])} → {money(pf.total)}).'))
+                if last['equity_pct'] is not None and abs(alloc['Equity'] - last['equity_pct']) >= 10:
+                    made.append(self.flow.add_alert(cid, client_name, 'change', 'medium', f'Equity share moved from {last["equity_pct"]:.0f}% to {alloc["Equity"]:.0f}% since {last["day"]}.'))
+        if pf.total:
+            self.flow.snapshot(cid, pf.scope, pf.total, pf.invested, alloc, sc['score'] if sc else None, {m['name']: m['value'] for m in pf.by_member().values()})
+        for g in gp:
+            pr = g.get('progress') or {}
+            if pr.get('status') == 'off track':
+                made.append(self.flow.add_alert(cid, client_name, 'goal', 'medium', f'Goal "{g["goal"].get("name")}" is {pr["funded_pct"]:.0f}% funded on present course; '
+                                                                                  f'about {money(pr["extra_sip"])} more a month closes the gap.'))
         for adv_row in self.flow.list([cid]):
             if adv_row['review_date'] and adv_row['review_date'] <= dt.date.today().isoformat() and adv_row['status'] in ('Client Accepted', 'Executed', 'Internally Approved', 'Sent to Client'):
                 made.append(self.flow.add_alert(cid, client_name, 'review', 'medium', f'The recommendation of {adv_row["created"][:10]} is due for review ({adv_row["review_date"]}).', adv_row['id']))

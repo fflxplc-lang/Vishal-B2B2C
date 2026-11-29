@@ -42,6 +42,16 @@ TRANSITIONS = {
     'comment': (None, None),
 }
 APPROVER_ONLY = {'approve', 'modify', 'reject'}
+CONSENT_MODES = ['In person (signed)', 'E-mail', 'Recorded phone call', 'Client link / e-sign', 'WhatsApp (recorded)']
+PERMISSION_MODES = {
+    'distributor': ('AMFI-registered mutual fund distributor (ARN)',
+                    'Recommendations are product suitability under the distributor code of conduct (incidental to distribution), not fee-based investment advice.'),
+    'adviser': ('SEBI-registered investment adviser (RIA)',
+                'Personalised advice under the SEBI (Investment Advisers) Regulations: an advisory agreement, risk profiling and suitability must be on record.'),
+    'both': ('Investment adviser and distributor (segregated)',
+             'Advice and distribution are kept separate as the SEBI IA Regulations require; say in which capacity this recommendation is given.'),
+}
+DEFAULT_SETTINGS = {'permission_mode': 'distributor', 'risk_profile_months': '24', 'require_consent': '1'}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advice (id TEXT PRIMARY KEY, client_id TEXT, client_name TEXT, scope TEXT, member_ids TEXT, created TEXT,
@@ -53,6 +63,9 @@ CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, client_id TEXT, client_n
   advice_id TEXT, resolved INTEGER DEFAULT 0, day TEXT);
 CREATE TABLE IF NOT EXISTS outcomes (advice_id TEXT, rec_id TEXT, evaluated TEXT, action TEXT, product TEXT, code TEXT, days INTEGER,
   fund_ret REAL, bench TEXT, bench_ret REAL, alt TEXT, alt_ret REAL, verdict TEXT, note TEXT, PRIMARY KEY (advice_id, rec_id));
+CREATE TABLE IF NOT EXISTS snapshots (client_id TEXT, day TEXT, scope TEXT, value REAL, invested REAL, equity_pct REAL, debt_pct REAL, gold_pct REAL,
+  score REAL, members TEXT, PRIMARY KEY (client_id, day, scope));
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT, by TEXT, updated TEXT);
 CREATE INDEX IF NOT EXISTS advice_client ON advice(client_id);
 CREATE INDEX IF NOT EXISTS alerts_client ON alerts(client_id);
 """
@@ -69,6 +82,76 @@ class Workflow:
                 self.db.execute('INSERT INTO rules (version, created, by, rules, note) VALUES (1,?,?,?,?)',
                                 (now(), 'default', json.dumps(DEFAULT_RULES), 'Starting thresholds'))
             self.db.commit()
+
+    # ---- compliance settings ------------------------------------------------------------
+    def settings(self):
+        with self.lock:
+            got = {r['key']: r['value'] for r in self.db.execute('SELECT key, value FROM settings')}
+        out = dict(DEFAULT_SETTINGS, **got)
+        mode = PERMISSION_MODES.get(out['permission_mode'], PERMISSION_MODES['distributor'])
+        out['permission_label'], out['permission_note'] = mode
+        out['modes'] = {k: v[0] for k, v in PERMISSION_MODES.items()}
+        out['consent_modes'] = CONSENT_MODES
+        return out
+
+    def save_settings(self, values, by):
+        allowed = {'permission_mode': lambda v: v in PERMISSION_MODES, 'risk_profile_months': lambda v: str(v).isdigit() and 1 <= int(v) <= 120,
+                   'require_consent': lambda v: str(v) in ('0', '1')}
+        with self.lock:
+            for k, v in (values or {}).items():
+                if k in allowed and allowed[k](v):
+                    self.db.execute('INSERT OR REPLACE INTO settings (key, value, by, updated) VALUES (?,?,?,?)', (k, str(v), by, now()))
+            self.db.commit()
+        return self.settings()
+
+    def compliance(self, d):
+        """The checks a recommendation must pass before it goes to the client."""
+        st = self.settings()
+        p = d['payload']
+        summ = p.get('summary') or {}
+        checks = []
+        prof = summ.get('profile')
+        checks.append({'check': 'Risk profile on record', 'ok': bool(prof), 'detail': prof or 'No risk profile / ISEQ category on the client.'})
+        when = summ.get('profile_date')
+        if prof:
+            months = int(st['risk_profile_months'])
+            age = None
+            if when:
+                try:
+                    age = (pd.Timestamp.today() - pd.Timestamp(when)).days / 30.44
+                except Exception:
+                    age = None
+            checks.append({'check': f'Risk profile within {months} months', 'ok': age is not None and age <= months,
+                           'detail': f'profiled {str(when)[:10]}' if when else 'the profiling date is not recorded'})
+        bad = [r for r in p.get('recs', []) + p.get('moves', []) if r.get('decision') != 'rejected' and r['action'] in ('BUY', 'ADD')
+               and (r.get('suitability') or {}).get('ok') is False]
+        checks.append({'check': 'Suitability of every buy / add', 'ok': not bad,
+                       'detail': 'all suit the profile' if not bad else 'unsuitable: ' + ', '.join(r['product'] for r in bad)})
+        appr = [l for l in d.get('log', []) if l['to_status'] in ('Internally Approved', 'Modified')]
+        other = [l for l in appr if l['by'] != d.get('created_by')]
+        checks.append({'check': 'Internal approval by someone other than the preparer', 'ok': bool(appr),
+                       'detail': (f'approved by {other[-1]["by_name"]}' if other else f'approved by the preparer, {appr[-1]["by_name"]}, as an administrator') if appr else 'not approved yet'})
+        checks.append({'check': 'Assumptions, risks and limits disclosed', 'ok': bool(p.get('warnings')) and bool(p.get('calculations')),
+                       'detail': 'in the report' if p.get('warnings') else 'missing'})
+        checks.append({'check': 'Capacity', 'ok': True, 'detail': st['permission_label'] + ' — ' + st['permission_note']})
+        return checks
+
+    # ---- snapshots ------------------------------------------------------------------------
+    def snapshot(self, client_id, scope, value, invested, alloc, score, members):
+        day = time.strftime('%Y-%m-%d')
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO snapshots (client_id, day, scope, value, invested, equity_pct, debt_pct, gold_pct, score, members) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            (client_id, day, scope, value, invested, alloc.get('Equity'), alloc.get('Debt'), alloc.get('Gold'), score, json.dumps(members)))
+            self.db.commit()
+
+    def snapshots(self, client_id, scope):
+        with self.lock:
+            return [dict(r, members=json.loads(r['members'] or '{}')) for r in
+                    self.db.execute('SELECT * FROM snapshots WHERE client_id=? AND scope=? ORDER BY day', (client_id, scope))]
+
+    def snapshot_clients(self):
+        with self.lock:
+            return sorted({r['client_id'] for r in self.db.execute('SELECT DISTINCT client_id FROM snapshots')})
 
     # ---- rules -------------------------------------------------------------------
     def rules(self):
@@ -148,7 +231,7 @@ class Workflow:
                 out.append(d)
         return out
 
-    def act(self, aid, action, by, by_name, note='', may_approve=False, is_admin=False, decisions=None):
+    def act(self, aid, action, by, by_name, note='', may_approve=False, is_admin=False, decisions=None, consent=None, override=False):
         if action not in TRANSITIONS:
             raise ValueError('Unknown action.')
         d = self.get(aid)
@@ -164,6 +247,19 @@ class Workflow:
             raise ValueError('Add a note saying why.')
         if allowed is not None and d['status'] not in allowed:
             raise ValueError(f'It is “{d["status"]}”; “{action.replace("_", " ")}” is not a step from there.')
+        st = self.settings()
+        comp = None
+        if action == 'send':
+            comp = self.compliance(d)
+            failed = [c for c in comp if not c['ok']]
+            if failed and not (override and (may_approve or is_admin) and str(note or '').strip()):
+                raise ValueError('Compliance checks not met: ' + '; '.join(f'{c["check"]} ({c["detail"]})' for c in failed)
+                                 + '. Fix them, or an approver can send with an override and a note.')
+        if action in ('send', 'client_accept', 'client_decline') and st['require_consent'] == '1':
+            c = consent or {}
+            if c.get('mode') not in CONSENT_MODES or not str(c.get('date') or '').strip():
+                raise ValueError('Record how and when the client ' + ('was given the recommendation' if action == 'send' else 'answered')
+                                 + ' (mode and date) — the consent record is required.')
         changes = None
         payload = d['payload']
         if action == 'modify' and decisions:
@@ -188,6 +284,11 @@ class Workflow:
         if action in ('approve', 'modify'):
             for r in payload.get('recs', []) + payload.get('moves', []):
                 r.setdefault('decision', 'accepted')
+        if comp is not None:
+            payload['compliance'] = {'checks': comp, 'at': now(), 'by': by_name, 'override': bool([c for c in comp if not c['ok']]), 'note': note}
+        if consent and action in ('send', 'client_accept', 'client_decline'):
+            payload.setdefault('consents', []).append({'step': action, 'mode': consent.get('mode'), 'date': str(consent.get('date'))[:10],
+                                                      'reference': str(consent.get('reference') or '')[:200], 'recorded_by': by_name, 'at': now()})
         t = now()
         with self.lock:
             if to:

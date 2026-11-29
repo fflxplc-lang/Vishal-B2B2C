@@ -69,7 +69,13 @@ DEFAULT_ASSUMPTIONS = [
     ('tax_stcg_equity', 20.0, 'STCG tax — equity funds (held ≤ 1 year)', '%', 'Union Budget 2024'),
     ('tax_slab', 30.0, 'Income-tax slab assumed for debt fund gains', '%', 'Assumption when the client slab is not recorded'),
     ('exit_load_equity', 1.0, 'Typical exit load — equity/hybrid within 1 year', '%', 'Check each scheme document'),
+    ('fi_withdrawal', 3.5, 'Safe withdrawal rate for financial independence', '% a year', 'Planning assumption (≈ 28.6× annual expenses)'),
+    ('risk_profile_months', 24, 'Risk profile valid for', 'months', 'Compliance: re-profile the client after this'),
 ]
+SECTORS = [('^NSEBANK', 'Banks'), ('^CNXIT', 'IT'), ('^CNXAUTO', 'Auto'), ('^CNXFMCG', 'FMCG'), ('^CNXPHARMA', 'Pharma'), ('^CNXMETAL', 'Metals'),
+           ('^CNXREALTY', 'Realty'), ('^CNXENERGY', 'Energy'), ('^CNXINFRA', 'Infrastructure'), ('^CNXPSUBANK', 'PSU banks')]
+GLOBAL = [('^GSPC', 'S&P 500 (US)'), ('^IXIC', 'Nasdaq (US)'), ('^FTSE', 'FTSE 100 (UK)'), ('^N225', 'Nikkei 225 (Japan)'), ('^HSI', 'Hang Seng (Hong Kong)'),
+          ('CL=F', 'Crude oil (WTI)'), ('GC=F', 'Gold (US$/oz)'), ('DX-Y.NYB', 'US dollar index')]
 INDICES = [('^NSEI', 'NIFTY 50'), ('^BSESN', 'S&P BSE SENSEX'), ('^CRSLDX', 'NIFTY 500'), ('^NSEBANK', 'NIFTY Bank'),
            ('^NSEMDCP50', 'NIFTY Midcap 50'), ('GOLDBEES.NS', 'Gold (Nippon Gold BeES)'), ('INR=X', 'USD/INR')]
 # Category benchmark, as the SOP names it (price indices: TRI is not on the current feed).
@@ -327,6 +333,43 @@ class Market:
             meta = self.db.execute('SELECT * FROM px_meta WHERE symbol=?', (symbol,)).fetchone()
         s = pd.Series([r['close'] for r in rows], index=pd.to_datetime([r['date'] for r in rows])) if rows else pd.Series(dtype=float)
         return s, (dict(meta) if meta else None)
+
+    def search(self, query, count=6):
+        """Listings matching a company name (NSE first), from the price feed's search."""
+        t0 = time.time()
+        try:
+            j = json.loads(_get(f'{MKT_URL}/v1/finance/search?q={urllib.parse.quote(query)}&quotesCount={count}&newsCount=0').decode('utf-8'))
+            out = [{'symbol': q.get('symbol'), 'name': q.get('longname') or q.get('shortname') or q.get('symbol'), 'exchange': q.get('exchange'),
+                    'sector': q.get('sector') or q.get('sectorDisp'), 'industry': q.get('industry') or q.get('industryDisp'), 'type': q.get('quoteType')}
+                   for q in (j.get('quotes') or []) if q.get('symbol')]
+            out.sort(key=lambda x: (not str(x['symbol']).endswith('.NS'), not str(x['symbol']).endswith('.BO')))
+            self._log('yahoo', 'search:' + query, True, len(out), ms=int((time.time() - t0) * 1000))
+            return out
+        except Exception as e:
+            self._log('yahoo', 'search:' + query, False, error=str(e), ms=int((time.time() - t0) * 1000))
+            return []
+
+    def fundamentals(self, symbol):
+        """Company figures the feed publishes (valuation, profitability, debt, growth), when it publishes them.
+        -> dict or None. The feed's statements are summaries, not filed financial statements."""
+        t0 = time.time()
+        try:
+            j = json.loads(_get(f'{MKT_URL}/v10/finance/quoteSummary/{urllib.parse.quote(symbol)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile').decode('utf-8'))
+            r = ((j.get('quoteSummary') or {}).get('result') or [None])[0]
+            if not r:
+                raise ValueError('no fundamentals')
+            v = lambda d, k: ((r.get(d) or {}).get(k) or {}).get('raw') if isinstance((r.get(d) or {}).get(k), dict) else (r.get(d) or {}).get(k)
+            out = {'pe': v('summaryDetail', 'trailingPE'), 'pb': v('defaultKeyStatistics', 'priceToBook'), 'market_cap': v('summaryDetail', 'marketCap'),
+                   'roe': v('financialData', 'returnOnEquity'), 'debt_to_equity': v('financialData', 'debtToEquity'), 'revenue_growth': v('financialData', 'revenueGrowth'),
+                   'earnings_growth': v('financialData', 'earningsGrowth'), 'profit_margin': v('financialData', 'profitMargins'),
+                   'operating_cash_flow': v('financialData', 'operatingCashflow'), 'free_cash_flow': v('financialData', 'freeCashflow'),
+                   'dividend_yield': v('summaryDetail', 'dividendYield'), 'sector': (r.get('assetProfile') or {}).get('sector'),
+                   'industry': (r.get('assetProfile') or {}).get('industry')}
+            self._log('yahoo', 'fundamentals:' + symbol, True, 1, ms=int((time.time() - t0) * 1000))
+            return out
+        except Exception as e:
+            self._log('yahoo', 'fundamentals:' + symbol, False, error=str(e), ms=int((time.time() - t0) * 1000))
+            return None
 
     def news(self, query, count=8):
         """Headlines from the feed's search, for sentiment (one input among many)."""

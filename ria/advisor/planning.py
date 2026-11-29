@@ -176,3 +176,131 @@ def projection(pf, a, years=10, extra_sip=0.0):
             row[label] = fv(pf.total, r, y) + sip_fv(sip, y, r)
         rows.append(row)
     return {'rows': rows, 'return': base, 'sip': sip, 'mix': mix}
+
+
+# ---- family wealth, goal progress, financial independence, scores, strategy ----------------
+def member_finances(m):
+    plan = m.get('plan') or {}
+    return {'income_y': sum(num(x.get('gross')) for x in plan.get('income') or []) or num(m.get('annualIncome')),
+            'expenses_m': sum(num(x.get('amt')) * MODE_PER_MONTH.get(str(x.get('mode') or 'monthly').lower(), 1) for x in plan.get('expenses') or []),
+            'emi_m': sum(num(x.get('emi')) for x in plan.get('loans') or []),
+            'loans': sum(num(x.get('out')) for x in plan.get('loans') or []),
+            'other_assets': num(plan.get('assetsTotal')) + num(plan.get('bank'))}
+
+
+def family_wealth(pf):
+    """Per member: investments (owned positions), other recorded assets, loans, net — and the family total.
+    Nothing is counted twice: each position and each plan belongs to one member."""
+    rows = []
+    for m in pf.members:
+        inv = sum(p.value or 0 for p in pf.positions if p.owner == m.get('id'))
+        f = member_finances(m)
+        rows.append({'id': m.get('id'), 'name': m.get('name'), 'relation': m.get('relation') or '', 'investments': inv, 'other_assets': f['other_assets'],
+                     'loans': f['loans'], 'net': inv + f['other_assets'] - f['loans'], 'income_y': f['income_y'], 'expenses_m': f['expenses_m'],
+                     'emi_m': f['emi_m'], 'plan': bool(m.get('plan'))})
+    tot = {k: sum(r[k] for r in rows) for k in ('investments', 'other_assets', 'loans', 'net', 'income_y', 'expenses_m', 'emi_m')}
+    return rows, tot
+
+
+def goal_progress(pf, a):
+    """How far each goal is funded. BOSS does not earmark investments to goals, so today's portfolio
+    (after an emergency reserve of six months' expenses) and the live SIPs are shared across the goals in
+    proportion to what each needs today; each share is grown to the goal date at the goal's expected return."""
+    plans = [goal_plan(g, pf, a) for g in pf.goals()]
+    ok = [p for p in plans if not p.get('insufficient')]
+    if not ok:
+        return plans, None
+    _, tot = family_wealth(pf)
+    reserve = min(pf.total, 6 * (tot['expenses_m'] + tot['emi_m'])) if tot['expenses_m'] else 0
+    corpus = max(0.0, pf.total - reserve)
+    sip = pf.sip_monthly()
+    pv_need = {id(p): p['future'] / (1 + p['return'] / 100) ** p['years'] for p in ok}
+    total_pv = sum(pv_need.values()) or 1
+    for p in ok:
+        w = pv_need[id(p)] / total_pv
+        share_c, share_s = corpus * w, sip * w
+        proj = fv(share_c, p['return'], p['years']) + sip_fv(share_s, p['years'], p['return'])
+        p['progress'] = {'corpus_share': share_c, 'sip_share': share_s, 'projected': proj, 'funded_pct': proj / p['future'] * 100 if p['future'] else None,
+                         'gap': max(0.0, p['future'] - proj), 'extra_sip': sip_needed(max(0.0, p['future'] - proj), p['years'], p['return'])}
+        f = p['progress']['funded_pct'] or 0
+        p['progress']['status'] = 'on track' if f >= 100 else 'close' if f >= 80 else 'off track'
+    return plans, {'reserve': reserve, 'corpus': corpus, 'sip': sip}
+
+
+def financial_independence(pf, a, withdrawal_pct=None):
+    """The corpus whose safe withdrawal covers today's expenses (inflated), and when the portfolio plus
+    live SIPs reach it at the base-case return."""
+    if pf.scope == 'family':
+        _, tot = family_wealth(pf)
+    else:
+        tot = member_finances(pf.head())
+    exp_y = tot['expenses_m'] * 12          # living expenses; loans end before independence is the usual plan
+    if not exp_y:
+        return None
+    wd = withdrawal_pct or a.get('fi_withdrawal', 3.5)
+    infl = a.get('inflation', 6)
+    alloc, _ = pf.allocation()
+    r = blended_return([alloc['Equity'], alloc['Debt'] + alloc['Other / unsplit'], alloc['Gold']], a)
+    corpus, sip = pf.total, pf.sip_monthly()
+    rm = (1 + r / 100) ** (1 / 12) - 1
+    for month in range(0, 50 * 12 + 1):
+        need = exp_y * (1 + infl / 100) ** (month / 12) / (wd / 100)
+        if corpus >= need:
+            return {'years': month / 12, 'fi_number_today': exp_y / (wd / 100), 'fi_number_then': need, 'return': r, 'withdrawal': wd, 'inflation': infl,
+                    'expenses_y': exp_y, 'sip': sip}
+        corpus = corpus * (1 + rm) + sip
+    return {'years': None, 'fi_number_today': exp_y / (wd / 100), 'return': r, 'withdrawal': wd, 'inflation': infl, 'expenses_y': exp_y, 'sip': sip}
+
+
+def portfolio_score(pf, a, recs=None, goals=None):
+    """A 0–100 portfolio health score from what can be measured, each part shown."""
+    parts = []
+    alloc, _ = pf.allocation()
+    target = pf.policy.target_for(pf.profile())
+    if target and pf.total:
+        lo, hi = target['eq']
+        eq = alloc['Equity']
+        dist = 0 if lo <= eq <= hi else min(abs(eq - lo), abs(eq - hi))
+        drift = abs(eq - target['mix'][0])
+        parts.append(('Allocation vs risk profile', max(0.0, 100 - dist * 4 - max(0, drift - 10) * 1.5), f'equity {eq:.0f}% (strategic {target["mix"][0]}%, allowed {lo}–{hi}%)'))
+    conc = pf.concentration()
+    if conc:
+        parts.append(('Concentration', max(0.0, min(100.0, 100 - max(0, conc['top_share'] - 20) * 3)), f'largest position {conc["top_share"]:.0f}%'))
+        en = conc.get('effective_n') or 0
+        parts.append(('Diversification', min(100.0, en / 8 * 100), f'about {en:.1f} equal positions'))
+    if recs:
+        val = sum(r['value'] or 0 for r in recs if r.get('kind') == 'holding')
+        good = sum(r['value'] or 0 for r in recs if r.get('kind') == 'holding' and r['action'] in ('HOLD', 'ADD'))
+        if val:
+            parts.append(('Fund quality (policy + SOP)', good / val * 100, f'{good / val * 100:.0f}% of scheme value is a hold or add'))
+    if goals:
+        fs = [min(150, g['progress']['funded_pct']) for g in goals if g.get('progress') and g['progress'].get('funded_pct') is not None]
+        if fs:
+            parts.append(('Goal funding', min(100.0, sum(fs) / len(fs)), f'{sum(fs) / len(fs):.0f}% funded on average'))
+    if not parts:
+        return None
+    return {'score': round(sum(p[1] for p in parts) / len(parts)), 'parts': [{'name': n, 'score': round(s), 'basis': b} for n, s, b in parts]}
+
+
+def strategy_mix(pf, a):
+    """Where new money for each horizon goes: the policy's tenure rules and the risk profile's strategic mix,
+    as instrument categories (with the firm's recommended funds where it keeps a list)."""
+    prof = pf.profile() or 'Moderate'
+    target = pf.policy.target_for(prof) or {'mix': [55, 31, 14]}
+    pol = pf.policy
+    eg = lambda cat: ', '.join(pol.best_in(cat)[:2]) or 'no list in the policy'
+    buckets = [
+        ('Under 3 years', 'Emergency reserve and goals due soon', '0 / 100 / 0', pol.debt_for_horizon(1) + '; for under 6 months a liquid fund (' + eg('liquid') + ')'),
+        ('3–6 years', 'Medium-term goals', '35 / 65 / 0', '3 aggressive hybrid (' + eg('aggressive hybrid') + ') + 2 equity savings + 1 debt fund (policy-goal-tenure-mix)'),
+        ('6–10 years', 'Long-term goals', f'{target["mix"][0]} / {target["mix"][1]} / {target["mix"][2]}', '3 aggressive hybrid + 2 flexi cap (' + eg('flexi cap') + ') + 1 debt + 1 multi asset fund'),
+        ('10+ years', 'Wealth creation, retirement', f'{target["mix"][0]} / {target["mix"][1]} / {target["mix"][2]}',
+         'Large cap (' + eg('large cap') + ') and flexi / mid cap for equity; an index fund or ETF as a low-cost core (the policy keeps no index list); '
+         'debt: short term / corporate bond (' + eg('corporate bond') + '), or G-secs / gilt and RBI bonds for a conservative long-horizon holder; gold via a gold ETF or fund'),
+    ]
+    rows = []
+    goals = pf.goals()
+    for name, use, mix, instr in buckets:
+        lo, hi = {'Under 3 years': (0, 3), '3–6 years': (3, 6), '6–10 years': (6, 10), '10+ years': (10, 999)}[name]
+        gs = [g.get('name') for g in goals if g.get('years') is not None and lo <= g['years'] < hi]
+        rows.append({'bucket': name, 'use': use, 'goals': gs, 'mix': mix, 'instruments': instr})
+    return {'profile': prof, 'rows': rows, 'stocks_note': 'Direct stocks: only within the equity share, for clients with the experience and the ISEQ score for it, and capped so no single stock exceeds 5% of the portfolio.'}

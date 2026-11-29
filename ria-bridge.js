@@ -479,7 +479,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
       const plan = planOf(m, lead);
       return {
         id: m.id, name: clientName(m), isHead: m.id === headId, relation: m.id === headId ? 'Head' : (m.relationshipWithFamilyHead || 'Member'),
-        age: ageOf(m.dob), riskProfile: m.riskProfile || '', iseqScore: m.iseqScore || null, iseqCategory: m.iseqCategory || '',
+        age: ageOf(m.dob), riskProfile: m.riskProfile || '', iseqScore: m.iseqScore || null, iseqCategory: m.iseqCategory || '', iseqProfileDate: m.iseqProfileDate || '',
         fqScore: (lead && lead.fqScore) || m.fqScore || null, fqCategory: (lead && lead.fqCategory) || m.fqCategory || '',
         annualIncome: n2(m.annualIncome), rm: team.get(m.rmName) || '',
         holdings: holdings.filter((h) => h.clientId === m.id).map((h) => ({ id: h.id, platform: h.platform || '', product: h.product || '', schemeName: h.schemeName || '',
@@ -495,6 +495,18 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
       };
     });
     return { scope: family ? 'family' : 'client', clientId: c.id, hiddenMembers: hidden, members: out };
+  }
+  /* Every client this person can see, lightly (holdings and risk profile only), for book-wide questions. */
+  const BOOK_RX = /\b(all (my |our )?clients|across (my |our |the )?(clients|book)|company[- ]wide|book[- ]wide|investment trends|my book|whole book|firm[- ]wide)\b/i;
+  function bookBundle(w) {
+    const clients = visibleClients(w).slice(0, 2000);
+    const byClient = new Map();
+    visibleRows(w, 'platformHoldings').forEach((h) => { if (!byClient.has(h.clientId)) byClient.set(h.clientId, []); byClient.get(h.clientId).push(h); });
+    return { book: true, clients: clients.filter((c) => byClient.has(c.id)).map((c) => ({ scope: 'client', clientId: c.id, members: [{
+      id: c.id, name: clientName(c), isHead: true, riskProfile: c.riskProfile || '', iseqCategory: c.iseqCategory || '',
+      holdings: byClient.get(c.id).map((h) => ({ id: h.id, platform: h.platform || '', product: h.product || '', schemeName: h.schemeName || '', isin: h.isin || '',
+        units: h.units || h.balanceUnits || h.unitBalance || null, invested: h.invested, current: h.current || h.currentValue || h.marketValue, xirr: h.xirr,
+        reportAsOn: h.reportAsOn || '', sleeves: h.sleeves || null })), sips: [] }] })) };
   }
   function resolveClient(w, question, clientId) {
     const clients = visibleClients(w);
@@ -526,15 +538,16 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const c = resolveClient(w, question, b.clientId ? String(b.clientId) : '');
     if (b.clientId && !c) return res.status(403).json({ error: 'That client is not within your access.' });
     const family = !!b.family || /\b(family|parivar|household|combined)\b/i.test(question);
-    const bundle = c ? bundleFor(w, c.id, family) : null;
+    const book = !c && BOOK_RX.test(question);
+    const bundle = c ? bundleFor(w, c.id, family) : book ? bookBundle(w) : null;
     const t0 = Date.now();
     call('POST', '/advise', { who: w, json: { question, bundle, policy: policyData(), options: b.options || {} }, timeout: 300000 }).then((r) => {
       const j = jsonOf(r);
       if (bundle && bundle.hiddenMembers && j && Array.isArray(j.warnings))
         j.warnings.push(bundle.hiddenMembers + ' family member(s) are outside your access and are not included.');
-      audit(w, 'advise', { question: question.slice(0, 300), client: c ? c.id : null, clientName: c ? clientName(c) : null, scope: bundle ? bundle.scope : null,
-        members: bundle ? bundle.members.length : 0, run: j.id, ok: r.status === 200, ms: Date.now() - t0 });
-      if (r.status === 200) { j.client = c ? Object.assign({ id: c.id, name: clientName(c), scope: bundle.scope, members: bundle.members.map((m) => m.name) }) : null; return res.json(j); }
+      audit(w, 'advise', { question: question.slice(0, 300), client: c ? c.id : null, clientName: c ? clientName(c) : null, scope: book ? 'book' : bundle ? bundle.scope : null,
+        members: book ? bundle.clients.length : bundle ? bundle.members.length : 0, run: j.id, ok: r.status === 200, ms: Date.now() - t0 });
+      if (r.status === 200) { j.client = c ? { id: c.id, name: clientName(c), scope: bundle.scope, members: bundle.members.map((m) => m.name) } : null; return res.json(j); }
       pass(res, r);
     }, (e) => fail(res, e));
   });
@@ -583,13 +596,42 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     checkAdvice(w, req.params.id).then((x) => {
       if (x.r) return pass(res, x.r);
       if (x.forbidden) return res.status(403).json({ error: 'That client is not within your access.' });
+      const consent = b.consent && typeof b.consent === 'object' ? { mode: String(b.consent.mode || '').slice(0, 60), date: String(b.consent.date || '').slice(0, 10),
+        reference: String(b.consent.reference || '').slice(0, 200) } : null;
       return call('POST', '/advice/' + id(req.params.id) + '/act', { who: w, json: { action: String(b.action || ''), note: String(b.note || '').slice(0, 1000),
-        decisions: b.decisions && typeof b.decisions === 'object' ? b.decisions : null } }).then((r) => {
+        decisions: b.decisions && typeof b.decisions === 'object' ? b.decisions : null, consent, override: !!b.override } }).then((r) => {
         const j = jsonOf(r);
         audit(w, 'advice-' + String(b.action || ''), { advice: req.params.id, client: x.a.client_id, ok: r.status === 200, error: r.status === 200 ? undefined : j.error });
         pass(res, r);
       });
     }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/advice/:id/compliance', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    checkAdvice(w, req.params.id).then((x) => {
+      if (x.r) return pass(res, x.r);
+      if (x.forbidden) return res.status(403).json({ error: 'That client is not within your access.' });
+      return call('GET', '/advice/' + id(req.params.id) + '/compliance', { who: w }).then((r) => pass(res, r));
+    }).catch((e) => fail(res, e));
+  });
+  /* The client-ready report of an approved recommendation, to share with the client. */
+  app.get('/api/ria/advice/:id/report.html', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    checkAdvice(w, req.params.id).then((x) => {
+      if (x.r) return pass(res, x.r);
+      if (x.forbidden) return res.status(403).json({ error: 'That client is not within your access.' });
+      return call('GET', '/advice/' + id(req.params.id) + '/report.html?firm=' + encodeURIComponent(firmName ? firmName() : 'BOSS'), { who: w }).then((r) => {
+        audit(w, 'advice-report', { advice: req.params.id, client: x.a.client_id, ok: r.status === 200 });
+        if (r.status === 200) res.set('Content-Disposition', (req.query.view ? 'inline' : 'attachment') + '; filename="Recommendation-' + id(req.params.id) + '.html"');
+        pass(res, r);
+      });
+    }).catch((e) => fail(res, e));
+  });
+  app.get('/api/ria/compliance', checkApiKey, proxy('GET', () => '/compliance'));
+  app.post('/api/ria/compliance', checkApiKey, (req, res) => {
+    const w = gate(req, res); if (!w) return;
+    if (!w.admin) return res.status(403).json({ error: 'Only an administrator changes the compliance settings.' });
+    proxy('POST', () => '/compliance', 'compliance-change')(req, res);
   });
   app.get('/api/ria/alerts', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
@@ -608,10 +650,10 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const ids = visibleIds(w);
     Promise.all([call('POST', '/advice/list', { who: w, json: { client_ids: ids } }), call('POST', '/alerts/list', { who: w, json: { client_ids: ids } }),
       call('GET', '/market/status', { who: w }), call('GET', '/assumptions', { who: w }),
-      (w.approver || w.admin) ? call('GET', '/evaluation', { who: w }) : Promise.resolve(null)]).then(([a, al, ms, as, ev]) => {
+      (w.approver || w.admin) ? call('GET', '/evaluation', { who: w }) : Promise.resolve(null), call('GET', '/compliance', { who: w })]).then(([a, al, ms, as, ev, cs]) => {
       const advice = jsonOf(a).advice || [];
       res.set('Cache-Control', 'no-store').json({ advice, alerts: jsonOf(al).alerts || [], market: jsonOf(ms), assumptions: jsonOf(as).assumptions || {},
-        evaluation: ev ? jsonOf(ev) : null, approver: w.approver, admin: w.admin, me: w.id,
+        evaluation: ev ? jsonOf(ev) : null, compliance: jsonOf(cs), approver: w.approver, admin: w.admin, me: w.id,
         pending: advice.filter((x) => x.status === 'Pending Internal Approval' && (w.admin || x.created_by !== w.id) && w.approver) });
     }).catch((e) => fail(res, e));
   });

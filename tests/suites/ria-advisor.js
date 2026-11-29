@@ -80,7 +80,7 @@ suite(async t => {
       'loans.0.type': 'Home loan', 'loans.0.out': '3500000', 'loans.0.emi': '35000', 'family.0.name': 'Rahul Verma', 'family.1.relation': 'Son', 'family.1.dob': yearsAgo(8),
       'aspGoals.0.desc': 'Car', 'aspGoals.0.year': String(new Date().getFullYear() + 2), 'aspGoals.0.pv': '800000'}};
     await put('clients', [
-      {id: 'ZC1', cmsName: 'Rahul Verma', rmName: 'ZRM', riskProfile: 'Moderate', familyMappingType: 'Family Head', dob: yearsAgo(42), annualIncome: '2400000',
+      {id: 'ZC1', cmsName: 'Rahul Verma', rmName: 'ZRM', riskProfile: 'Moderate', iseqProfileDate: yearsAgo(0.3), familyMappingType: 'Family Head', dob: yearsAgo(42), annualIncome: '2400000',
        mobile: '9876543210', pan: 'ABCDE1234F', email: 'rahul@zz.test', formData: plan, planRounds: [{n: 1, type: '7E'}], createdAt: yearsAgo(3)},
       {id: 'ZC2', cmsName: 'Priya Verma', rmName: 'ZRM', familyMappingType: 'Family Member', familyHeadLookup: 'ZC1', relationshipWithFamilyHead: 'Spouse', dob: yearsAgo(39), mobile: '9876543211', createdAt: yearsAgo(3)},
       {id: 'ZC3', cmsName: 'Ankit Verma', rmName: 'ZRM2', familyMappingType: 'Family Member', familyHeadLookup: 'ZC1', relationshipWithFamilyHead: 'Brother', createdAt: yearsAgo(3)},
@@ -150,6 +150,21 @@ suite(async t => {
     return 'all answered';
   });
 
+  await t.step('the complete financial situation, independence, company research and book-wide trends (by access)', async () => {
+    const ov = (await advise('Analyze the complete financial situation of this client', admin, {clientId: 'ZC1', family: true})).json;
+    const titles = ov.blocks.map(b => b.title);
+    if(!['Wealth and liabilities by family member', 'Portfolio health score', 'Goal progress'].every(x => titles.includes(x))) throw new Error('overview ' + titles.join(' | '));
+    const fi = (await advise('How can this family achieve financial independence?', admin, {clientId: 'ZC1', family: true})).json;
+    if(!/independence/.test(fi.answer)) throw new Error('fi: ' + fi.answer);
+    const st = (await advise('Show the fundamentals of HDFC Bank')).json;
+    if(!st.blocks.some(b => b.title === 'Fundamentals (as published by the feed)')) throw new Error('fundamentals: ' + st.answer);
+    const bookA = (await advise('Show investment trends across all my clients')).json;
+    const bookR = (await advise('Show investment trends across all my clients', ids.rm)).json;
+    const n = (j) => +((j.blocks.find(b => b.type === 'kpis') || {items: [{}]}).items[0].value || 0);
+    if(n(bookA) !== 5 || n(bookR) !== 2) throw new Error('book clients admin ' + n(bookA) + ' / RM ' + n(bookR));
+    return 'overview, FI, fundamentals; book: admin 5 clients, RM 2';
+  });
+
   await t.step('access: the RM\'s family view leaves out a member outside their reach; another RM\'s client and a partner\'s are refused', async () => {
     const r = (await advise('Analyze the entire family investment portfolio', ids.rm, {clientId: 'ZC1'})).json;
     if(!r.client || r.client.members.length !== 2) throw new Error('RM family ' + JSON.stringify(r.client));
@@ -184,14 +199,22 @@ suite(async t => {
     const mod = await req('POST', '/api/ria/advice/' + aid + '/act', {cookie: ids.ap, json: {action: 'modify', note: 'Hold one more quarter', decisions: {[rec.id]: {action: 'HOLD', note: 'client wants to wait'}}}});
     if(mod.status !== 200 || mod.json.advice.status !== 'Modified') throw new Error('modify ' + mod.status + ' ' + mod.text.slice(0, 200));
     if(mod.json.advice.payload.recs.find(x => x.id === rec.id).action !== 'HOLD') throw new Error('the change was not applied');
+    const noConsent = await req('POST', '/api/ria/advice/' + aid + '/act', {cookie: ids.rm, json: {action: 'send'}});
+    if(noConsent.status !== 422 || !/consent/.test(noConsent.text)) throw new Error('sent without a consent record: ' + noConsent.status + ' ' + noConsent.text.slice(0, 160));
+    const comp = await req('GET', '/api/ria/advice/' + aid + '/compliance', {cookie: ids.rm});
+    if(comp.status !== 200 || !comp.json.checks.some(c => c.check === 'Risk profile on record' && c.ok)) throw new Error('compliance ' + comp.status + ' ' + comp.text.slice(0, 200));
     for(const step of ['send', 'client_accept', 'executed']){
-      const x = await req('POST', '/api/ria/advice/' + aid + '/act', {cookie: ids.rm, json: {action: step}});
+      const x = await req('POST', '/api/ria/advice/' + aid + '/act', {cookie: ids.rm, json: {action: step, consent: {mode: 'E-mail', date: '2026-11-29', reference: 'review mail'}}});
       if(x.status !== 200) throw new Error(step + ' ' + x.status + ' ' + x.text.slice(0, 200));
     }
     const fin = (await req('GET', '/api/ria/advice/' + aid, {cookie: ids.rm})).json.advice;
     const steps = fin.log.map(l => l.action);
     if(fin.status !== 'Executed' || steps.join('|') !== 'drafted by RIA|submit|modify|send|client accept|executed') throw new Error('trail ' + steps.join('|') + ' / ' + fin.status);
     if(!fin.log.find(l => l.action === 'modify').changes.length) throw new Error('the change is not in the trail');
+    if((fin.payload.consents || []).length !== 2) throw new Error('consent records ' + JSON.stringify(fin.payload.consents));
+    const rep = await req('GET', '/api/ria/advice/' + aid + '/report.html', {cookie: ids.rm});
+    if(rep.status !== 200 || !/Client consent record/.test(rep.text) || !/Compliance checks/.test(rep.text) || /9876543210|ABCDE1234F/.test(rep.text)) throw new Error('client report ' + rep.status);
+    if((await req('GET', '/api/ria/advice/' + aid + '/report.html', {cookie: ids.rm2})).status !== 403) throw new Error('another RM downloaded the client report');
     return 'Executed after ' + steps.length + ' steps';
   });
 

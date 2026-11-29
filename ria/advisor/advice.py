@@ -275,7 +275,8 @@ def recommend(pf, market, a, rules=None, research_cache=None):
         days = 30 if action == 'REVIEW' else rules['review_days']
         if near and action == 'HOLD':
             days = min(days, 60)
-        recs.append(Rec(id=f'R{len(recs) + 1}', owner=p.owner, owner_name=p.owner_name, product=p.name, category=p.category, kind='holding',
+        suit = suitability(p.cat_id, profile, near, action)
+        recs.append(Rec(id=f'R{len(recs) + 1}', owner=p.owner, owner_name=p.owner_name, product=p.name, category=p.category, kind='holding', suitability=suit,
                         value=p.value, alloc_pct=w, action=action, amount=amount, reasons=reasons, evidence=evid, alternatives=alt,
                         risk_level=RISK_LEVEL.get(p.cat_id, '—'), tax=tax, confidence={'level': conf, 'limits': limits},
                         review_date=(today + dt.timedelta(days=days)).isoformat(), rules=rule_ids, code=p.code,
@@ -318,9 +319,23 @@ def recommend(pf, market, a, rules=None, research_cache=None):
                              alternatives=[{'name': n, 'why': 'On the firm\'s list'} for n in names[1:4]], confidence={'level': 'Medium', 'limits': []},
                              risk_level=RISK_LEVEL.get(cat, 'High'), review_date=(today + dt.timedelta(days=rules['review_days'])).isoformat(),
                              rules=['allocation-under-buy'], evidence={}, tax=None))
+    for m in moves:
+        m.setdefault('suitability', suitability({'Gold (fund or ETF)': 'gold'}.get(m['product'], None) if m['kind'] == 'new' else None, profile, near, m['action']))
     ctx = {'profile': profile, 'target': target, 'zone': zone, 'zone_label': pol.zone_label(), 'zone_note': pol.zone_note(), 'alloc': alloc,
            'policy_version': pol.version, 'list_version': pol.list_version, 'rules': rules, 'near_goals': len(near)}
     return recs, moves, ctx
+
+
+def suitability(cat_id, profile, near_goals, action):
+    """Does this product suit this client? Risk profile against the category's risk, and goals due soon."""
+    if not profile:
+        return {'ok': None, 'text': 'Not assessed: no risk profile is recorded for the client.'}
+    risk = RISK_LEVEL.get(cat_id, '—')
+    if cat_id in UNSUITABLE_FOR.get(profile, set()):
+        return {'ok': False, 'text': f'{risk} risk does not suit a {profile} profile.'}
+    if near_goals and risk in ('Very high', 'High') and action in ('BUY', 'ADD'):
+        return {'ok': False, 'text': f'{risk} risk while {len(near_goals)} goal(s) fall due within 3 years.'}
+    return {'ok': True, 'text': f'{risk} risk is within what a {profile} profile may hold' + (' (equity share checked against the strategic mix).' if risk in ('Very high', 'High') else '.')}
 
 
 def _sop_line(res):

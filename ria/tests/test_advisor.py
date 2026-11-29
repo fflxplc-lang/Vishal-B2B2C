@@ -47,6 +47,7 @@ except Exception:            # no Node: the policy tests are skipped
 
 def family(units_axis=6000, extra_holdings=None, profile='Moderate'):
     head = {'id': 'C1', 'name': 'Rahul Verma', 'isHead': True, 'age': 42, 'riskProfile': profile, 'annualIncome': 2400000,
+            'iseqProfileDate': (pd.Timestamp.today() - pd.DateOffset(months=3)).date().isoformat(),
             'holdings': [{'id': 'H1', 'schemeName': 'HDFC Mid Cap Fund - Growth Plan', 'units': 2000, 'invested': 300000, 'current': 380000},
                          {'id': 'H2', 'schemeName': 'Axis Bluechip Fund - Regular Plan - Growth', 'units': units_axis, 'invested': 500000, 'current': 600000},
                          {'id': 'H3', 'schemeName': 'Quant Multi Asset Fund - Growth', 'invested': 90000, 'current': 100000}] + (extra_holdings or []),
@@ -232,7 +233,7 @@ class Advisory(unittest.TestCase):
     def test_workflow_permissions_and_trail(self):
         r = self.A.answer('rm', 'Analyze this client\'s portfolio', family(), POLICY)
         flow = self.A.flow
-        aid = flow.create('C1', 'Rahul Verma', 'family', ['C1', 'C2'], 'rm', 'RM', r['advice_payload'], 1)
+        aid = flow.create('C1', 'Rahul Verma', 'family', ['C1', 'C2'], 'rm', 'RM', dict(r['advice_payload'], warnings=r['warnings'], calculations=r['calculations']), 1)
         flow.act(aid, 'submit', 'rm', 'RM')
         with self.assertRaises(PermissionError):
             flow.act(aid, 'approve', 'rm', 'RM', may_approve=False)
@@ -247,7 +248,7 @@ class Advisory(unittest.TestCase):
         self.assertEqual(d['status'], 'Modified')
         self.assertEqual(next(x for x in d['payload']['recs'] if x['id'] == rec['id'])['action'], 'HOLD')
         for step in ('send', 'client_accept', 'executed'):
-            d = flow.act(aid, step, 'rm', 'RM')
+            d = flow.act(aid, step, 'rm', 'RM', consent={'mode': 'In person (signed)', 'date': '2026-11-29', 'reference': 'form 12'})
         self.assertEqual(d['status'], 'Executed')
         self.assertEqual([l['action'] for l in d['log']], ['drafted by RIA', 'submit', 'modify', 'send', 'client accept', 'executed'])
         n = flow.evaluate(self.A.market, min_days=90)
@@ -273,3 +274,127 @@ class Advisory(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipIf(POLICY is None, 'Node is needed to read public/boss-policy.js')
+class AdvisoryComplete(unittest.TestCase):
+    """Wealth and liabilities, goal progress, independence, the portfolio score, research, the book,
+    compliance and consent, the client report, snapshots and change alerts."""
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        cls.A = Advisor(cls.dir, Store(cls.dir))
+        cls.pol = Policy(dict(POLICY, zone={'zone': 'Fair Value'}))
+        cls.a = {k: float(v['value']) for k, v in cls.A.market.assumptions().items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def fam(self):
+        b = family()
+        b['members'][1]['plan'] = {'income': [{'gross': 900000}], 'expenses': [{'mode': 'Monthly', 'amt': 20000}], 'loans': [{'out': 400000, 'emi': 9000}], 'bank': 150000}
+        b['members'][0]['iseqProfileDate'] = (pd.Timestamp.today() - pd.DateOffset(months=6)).date().isoformat()
+        return b
+
+    def test_family_wealth_goal_progress_fi_and_score(self):
+        pf = Portfolio(self.fam(), self.pol, self.A.market)
+        rows, tot = planning.family_wealth(pf)
+        self.assertEqual(len(rows), 2)
+        self.assertAlmostEqual(tot['investments'], pf.total)
+        self.assertEqual(tot['loans'], 3900000)
+        self.assertAlmostEqual(tot['net'], pf.total + 150000 - 3900000)
+        gp, ctx = planning.goal_progress(pf, self.a)
+        g = next(x for x in gp if x.get('progress'))
+        self.assertIn(g['progress']['status'], ('on track', 'close', 'off track'))
+        self.assertGreater(ctx['reserve'], 0)
+        fi = planning.financial_independence(pf, self.a)
+        self.assertAlmostEqual(fi['fi_number_today'], (80000 + 20000) * 12 / 0.035, delta=1)
+        self.assertTrue(fi['years'] is None or fi['years'] > 0)
+        sc = planning.portfolio_score(pf, self.a, None, gp)
+        self.assertTrue(0 <= sc['score'] <= 100)
+        self.assertIn('Allocation vs risk profile', [p['name'] for p in sc['parts']])
+        mix = planning.strategy_mix(pf, self.a)
+        self.assertEqual([r['bucket'] for r in mix['rows']], ['Under 3 years', '3–6 years', '6–10 years', '10+ years'])
+
+    def test_overview_answer_and_snapshot(self):
+        r = self.A.answer('u1', 'Analyze the complete financial situation of this client', self.fam(), POLICY)
+        titles = [b.get('title') for b in r['blocks']]
+        for t in ('Wealth and liabilities by family member', 'Portfolio health score', 'Goal progress', 'Financial health'):
+            self.assertIn(t, titles)
+        self.assertTrue(any(b['type'] == 'recs' for b in r['blocks']))
+        self.assertIn('net worth', r['answer'])
+        self.assertEqual(len(self.A.flow.snapshots('C1', 'family')), 1)
+        fi = self.A.answer('u1', 'How can this family achieve financial independence?', self.fam(), POLICY)
+        self.assertIn('independence', fi['answer'])
+
+    def test_research_market_and_book(self):
+        st = self.A.answer('u1', 'Show the fundamentals of HDFC Bank', None, POLICY)
+        f = next(b for b in st['blocks'] if b.get('title') == 'Fundamentals (as published by the feed)')
+        self.assertTrue(any(r[0] == 'Return on equity' and r[1] == '16.2%' for r in f['rows']))
+        mk_ = self.A.answer('u1', 'What are the current market conditions?', None, POLICY)
+        titles = [b.get('title') for b in mk_['blocks']]
+        self.assertIn('Sector indices', titles)
+        self.assertIn('Global markets, oil, gold and the dollar', titles)
+        b1, b2 = self.fam(), family(profile='Conservative')
+        b2['clientId'] = 'C9'
+        book = {'book': True, 'clients': [dict(b1, scope='client'), dict(b2, scope='client')]}
+        r = self.A.answer('u1', 'Show investment trends across all my clients', book, POLICY)
+        self.assertIn('Clients to act on', [b.get('title') for b in r['blocks']])
+        self.assertIn('2 client(s)', r['answer'])
+
+    def test_compliance_consent_and_report(self):
+        r = self.A.answer('rm', "Analyze this client's portfolio", self.fam(), POLICY)
+        flow = self.A.flow
+        aid = flow.create('C1', 'Rahul Verma', 'family', ['C1', 'C2'], 'rm', 'RM', dict(r['advice_payload'], warnings=r['warnings'], calculations=r['calculations']), 1)
+        flow.act(aid, 'submit', 'rm', 'RM')
+        flow.act(aid, 'approve', 'ap', 'Approver', may_approve=True)
+        checks = {c['check']: c['ok'] for c in flow.compliance(flow.get(aid))}
+        self.assertTrue(checks['Risk profile on record'])
+        self.assertTrue(checks['Internal approval by someone other than the preparer'])
+        with self.assertRaises(ValueError):
+            flow.act(aid, 'send', 'rm', 'RM')                                     # no consent record
+        d = flow.act(aid, 'send', 'rm', 'RM', consent={'mode': 'E-mail', 'date': '2026-11-29', 'reference': 'Review mail'})
+        self.assertEqual(d['status'], 'Sent to Client')
+        self.assertEqual(d['payload']['consents'][0]['mode'], 'E-mail')
+        self.assertTrue(d['payload']['compliance']['checks'])
+        from ria.report import advice_report
+        html = advice_report(d, flow.settings(), flow.compliance(d))
+        for text in ('Capacity', 'Compliance checks', 'Client consent record', 'Approval history', 'subject to market risks'):
+            self.assertIn(text, html)
+        # A client without a risk profile cannot be sent to without an approver's override.
+        nb = self.fam()
+        nb['members'][0]['riskProfile'] = ''
+        r2 = self.A.answer('rm', "Analyze this client's portfolio", nb, POLICY)
+        a2 = flow.create('C1', 'Rahul Verma', 'family', [], 'rm', 'RM', dict(r2['advice_payload'], warnings=['w'], calculations=['c']), 1)
+        flow.act(a2, 'submit', 'rm', 'RM')
+        flow.act(a2, 'approve', 'ap', 'Approver', may_approve=True)
+        consent = {'mode': 'E-mail', 'date': '2026-11-29'}
+        with self.assertRaises(ValueError):
+            flow.act(a2, 'send', 'rm', 'RM', consent=consent)
+        with self.assertRaises(ValueError):
+            flow.act(a2, 'send', 'rm', 'RM', consent=consent, override=True, note='client insists')   # not an approver
+        d2 = flow.act(a2, 'send', 'ap', 'Approver', consent=consent, override=True, note='Profile being redone this week', may_approve=True)
+        self.assertTrue(d2['payload']['compliance']['override'])
+        # Settings are the administrator's.
+        st = flow.save_settings({'permission_mode': 'adviser', 'risk_profile_months': '12', 'require_consent': '1', 'bogus': 'x'}, 'admin')
+        self.assertEqual((st['permission_mode'], st['risk_profile_months']), ('adviser', '12'))
+        self.assertNotIn('bogus', st)
+        flow.save_settings({'permission_mode': 'distributor', 'risk_profile_months': '24'}, 'admin')
+
+    def test_monitoring_spots_a_big_change(self):
+        b = self.fam()
+        b['clientId'] = 'C5'
+        flow = self.A.flow
+        yesterday = (pd.Timestamp.today() - pd.Timedelta(days=7)).date().isoformat()
+        with flow.lock:
+            flow.db.execute('INSERT OR REPLACE INTO snapshots (client_id, day, scope, value, invested, equity_pct, debt_pct, gold_pct, score, members) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            ('C5', yesterday, 'family', 1000000, 900000, 50, 45, 5, 70, '{}'))
+            flow.db.commit()
+        self.A.monitor(b, POLICY, 'Rahul Verma')
+        texts = [x['text'] for x in flow.alerts(['C5'])]
+        self.assertTrue(any('Portfolio value moved' in t for t in texts))
+        self.assertTrue(any('Equity share moved' in t for t in texts))
+        self.assertEqual(len(flow.snapshots('C5', 'family')), 2)
+        perf = self.A.answer('u1', "Compare the client's actual investment performance with planned goals", b, POLICY)
+        self.assertTrue(any(bl['type'] == 'chart' and bl['chart']['title'] == 'Portfolio value at each review' for bl in perf['blocks']))

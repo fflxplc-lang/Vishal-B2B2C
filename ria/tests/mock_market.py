@@ -50,7 +50,13 @@ _r['small'] = _r['mid'] * 1.1
 INDEX = {'^NSEI': ('NIFTY 50', _r['large']), '^CRSLDX': ('NIFTY 500', _r['large'] * 0.6 + _r['mid'] * 0.4),
          '^NSEMDCP50': ('NIFTY Midcap 50', _r['mid']), '^BSESN': ('S&P BSE SENSEX', _r['large'] * 0.98),
          '^NSEBANK': ('NIFTY Bank', _r['large'] * 1.1), 'GOLDBEES.NS': ('Nippon India ETF Gold BeES', np.random.default_rng(5).normal(0.08 / 252, 0.13 / np.sqrt(252), len(IDX))),
-         'INR=X': ('USD/INR', np.random.default_rng(6).normal(0.03 / 252, 0.05 / np.sqrt(252), len(IDX)))}
+         'INR=X': ('USD/INR', np.random.default_rng(6).normal(0.03 / 252, 0.05 / np.sqrt(252), len(IDX))),
+         'HDFCBANK.NS': ('HDFC Bank Limited', _r['large'] * 1.05 + np.random.default_rng(7).normal(0.02 / 252, 0.1 / np.sqrt(252), len(IDX)))}
+for _i, (_s, _n) in enumerate([('^CNXIT', 'NIFTY IT'), ('^CNXAUTO', 'NIFTY Auto'), ('^CNXFMCG', 'NIFTY FMCG'), ('^CNXPHARMA', 'NIFTY Pharma'), ('^CNXMETAL', 'NIFTY Metal'),
+                                ('^CNXREALTY', 'NIFTY Realty'), ('^CNXENERGY', 'NIFTY Energy'), ('^CNXINFRA', 'NIFTY Infra'), ('^CNXPSUBANK', 'NIFTY PSU Bank'),
+                                ('^GSPC', 'S&P 500'), ('^IXIC', 'Nasdaq'), ('^FTSE', 'FTSE 100'), ('^N225', 'Nikkei 225'), ('^HSI', 'Hang Seng'), ('CL=F', 'Crude oil'),
+                                ('GC=F', 'Gold'), ('DX-Y.NYB', 'US dollar index')]):
+    INDEX[_s] = (_n, np.random.default_rng(100 + _i).normal((0.04 + 0.01 * _i) / 252, 0.18 / np.sqrt(252), len(IDX)))
 
 
 def series(code):
@@ -117,6 +123,20 @@ class H(BaseHTTPRequestHandler):
             return self._send(json.dumps({'chart': {'result': [{'meta': {'symbol': sym, 'longName': name, 'regularMarketPrice': float(s.iloc[-1]),
                                                                           'regularMarketTime': ts[-1], 'currency': 'INR'},
                                                                  'timestamp': ts, 'indicators': {'quote': [{'close': [float(v) for v in s.values]}]}}]}}))
+        if p.startswith('/v10/finance/quoteSummary/HDFCBANK.NS'):
+            raw = lambda v: {'raw': v, 'fmt': str(v)}
+            return self._send(json.dumps({'quoteSummary': {'result': [{'summaryDetail': {'trailingPE': raw(18.4), 'marketCap': raw(1.25e13), 'dividendYield': raw(0.011)},
+                                                                       'defaultKeyStatistics': {'priceToBook': raw(2.6)},
+                                                                       'financialData': {'returnOnEquity': raw(0.162), 'debtToEquity': raw(95.0), 'revenueGrowth': raw(0.14),
+                                                                                         'earningsGrowth': raw(0.12), 'profitMargins': raw(0.24), 'freeCashflow': raw(2.1e11)},
+                                                                       'assetProfile': {'sector': 'Financial Services', 'industry': 'Banks—Regional'}}]}}))
+        if p.startswith('/v10/finance/quoteSummary/'):
+            return self._send(json.dumps({'quoteSummary': {'result': None, 'error': {'code': 'Not Found'}}}))
+        if p.startswith('/v1/finance/search') and 'quotesCount=0' not in p:
+            q = __import__('urllib.parse').parse.unquote(p.split('q=')[1].split('&')[0]).lower()
+            quotes = [{'symbol': 'HDFCBANK.NS', 'longname': 'HDFC Bank Limited', 'exchange': 'NSI', 'quoteType': 'EQUITY', 'sector': 'Financial Services',
+                       'industry': 'Banks—Regional'}] if 'hdfc' in q else []
+            return self._send(json.dumps({'quotes': quotes, 'news': []}))
         if p.startswith('/v1/finance/search'):
             return self._send(json.dumps({'news': [{'title': 'Nifty hits record high as investors cheer strong earnings', 'publisher': 'Mock Wire', 'providerPublishTime': int(END.timestamp())},
                                                    {'title': 'Markets slip on weak global cues and FII selling', 'publisher': 'Mock Wire', 'providerPublishTime': int(END.timestamp())},

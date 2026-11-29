@@ -184,3 +184,56 @@ def csv_report(res, block=None):
         w.writerow(['question', res.get('question')])
         w.writerow(['answer', res.get('answer')])
     return '﻿' + buf.getvalue()
+
+
+def advice_report(rec, settings, checks, firm='BOSS'):
+    """The client-ready report of an approved recommendation: what was decided, why, the costs and
+    risks, the assumptions, in what capacity it is given, and the approvals behind it."""
+    p = rec.get('payload') or {}
+    lines = [r for r in (p.get('recs') or []) + (p.get('moves') or []) if r.get('decision') != 'rejected']
+    appr = next((l for l in reversed(rec.get('log') or []) if l.get('to_status') in ('Internally Approved', 'Modified')), None)
+    out = [f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+           f'<title>Portfolio recommendation — {esc(rec.get("client_name"))}</title><style>'
+           'body{font:14px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;max-width:920px;margin:24px auto;padding:0 16px}'
+           'h1{font-size:22px;margin:0}h2{font-size:16px;margin:26px 0 8px;border-bottom:1px solid #e5e7eb;padding-bottom:4px}.meta{color:#6b7280;font-size:12.5px}'
+           'table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{border:1px solid #e5e7eb;padding:5px 8px;text-align:left;vertical-align:top}th{background:#f9fafb}'
+           '.a{font-weight:800;font-size:11px;padding:2px 6px;border-radius:4px;background:#f3f4f6;white-space:nowrap}.box{background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;font-size:12.5px}'
+           '@media print{body{margin:0}tr,table{break-inside:avoid}}</style></head><body>']
+    out.append(f'<h1>Portfolio recommendation — {esc(rec.get("client_name"))}{" (family)" if rec.get("scope") == "family" else ""}</h1>'
+               f'<div class="meta">{esc(firm)} · prepared {esc((rec.get("created") or "")[:10])} by {esc(rec.get("created_by_name"))}'
+               + (f' · approved {esc((appr.get("at") or "")[:10])} by {esc(appr.get("by_name"))}' if appr else '') + f' · status: {esc(rec.get("status"))} · ref {esc(rec.get("id"))}</div>')
+    out.append(f'<p class="box"><b>Capacity.</b> {esc(settings.get("permission_label"))}. {esc(settings.get("permission_note"))}</p>')
+    if p.get('answer'):
+        out.append(f'<h2>Summary</h2><p>{esc(p["answer"])}</p>')
+    out.append('<h2>Recommendations</h2><table><tr><th>Action</th><th>Investment</th><th>Owner</th><th>Amount</th><th>Why</th><th>Risk and suitability</th><th>Tax and charges</th><th>Review by</th></tr>')
+    for r in lines:
+        why = '; '.join(x.get('text', '') for x in (r.get('reasons') or [])[:3])
+        if r.get('reviewer_note'):
+            why += f' — Adviser: {r["reviewer_note"]}'
+        alt = ''
+        if r.get('action') == 'SWITCH' and r.get('alternatives'):
+            alt = '<br><i>Into: ' + esc(r['alternatives'][0].get('name')) + '</i>'
+        out.append(f'<tr><td><span class="a">{esc(r.get("action"))}</span></td><td>{esc(r.get("product"))}{alt}<br><span class="meta">{esc(r.get("category"))}</span></td>'
+                   f'<td>{esc(r.get("owner_name") or "")}</td><td>{esc(_fmt(r.get("amount")) if r.get("amount") else "—")}</td><td>{esc(why)}</td>'
+                   f'<td>{esc(r.get("risk_level") or "—")}<br><span class="meta">{esc((r.get("suitability") or {}).get("text") or "")}</span></td>'
+                   f'<td class="meta">{esc((r.get("tax") or {}).get("text") or "—")}</td><td>{esc(r.get("review_date") or "—")}</td></tr>')
+    out.append('</table>')
+    if p.get('warnings'):
+        out.append('<h2>Risks and limits</h2><ul>' + ''.join(f'<li>{esc(w)}</li>' for w in p['warnings']) + '</ul>')
+    if p.get('calculations'):
+        out.append('<h2>Assumptions and calculations</h2><ul>' + ''.join(f'<li>{esc(c)}</li>' for c in p['calculations']) + '</ul>')
+    out.append('<h2>Compliance checks</h2><table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>'
+               + ''.join(f'<tr><td>{esc(c["check"])}</td><td>{"✓" if c["ok"] else "✗"}</td><td>{esc(c["detail"])}</td></tr>' for c in checks) + '</table>')
+    if (p.get('compliance') or {}).get('override'):
+        out.append(f'<p class="meta">Sent with an override by {esc(p["compliance"].get("by"))}: {esc(p["compliance"].get("note"))}</p>')
+    if p.get('consents'):
+        out.append('<h2>Client consent record</h2><table><tr><th>Step</th><th>How</th><th>Date</th><th>Reference</th><th>Recorded by</th></tr>'
+                   + ''.join(f'<tr><td>{esc(c.get("step", "").replace("_", " "))}</td><td>{esc(c.get("mode"))}</td><td>{esc(c.get("date"))}</td><td>{esc(c.get("reference"))}</td><td>{esc(c.get("recorded_by"))}</td></tr>'
+                             for c in p['consents']) + '</table>')
+    out.append('<h2>Approval history</h2><table><tr><th>When</th><th>Who</th><th>Step</th><th>Note</th></tr>'
+               + ''.join(f'<tr><td>{esc((l.get("at") or "")[:16].replace("T", " "))}</td><td>{esc(l.get("by_name"))}</td><td>{esc(l.get("action"))}</td><td>{esc(l.get("note") or "")}</td></tr>'
+                         for l in rec.get('log') or []) + '</table>')
+    out.append('<p class="meta">Mutual fund investments are subject to market risks; read all scheme-related documents carefully. Past performance does not guarantee future returns. '
+               'Projections are arithmetic on the stated assumptions, not guaranteed outcomes. No transaction is made on the strength of this document without your explicit '
+               'authorisation and the required checks.</p></body></html>')
+    return ''.join(out)

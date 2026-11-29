@@ -30,7 +30,11 @@ const RIA_EXAMPLES = [
 const RIA_KIND = {upload: 'Uploaded file', internal: 'BOSS data (your access)', external: 'External source'};
 const RIA_TAG = {risk: 'Risk', watch: 'Check', opportunity: 'Opportunity', driver: 'Driver', fact: 'Fact', strength: 'Strength', learning: 'Learning'};
 
+/* The client the conversation is about is remembered (per person, in this browser), so it carries on after a reload. */
+function riaClientKey(){ return 'ria.client.' + (typeof currentUser !== 'undefined' && currentUser ? currentUser : 'me'); }
+function riaRememberedClient(){ try{ const v = localStorage.getItem(riaClientKey()); return v ? JSON.parse(v) : null; }catch(e){ return null; } }
 function riaState(){
+  if(!window._ria){ setTimeout(()=>{ const c = riaRememberedClient(); if(c && window._ria && !window._ria.client) window._ria.client = c; }, 0); }
   return window._ria || (window._ria = {tab: 'ask', q: '', sel: [], useBoss: true, status: null, ds: null, runs: null, models: null,
     sources: null, presets: [], audit: null, result: null, busy: false, err: '', upload: null, detail: null, explain: null, booted: false});
 }
@@ -141,10 +145,11 @@ function riaReady(){ const st = riaState().status; return !st || (st.allowed !==
    risk, retirement — and market conditions, fund comparisons, SIP maths —
    go to the advisor, which answers with a card like the analyst's, plus a
    recommendation table to save and send for internal approval. */
-const RIA_ADVISOR_RX = /\b(portfolio|holdings?|investments?|family|parivar|hold|exit|switch|redeem|underperform\w*|rebalanc\w*|allocation|diversif\w*|overlap\w*|retire\w*|pension|goals?|financial (health|situation|condition|plan|independence)|net worth|emergency fund|insurance (cover|gap)|sip (needed|required|calculator)|how much (sip|should|to invest)|what (if|happens)|scenario|stress|correction|market (condition|overview|outlook|today|now)|current market|nifty|sensex|economic|compare .*fund|alternative|suitable|recommend\w*|buy|sell|bech|kya (buy|hold|sell)|five[- ]year|ten[- ]year|\d+[- ]year (plan|strategy)|strategy|review report|risk[- ]return|risk profile)\b/i;
+const RIA_BOOK_RX = /\b(all (my |our )?clients|across (my |our |the )?(clients|book)|company[- ]wide|book[- ]wide|investment trends|my book|whole book|firm[- ]wide)\b/i;
+const RIA_ADVISOR_RX = /\b(financial situation|net worth|wealth|liabilit\w*|independence|actual (investment )?performance|planned goals|fundamentals?|financial statements?|balance sheet|company research|all (my |our )?clients|company[- ]wide|book[- ]wide|investment trends|my book|portfolio|holdings?|investments?|family|parivar|hold|exit|switch|redeem|underperform\w*|rebalanc\w*|allocation|diversif\w*|overlap\w*|retire\w*|pension|goals?|financial (health|situation|condition|plan|independence)|net worth|emergency fund|insurance (cover|gap)|sip (needed|required|calculator)|how much (sip|should|to invest)|what (if|happens)|scenario|stress|correction|market (condition|overview|outlook|today|now)|current market|nifty|sensex|economic|compare .*fund|alternative|suitable|recommend\w*|buy|sell|bech|kya (buy|hold|sell)|five[- ]year|ten[- ]year|\d+[- ]year (plan|strategy)|strategy|review report|risk[- ]return|risk profile)\b/i;
 /* What only the advisor computes (the chat model's LEXI signals already
    answer a plain buy / hold / sell question about a client). */
-const RIA_ADVISOR_ONLY = /\b(family|parivar|household|what (if|happens)|scenario|stress|retire\w*|pension|sip (needed|required|calculator)|how much (sip|should|to invest)|compare .*(fund|scheme)|five[- ]year|ten[- ]year|\d+[- ]year|strategy|financial health|net worth|emergency fund|review report|overlap\w*|diversif\w*|underperform\w*|rebalanc\w*|risk[- ]return)\b/i;
+const RIA_ADVISOR_ONLY = /\b(financial situation|net worth|wealth|liabilit\w*|independence|actual (investment )?performance|planned goals|fundamentals?|financial statements?|balance sheet|company research|all (my |our )?clients|company[- ]wide|book[- ]wide|investment trends|my book|family|parivar|household|what (if|happens)|scenario|stress|retire\w*|pension|sip (needed|required|calculator)|how much (sip|should|to invest)|compare .*(fund|scheme)|five[- ]year|ten[- ]year|\d+[- ]year|strategy|financial health|net worth|emergency fund|review report|overlap\w*|diversif\w*|underperform\w*|rebalanc\w*|risk[- ]return)\b/i;
 function riaWantsAdvisor(q, chatModel){
   if(!riaReady()) return false;
   const S = riaState();
@@ -152,7 +157,8 @@ function riaWantsAdvisor(q, chatModel){
   if(!RIA_ADVISOR_RX.test(q)) return false;
   if(S.client) return true;                       // a client chosen in RIA: the advisor's conversation
   const named = typeof bossClientsNamedIn === 'function' ? bossClientsNamedIn(q).length > 0 : /\b(portfolio|family)\b/i.test(q);
-  const generic = /\b(sip|how much|compare|retire|economic)\b/i.test(q) || (!chatModel && /\b(market|nifty|sensex)\b/i.test(q));
+  const generic = /\b(sip|how much|compare|retire|economic|fundamentals?|financial statements?|balance sheet|company research)\b/i.test(q) || RIA_BOOK_RX.test(q)
+    || (!chatModel && /\b(market|nifty|sensex|share|stock)\b/i.test(q));
   if(chatModel && !RIA_ADVISOR_ONLY.test(q)) return false;   // LEXI answers it; its reply offers the full review
   return named || generic;
 }
@@ -191,6 +197,7 @@ function riaClientChipHtml(){
 function riaSetClient(c){
   const S = riaState();
   S.client = c ? Object.assign({family: false}, c) : null;
+  try{ if(S.client) localStorage.setItem(riaClientKey(), JSON.stringify({id: S.client.id, name: S.client.name, family: S.client.family, familySize: S.client.familySize})); else localStorage.removeItem(riaClientKey()); }catch(e){}
   if(c && !c.familySize){
     riaApi('GET', '/api/ria/clients?q=' + encodeURIComponent(c.name)).then(j=>{ const m = (j.clients || []).find(x=>x.id === c.id); if(m && S.client && S.client.id === c.id){ S.client.familySize = m.familySize; aiDrawPanel(); } }).catch(()=>{});
   }
@@ -274,6 +281,7 @@ async function riaSaveAdvice(runId, submit){
 async function riaOpenAdvice(id){
   const S = riaState();
   try{ const j = await riaApi('GET', '/api/ria/advice/' + encodeURIComponent(id)); S.advice = j; S.decisions = {}; }catch(e){ riaToast(e.message); return; }
+  try{ const c = await riaApi('GET', '/api/ria/advice/' + encodeURIComponent(id) + '/compliance'); S.compliance = Object.assign({id}, c); }catch(e){ S.compliance = null; }
   S.tab = 'advice';
   if(typeof ai === 'object') ai.view = 'advice';
   aiDrawPanel();
@@ -287,8 +295,10 @@ function riaAdviceHtml(){
   if(['Draft', 'Rejected'].includes(st)) acts.push(btn('submit', 'Send for internal approval', 'primary'));
   if(st === 'Pending Internal Approval' && may){ acts.push(btn('approve', 'Approve', 'primary'), btn('modify', 'Approve with my changes'), btn('reject', 'Reject', 'danger')); }
   if(st === 'Pending Internal Approval' && !may) acts.push('<span class="ria-note">Waiting for an approver (an administrator or someone with “Approve Allocations”, other than the person who prepared it).</span>');
-  if(['Internally Approved', 'Modified'].includes(st)) acts.push(btn('send', 'Mark as sent to the client', 'primary'));
-  if(st === 'Sent to Client'){ acts.push(btn('client_accept', 'Client accepted'), btn('client_decline', 'Client declined', 'danger')); }
+  if(['Internally Approved', 'Modified'].includes(st)) acts.push(`<button class="ria-btn sm primary" onclick="riaConsentFor('send')">Send to the client…</button>`);
+  if(st === 'Sent to Client'){ acts.push(`<button class="ria-btn sm" onclick="riaConsentFor('client_accept')">Client accepted…</button>`, `<button class="ria-btn sm danger" onclick="riaConsentFor('client_decline')">Client declined…</button>`); }
+  if(['Internally Approved', 'Modified', 'Sent to Client', 'Client Accepted', 'Executed'].includes(st))
+    acts.push(`<a class="ria-btn sm" href="/api/ria/advice/${encodeURIComponent(a.id)}/report.html" target="_blank" rel="noopener" onclick="return riaDownload(event, this.href)" title="The approved recommendation, its reasons, costs, risks, capacity, compliance checks and approvals — to share with the client">⬇ Client report</a>`);
   if(st === 'Client Accepted') acts.push(btn('executed', 'Record as executed'));
   acts.push(btn('comment', 'Add a comment'));
   return `<div class="card ria-sec"><div class="ria-row"><div><h3>${riaEsc(a.client_name || 'Client')} · ${riaEsc(a.scope === 'family' ? 'family' : 'individual')}</h3>
@@ -296,12 +306,49 @@ function riaAdviceHtml(){
       <span class="ria-status s-${riaEsc(st.replace(/\s/g, ''))}">${riaEsc(st)}</span></div>
     <div class="ria-actions">${acts.join('')}<a class="ria-btn sm ghost" href="/api/ria/runs/${encodeURIComponent(p.run || '')}/report.html" target="_blank" rel="noopener" onclick="return riaDownload(event, this.href)">⬇ Report</a></div>
     <p class="ria-note">RIA never places a transaction. “Executed” records that it was done through the firm's normal process, with the client's authorisation and the required checks.</p></div>
+    ${riaConsentHtml(a)}${riaComplianceHtml(a)}
     ${riaRecsHtml({title: 'Recommendations', items: (p.recs || []).concat(p.moves || [])}, st === 'Pending Internal Approval' && may)}
     <div class="card ria-sec"><h3>Audit trail</h3><table class="ria-table"><thead><tr><th>When</th><th>Who</th><th>Step</th><th>Status</th><th>Note / changes</th></tr></thead><tbody>
       ${(a.log || []).map(l=>`<tr><td>${riaEsc(riaWhen(l.at))}</td><td>${riaEsc(l.by_name || l.by)}</td><td>${riaEsc(l.action)}</td><td>${riaEsc(l.to_status || '')}</td>
         <td>${riaEsc(l.note || '')}${l.changes ? '<div class="ria-note">' + riaEsc(l.changes.map(c=>c.product + ': ' + c.before.action + ' → ' + c.after.action + (c.decision ? ' (' + c.decision + ')' : '')).join('; ')) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>
     ${(a.outcomes || []).length ? `<div class="card ria-sec"><h3>Outcomes so far</h3><table class="ria-table"><thead><tr><th>Holding</th><th>Action</th><th>Days</th><th>Fund</th><th>Reference</th><th>Reading</th></tr></thead><tbody>
       ${a.outcomes.map(o=>`<tr><td>${riaEsc(o.product)}</td><td>${riaEsc(o.action)}</td><td>${o.days}</td><td>${riaEsc(fmtP(o.fund_ret))}</td><td>${riaEsc(fmtP(o.alt_ret != null && o.action === 'SWITCH' ? o.alt_ret : o.bench_ret))}</td><td>${riaEsc(o.verdict)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+function riaComplianceHtml(a){
+  const S = riaState(), c = S.compliance && S.compliance.id === a.id ? S.compliance : null;
+  if(!c) return '';
+  const consents = (a.payload || {}).consents || [];
+  return `<div class="card ria-sec"><h3>Compliance</h3><p class="ria-note">${riaEsc((c.settings || {}).permission_label || '')} — ${riaEsc((c.settings || {}).permission_note || '')}</p>
+    <table class="ria-table"><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>${(c.checks || []).map(x=>`<tr><td>${riaEsc(x.check)}</td>
+      <td><span class="ria-st s-${x.ok ? 'pass' : 'fail'}">${x.ok ? 'met' : 'not met'}</span></td><td>${riaEsc(x.detail)}</td></tr>`).join('')}</tbody></table>
+    ${consents.length ? `<h4>Client consent record</h4><table class="ria-table"><thead><tr><th>Step</th><th>How</th><th>Date</th><th>Reference</th><th>Recorded by</th></tr></thead><tbody>${consents.map(x=>`<tr>
+      <td>${riaEsc(String(x.step).replace('_', ' '))}</td><td>${riaEsc(x.mode)}</td><td>${riaEsc(x.date)}</td><td>${riaEsc(x.reference || '')}</td><td>${riaEsc(x.recorded_by)}</td></tr>`).join('')}</tbody></table>` : ''}</div>`;
+}
+function riaConsentFor(action){ const S = riaState(); S.consentFor = action; riaDraw(); const f = document.getElementById('riaConsentMode'); if(f) f.focus(); }
+function riaConsentHtml(a){
+  const S = riaState(), act = S.consentFor;
+  if(!act) return '';
+  const c = S.compliance && S.compliance.id === a.id ? S.compliance : {};
+  const modes = (c.settings || {}).consent_modes || ['In person (signed)', 'E-mail', 'Recorded phone call', 'Client link / e-sign', 'WhatsApp (recorded)'];
+  const failed = act === 'send' ? (c.checks || []).filter(x=>!x.ok) : [];
+  const may = S.advice && S.advice.mayApprove;
+  const title = {send: 'Send to the client', client_accept: 'Record the client’s acceptance', client_decline: 'Record that the client declined'}[act];
+  return `<div class="card ria-sec ria-consent"><h3>${title}</h3>
+    <p class="ria-note">${act === 'send' ? 'How the approved recommendation reached the client' : 'How the client gave their answer'} — kept as the consent record. RIA sends nothing itself.</p>
+    <div class="ria-form"><label class="ria-lab">How<select id="riaConsentMode">${modes.map(m=>`<option>${riaEsc(m)}</option>`).join('')}</select></label>
+      <label class="ria-lab">Date<input type="date" id="riaConsentDate" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <label class="ria-lab" style="flex:1">Reference (e-mail subject, call ID, signed form no.)<input id="riaConsentRef"></label></div>
+    ${failed.length ? `<div class="ria-alert warn">Compliance checks not met: ${failed.map(x=>riaEsc(x.check)).join('; ')}.${may ? ' As an approver you can send with an override and a note.' : ' Fix them first, or ask an approver.'}</div>` : ''}
+    <div class="ria-form">${act === 'client_decline' || failed.length ? `<input id="riaConsentNote" placeholder="${failed.length ? 'Override note (required)' : 'Why the client declined'}" style="flex:1">` : ''}
+      <button class="ria-btn sm primary" onclick="riaConsentSubmit('${riaEsc(a.id)}')">Record</button><button class="ria-btn sm ghost" onclick="riaState().consentFor=null;riaDraw()">Cancel</button></div></div>`;
+}
+async function riaConsentSubmit(id){
+  const S = riaState(), act = S.consentFor;
+  const consent = {mode: document.getElementById('riaConsentMode').value, date: document.getElementById('riaConsentDate').value, reference: document.getElementById('riaConsentRef').value};
+  const noteEl = document.getElementById('riaConsentNote');
+  const note = noteEl ? noteEl.value : '';
+  try{ await riaApi('POST', '/api/ria/advice/' + encodeURIComponent(id) + '/act', {action: act, consent, note, override: !!(noteEl && act === 'send' && note.trim())}); S.consentFor = null; riaToast('Recorded.'); riaOpenAdvice(id); }
+  catch(e){ riaToast(e.message); }
 }
 async function riaAct(id, action){
   const S = riaState();
@@ -330,7 +377,10 @@ function riaAdvisorHtml(){
   (d.advice || []).forEach(a=>{ by[a.status] = (by[a.status] || 0) + 1; });
   const ev = d.evaluation && d.evaluation.evaluation;
   const asm = d.assumptions || {};
-  return `<div class="ria-kpis">${['Draft', 'Pending Internal Approval', 'Internally Approved', 'Sent to Client', 'Client Accepted', 'Executed'].map(k=>`<div class="ria-kpi"><span>${k}</span><b>${by[k] || 0}</b></div>`).join('')}
+  const cs = d.compliance || {};
+  return `${S.client ? `<div class="card ria-sec ria-row"><div><b>${riaEsc(S.client.name)}</b>${S.client.family ? ' · whole family' : ''}<div class="ria-note">Financial health, wealth and liabilities, goal progress, portfolio health and the recommendations, in the chat.</div></div>
+      <button class="ria-btn sm primary" onclick="riaChatAdviseFollow('Analyze the complete financial situation of this client')">Client overview</button></div>` : ''}
+    <div class="ria-kpis">${['Draft', 'Pending Internal Approval', 'Internally Approved', 'Sent to Client', 'Client Accepted', 'Executed'].map(k=>`<div class="ria-kpi"><span>${k}</span><b>${by[k] || 0}</b></div>`).join('')}
       <div class="ria-kpi"><span>Open alerts</span><b>${(d.alerts || []).length}</b></div></div>
     ${d.approver ? `<div class="card ria-sec"><h3>Waiting for your approval (${(d.pending || []).length})</h3>${(d.pending || []).length ? riaAdviceRows(d.pending) : '<div class="ria-empty-s">Nothing waiting.</div>'}</div>` : ''}
     <div class="card ria-sec"><div class="ria-row"><h3>Portfolio review alerts</h3>${d.admin ? `<button class="ria-btn sm" onclick="riaRunMonitor(this)">Run monitoring now</button>` : ''}</div>
@@ -344,7 +394,14 @@ function riaAdvisorHtml(){
         <div class="ria-kpi"><span>Hit rate</span><b>${ev.hit_rate != null ? ev.hit_rate.toFixed(0) + '%' : '—'}</b></div><div class="ria-kpi"><span>Too early to judge</span><b>${ev.pending}</b></div></div>
       ${Object.keys(ev.by_rule || {}).length ? `<table class="ria-table"><thead><tr><th>Rule</th><th>Right</th><th>Wrong</th></tr></thead><tbody>${Object.entries(ev.by_rule).map(([k, v])=>`<tr><td>${riaEsc(k)}</td><td>${v.right}</td><td>${v.wrong}</td></tr>`).join('')}</tbody></table>` : ''}
       ${riaRulesHtml(d.evaluation.rules || [], d.admin)}</div>` : ''}
-    ${riaMarketHtml(d.market, asm, d.admin)}`;
+    ${riaMarketHtml(d.market, asm, d.admin)}
+    <div class="card ria-sec"><h3>Compliance settings</h3>
+      <p class="ria-note">The capacity in which recommendations are given, how long a risk profile stays valid, and whether a consent record is required when a recommendation is sent and answered.</p>
+      <div class="ria-form"><label class="ria-lab">Capacity<select id="riaCsMode" ${d.admin ? '' : 'disabled'}>${Object.entries(cs.modes || {}).map(([k, v])=>`<option value="${riaEsc(k)}" ${cs.permission_mode === k ? 'selected' : ''}>${riaEsc(v)}</option>`).join('')}</select></label>
+        <label class="ria-lab">Risk profile valid (months)<input type="number" id="riaCsMonths" min="1" max="120" value="${riaEsc(cs.risk_profile_months || 24)}" ${d.admin ? '' : 'disabled'}></label>
+        <label class="ria-check"><input type="checkbox" id="riaCsConsent" ${cs.require_consent === '1' ? 'checked' : ''} ${d.admin ? '' : 'disabled'}> Require a consent record</label>
+        ${d.admin ? `<button class="ria-btn sm" onclick="riaSaveCompliance()">Save</button>` : ''}</div>
+      <p class="ria-note">${riaEsc(cs.permission_note || '')}</p></div>`;
 }
 function riaAdviceRows(rows){
   return `<table class="ria-table"><thead><tr><th>Client</th><th>Status</th><th>Lines</th><th>Prepared</th><th>Review by</th><th></th></tr></thead><tbody>${rows.map(a=>`<tr>
@@ -372,6 +429,11 @@ function riaMarketHtml(m, asm, admin){
       <td>${admin ? `<input type="number" step="0.1" id="riaAsm_${riaEsc(x.key)}" value="${riaEsc(x.value)}" class="ria-num">` : riaEsc(x.value)} ${riaEsc(x.unit)}</td>
       <td>${admin ? `<input id="riaAsmS_${riaEsc(x.key)}" value="${riaEsc(x.source || '')}">` : riaEsc(x.source || '')}</td><td>${admin ? `<input type="date" id="riaAsmD_${riaEsc(x.key)}" value="${riaEsc(x.as_of || '')}">` : riaEsc(x.as_of || '—')}</td>
       ${admin ? `<td><button class="ria-btn sm" onclick="riaSaveAssumption('${riaEsc(x.key)}')">Save</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+async function riaSaveCompliance(){
+  try{ await riaApi('POST', '/api/ria/compliance', {permission_mode: document.getElementById('riaCsMode').value, risk_profile_months: document.getElementById('riaCsMonths').value,
+    require_consent: document.getElementById('riaCsConsent').checked ? '1' : '0'}); riaToast('Saved.'); riaLoadAdvisor(); }
+  catch(e){ riaToast(e.message); }
 }
 async function riaSaveAssumption(k){
   try{ await riaApi('POST', '/api/ria/assumptions', {key: k, value: document.getElementById('riaAsm_' + k).value, source: document.getElementById('riaAsmS_' + k).value, as_of: document.getElementById('riaAsmD_' + k).value}); riaToast('Saved.'); }

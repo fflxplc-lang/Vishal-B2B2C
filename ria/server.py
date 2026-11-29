@@ -238,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
                 st.save_run(r.get('owner'), r['question'], {k: v for k, v in r.items() if k != 'owner'})
                 return self._send(200, {'ok': True})
         # ---- the financial advisor (ria/advisor) ----------------------------------------
-        if parts[:1] in (['advise'], ['advice'], ['alerts'], ['monitor'], ['evaluate'], ['evaluation'], ['rules'], ['market'], ['assumptions']):
+        if parts[:1] in (['advise'], ['advice'], ['alerts'], ['monitor'], ['evaluate'], ['evaluation'], ['rules'], ['market'], ['assumptions'], ['compliance']):
             return self._advisor(m, parts, q)
         if parts == ['models'] and m == 'GET':
             return self._send(200, {'models': [x for x in st.models() if self._may_model(x)]})
@@ -306,12 +306,31 @@ def _advisor_routes(self, m, parts, q):
         b = self._json()
         try:
             rec = flow.act(parts[1], str(b.get('action') or ''), self.user, self.uname, b.get('note') or '', may_approve=self.approver,
-                           is_admin=self.admin, decisions=b.get('decisions'))
+                           is_admin=self.admin, decisions=b.get('decisions'), consent=b.get('consent'), override=bool(b.get('override')))
         except KeyError:
             raise PermissionError('No such recommendation.')
         except ValueError as e:
             return self._err(422, str(e))
         return self._send(200, {'ok': True, 'advice': rec})
+    if len(parts) == 3 and parts[0] == 'advice' and parts[2] == 'report.html' and m == 'GET':
+        rec = flow.get(parts[1])
+        if not rec:
+            raise PermissionError('No such recommendation.')
+        if rec['status'] not in ('Internally Approved', 'Modified', 'Sent to Client', 'Client Accepted', 'Executed'):
+            return self._err(409, 'The client report is available once the recommendation is approved.')
+        from .report import advice_report
+        return self._send(200, advice_report(rec, flow.settings(), flow.compliance(rec), q.get('firm', 'BOSS')), 'text/html')
+    if len(parts) == 3 and parts[0] == 'advice' and parts[2] == 'compliance' and m == 'GET':
+        rec = flow.get(parts[1])
+        if not rec:
+            raise PermissionError('No such recommendation.')
+        return self._send(200, {'checks': flow.compliance(rec), 'settings': flow.settings()})
+    if parts == ['compliance'] and m == 'GET':
+        return self._send(200, flow.settings())
+    if parts == ['compliance'] and m == 'POST':
+        if not self.admin:
+            raise PermissionError('Only an administrator changes the compliance settings.')
+        return self._send(200, flow.save_settings(self._json(), self.uname))
     if parts == ['alerts', 'list'] and m == 'POST':
         b = self._json()
         ids = b.get('client_ids')
@@ -324,7 +343,8 @@ def _advisor_routes(self, m, parts, q):
         return self._send(200, {'ok': True, 'alerts': A.monitor(b.get('bundle') or {}, b.get('policy'), b.get('client_name') or '')})
     if parts == ['monitor', 'clients'] and m == 'GET':
         rows = flow.list(None, None, 5000)
-        return self._send(200, {'clients': sorted({r['client_id'] for r in rows if r['client_id'] and r['status'] not in ('Rejected', 'Client Declined')})})
+        ids = {r['client_id'] for r in rows if r['client_id'] and r['status'] not in ('Rejected', 'Client Declined')} | set(flow.snapshot_clients())
+        return self._send(200, {'clients': sorted(x for x in ids if x)})
     if parts == ['evaluate'] and m == 'POST':
         if not self.admin and not self.approver:
             raise PermissionError('Only an approver or administrator runs the evaluation.')

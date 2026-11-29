@@ -2,6 +2,11 @@
 import re
 
 RULES = [
+    ('book', r'\b(all (my |our )?clients|across (my |our |the )?(clients|book)|company[- ]wide|book[- ]wide|investment trends|which clients|my book|whole book|firm[- ]wide)\b'),
+    ('stock', r'\b(share price|shares? of|stock of|stocks?\b|fundamentals?|financial statements?|balance sheet|pe ratio|company analysis|company research)\b'),
+    ('overview', r'complete financial situation|financial situation|360|overview of (this |the )?client|client overview|wealth overview|family wealth|total (family )?wealth|net worth|liabilit'),
+    ('performance', r'actual (investment )?performance|compare .*planned|track (the )?performance|how has (the |this )?portfolio (done|performed)|performance (over|since|history)|portfolio history'),
+    ('fi', r'financial(ly)? independen\w*|retire early|\bfire\b|independence'),
     ('sip_calc', r'\b(how much|kitna|kitni)\b.*\b(sip|invest|monthly|per month|har mahine)\b.*\b(\d+(\.\d+)?\s*(cr|crore|lakh|lac|l|k)\b|corpus|target)|\bsip (calculator|needed|required)\b'),
     ('retirement', r'\bretire\w*|retirement|pension|financial independence|fire\b'),
     ('scenario', r'\bwhat (happens|if)\b|\bscenario|stress|\bif (the )?(equity|market|nifty|sensex|rates?|interest|gold)\b.*\b(fall|drop|crash|rise|increase|up|down)|\bcorrection\b|\bcrash\b'),
