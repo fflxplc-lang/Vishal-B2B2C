@@ -41094,8 +41094,12 @@ function dashScopeBarHtml(){
   const sel = team.length ? `<select id="dashWho" onchange="window._dashWho=this.value; render()" style="width:auto;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card,#fff)" aria-label="Whose numbers">
       <option value="">Me and my team</option><option value="me" ${window._dashWho==='me'?'selected':''}>Only me</option>
       ${team.map(t=>`<option value="${esc(t.id)}" ${window._dashWho===t.id?'selected':''}>${esc(t.name)}${t.partnerLevel ? ' · ' + esc(t.partnerLevel) : ''} and their team</option>`).join('')}</select>` : '';
+  /* Where the AUM and SIP on this board come from: the platform and
+     registrar files (CAMS, KFintech, NJ, Finowise…), one press away. */
+  const up = typeof maCanUpload === 'function' && maCanUpload()
+    ? `<button class="btn sm" id="dashUploadBook" onclick="maNav('upload')" title="AUM and SIP files from CAMS, KFintech and every platform — they feed Live AUM, Live SIP and the client count">⬆ Upload AUM / SIP files</button>` : '';
   return `<div class="row between" id="dashScope" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
-    <span class="small-note" style="margin:0">Showing <b>${esc(what)}</b>, by your access and reporting line.</span>${sel}</div>`;
+    <span class="small-note" style="margin:0">Showing <b>${esc(what)}</b>, by your access and reporting line.</span><div class="row" style="gap:8px">${sel}${up}</div></div>`;
 }
 function viewDashboard(){
   if(window._dashWho && window._dashWho!=='me' && !dashTeamPeople().some(t=>t.id===window._dashWho)) window._dashWho = '';
@@ -75826,9 +75830,63 @@ function decodeText(buf){
 }
 
 /* What this file actually is, from its first bytes. */
+/* A dBase / FoxPro table (.dbf) — the format CAMS sends its mailback
+   reports in (WBR2, WBR9, WBR49, WBR77…). The header says how many records
+   there are, how long the header is and how long each record is; those
+   three numbers have to agree with the file's length for it to be one. */
+function dbfLooks(u){
+  if(u.length < 65) return false;
+  if([0x02,0x03,0x30,0x31,0x32,0x43,0x63,0x83,0x8B,0xCB,0xF5,0xFB].indexOf(u[0]) < 0) return false;
+  const dv = new DataView(u.buffer, u.byteOffset, u.byteLength);
+  const n = dv.getUint32(4, true), hl = dv.getUint16(8, true), rl = dv.getUint16(10, true);
+  if(hl < 65 || rl < 2 || u[2] < 1 || u[2] > 12 || u[3] < 1 || u[3] > 31) return false;
+  const want = hl + n * rl;
+  const sizeOk = u.length >= want && u.length <= want + 2;      // a 0x1A end-of-file mark may follow
+  return sizeOk && u.subarray(32, hl).indexOf(0x0D) >= 0;
+}
+/* Its rows, as a sheet: the field names are the heading row, dates come
+   out as yyyy-mm-dd, numbers as written, text trimmed. Deleted records are
+   left out. Read as Windows-1252, which is what these files are. */
+function dbfSheets(buf){
+  const u = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  const count = dv.getUint32(4, true), hl = dv.getUint16(8, true), rl = dv.getUint16(10, true);
+  const fields = [];
+  for(let off = 32; off + 32 <= hl && u[off] !== 0x0D; off += 32){
+    let name = '';
+    for(let i = 0; i < 11 && u[off + i]; i++) name += String.fromCharCode(u[off + i]);
+    fields.push({name: name.trim(), type: String.fromCharCode(u[off + 11]), len: u[off + 16], dec: u[off + 17]});
+  }
+  if(!fields.length) throw new Error('That .dbf file has no columns in it.');
+  let dec;
+  try { dec = new TextDecoder('windows-1252'); } catch(e){ dec = new TextDecoder('latin1'); }
+  const seen = {};
+  const header = fields.map(f=>{ let n = f.name || 'Column'; if(seen[n]){ seen[n]++; n = n + ' (' + seen[n] + ')'; } else seen[n] = 1; return n; });
+  const rows = [header];
+  for(let r = 0; r < count; r++){
+    const base = hl + r * rl;
+    if(base + rl > u.length) break;
+    if(u[base] === 0x2A) continue;                       // '*' — a deleted record
+    let at = base + 1;
+    const row = fields.map(f=>{
+      const start = at; at += f.len;
+      if(f.type === 'I') return String(dv.getInt32(start, true));
+      if(f.type === 'B') return String(dv.getFloat64(start, true));
+      if(f.type === 'Y') return String(Number(dv.getBigInt64(start, true)) / 10000);
+      let v = dec.decode(u.subarray(start, start + f.len)).replace(/\0/g, '').trim();
+      if(f.type === 'D' && /^\d{8}$/.test(v)) v = v.slice(0, 4) + '-' + v.slice(4, 6) + '-' + v.slice(6, 8);
+      else if(f.type === 'L') v = /^[YyTt]$/.test(v) ? 'Y' : /^[NnFf]$/.test(v) ? 'N' : '';
+      else if(f.type === 'M' || f.type === 'G' || f.type === 'P') v = '';
+      return v;
+    });
+    if(row.some(x=>x)) rows.push(row);
+  }
+  return [{name: 'Sheet1', rows}];
+}
 function sniffWorkbook(buf){
   const u = new Uint8Array(buf);
   if(u.length < 8) return {kind:'empty'};
+  if(dbfLooks(u)) return {kind:'dbf'};
   if(u[0]===0x50 && u[1]===0x4B && (u[2]===0x03||u[2]===0x05||u[2]===0x07)) return {kind:'xlsx'};
   const ole = [0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1];
   if(ole.every((b,i)=>u[i]===b)) return {kind:'xls'};
@@ -75850,7 +75908,7 @@ function sniffWorkbook(buf){
   if(odd > n * 0.08) return {kind:'binary'};
   return {kind:'text', text};
 }
-const SNIFF_NAMES = {xlsx:'an .xlsx workbook', xls:'a legacy .xls workbook (Excel 97–2003)',
+const SNIFF_NAMES = {xlsx:'an .xlsx workbook', xls:'a legacy .xls workbook (Excel 97–2003)', dbf:'a dBase (.dbf) table',
   html:'an HTML table saved with a spreadsheet name', xml2003:'an Excel 2003 XML workbook',
   text:'a delimited text file', empty:'an empty file',
   binary:'a binary file that is not a spreadsheet BOSS knows'};
@@ -75864,6 +75922,7 @@ async function workbookSheets(file){
     throw new Error('"' + (file.name || 'That file') + '" is not a spreadsheet BOSS can read \u2014 it is not '
       + 'an .xls, an .xlsx, an HTML table or a text file. Open it in Excel and save it as .xlsx or .csv, '
       + 'and it will go straight in.');
+  if(what.kind === 'dbf') return {kind: 'dbf', sheets: dbfSheets(buf)};
   if(what.kind === 'xlsx'){
     if(!xlsxSupported())
       throw new Error('This browser is too old to open an .xlsx. Save the report as CSV and upload that.');
@@ -77096,7 +77155,7 @@ function impBodyHtml(){
       ${xlsxSupported()? 'All of it is read here in the browser; nothing is uploaded anywhere else.'
         : 'This browser is too old to open an .xlsx; .xls, .csv and HTML still work.'}</span>
     </div>
-    <input type="file" id="impFile" accept=".xls,.xlsx,.xlsm,.xlsb,.csv,.txt,.tsv,.htm,.html,.xml"
+    <input type="file" id="impFile" accept=".xls,.xlsx,.xlsm,.xlsb,.csv,.txt,.tsv,.htm,.html,.xml,.dbf"
            style="display:none" onchange="impTakeFile(event)">
     ${w.busy? `<div class="small-note">Reading…</div>`:''}
     <details class="imp-expect"><summary>What this report is expected to carry (${fmt.cols.length} columns)</summary>
@@ -77685,7 +77744,7 @@ function renderZohoWizard(){
       <div class="upload-zone" onclick="document.getElementById('wizardCsvInput').click()">
         📄 Click to choose a .csv file, or drag it here<br><span style="font-size:11.5px">The CSV you exported from Zoho for ${esc(zohoWizard.module)}</span>
       </div>
-      <input type="file" id="wizardCsvInput" accept=".xls,.xlsx,.xlsm,.xlsb,.csv,.txt,.tsv,.htm,.html,.xml"
+      <input type="file" id="wizardCsvInput" accept=".xls,.xlsx,.xlsm,.xlsb,.csv,.txt,.tsv,.htm,.html,.xml,.dbf"
              style="display:none" onchange="zohoWizardHandleCSV(event)">
       ${importState.headers.length ? `<div class="small-note" style="margin-top:10px">✓ Loaded <b>${esc(importState.fileName||'file')}</b> — ${importState.rows.length} rows, ${importState.headers.length} columns.</div>` : ''}
     `;

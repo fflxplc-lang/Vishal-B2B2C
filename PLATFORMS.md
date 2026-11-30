@@ -302,3 +302,18 @@ Routine AI changes are made in Setup, not in code (`ai-platform.js` on the serve
 **What stays code, deliberately:** the financial calculations (deterministic Python, tested on their own), the suitability and compliance checks, and the permission rules (`access.js`). Configuration feeds them parameters; it cannot switch them off, and nothing generates or runs code. A provider with a new protocol, a new algorithm or a new data integration still needs development.
 
 **Tests.** `tests/suites/ai-platform.js` (24 steps: every upload format and refusal, answers citing the document, Hinglish, versions/restore, no-model answers, an admins-only document never reaching a colleague, engine dependencies and server refusal, features by role, routing rules and built-in switches, prompt lifecycle and model-specific instructions, validated financial targets used by the page, an added model serving a task, history restore, usage, audit, every screen) and `ria/tests/test_knowledge.py`.
+
+## CAMS and KFintech mailback reports → Dashboard AUM / SIP and the client book
+
+Setup → Platform Import Mapping → Upload files (also the **⬆ Upload AUM / SIP files** button on the Main Dashboard) has **MF · CAMS** and **MF · KFintech** rows. The registrars' reports go in exactly as they are mailed — KFintech's CSVs and CAMS's dBase (`.dbf`) files, up to 100 MB for CSV/DBF — and are recognised by their columns, not their file names (`maRtaLayout` in `public/multi-asset.js`; `.dbf` is read by `dbfSheets` in `index.html`).
+
+| Report | What happens |
+|---|---|
+| **Folio-wise AUM / unit balance** (KFintech **MFSD203**, CAMS unit-balance/AUM report) | One holding per folio and scheme: units, NAV, value, ISIN, AMC and scheme code, ARN. Zero balances are left out. The value counts in **Live AUM**, split Equity/Debt/Hybrid/Others by scheme. |
+| **SIP registrations** (KFintech **MFSD230**, CAMS **WBR49**) | One SIP per registration with amount, frequency (CAMS codes OM/OW/OQ… read), day, start/end, registration number. **STP and SWP lines are left out** (they are not SIPs). Ceased or ended SIPs are kept but not counted in **Live SIP**. KFintech's SIP file has no PAN, so it is matched to the client by **folio** first, then by name. |
+| **Investor master** (folio + investor details, no amounts) | Fills in client records only. |
+| **Transactions** (KFintech **MFSD201**, CAMS **WBR2**) | Recognised and **refused**, with the reason: transactions are not holdings, so adding them would count the same money twice. |
+
+Every investor is matched to a BOSS client by **PAN**, then folio, then name (new clients are created when the box is ticked, named in normal case rather than the registrar's capitals). The client's PAN, e-mail, mobile, mailing street, city, PIN and **state** (from the file, or from the PIN where the file gives none — the firm's PIN list first, then postal circles that belong to one state only) are filled in where blank. A file put in the wrong column is filed as what it is (a SIP report under AUM is stored as SIP). The same file twice changes nothing; each new month's file is the next version per client, and Live AUM, Live SIP, the client count, the client's Portfolio tab, Portfolio Review, the AUM ledger and RIA's advisor read the result.
+
+Tested by `tests/suites/rta-import.js` with invented investors in the registrars' exact layouts (KFintech CSVs and CAMS `.dbf` tables built in the test).
