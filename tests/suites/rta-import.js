@@ -89,6 +89,21 @@ function fixtures(){
     {PRODUCT:'P15', SCHEME:'Kappa Multi Asset Allocation Fund - Growth', FOLIO_NO:'5550002/22', INV_NAME:'Vijay Testverma', AUT_TRNTYP:'P', AUTO_TRNO:'60000003',
      AUTO_AMOUN:'1500.000000', FROM_DATE:'20200105', TO_DATE: ymd(inYears(5)), CEASE_DATE:'20250101', PERIODICIT:'OM', PERIOD_DAY:'05', PAN:'CCCPT3333C'},
   ]));
+  // CAMS investor master with balances (WBR9C): scheme code only, bank details, DOB.
+  const masterFields = [{name:'AMC_CODE', type:'C', len:3}, {name:'PRODUCT_CO', type:'C', len:8}, {name:'FOLIOCHK', type:'C', len:15}, {name:'INV_NAME', type:'C', len:40},
+    {name:'ADDRESS1', type:'C', len:30}, {name:'CITY', type:'C', len:20}, {name:'PINCODE', type:'C', len:6}, {name:'EMAIL', type:'C', len:40}, {name:'PAN_PEKRN', type:'C', len:10},
+    {name:'BANK_NAME', type:'C', len:30}, {name:'AC_NO', type:'C', len:20}, {name:'IFSC_CODE', type:'C', len:11}, {name:'INV_DOB', type:'D', len:8}, {name:'MOBILE_NO', type:'C', len:15},
+    {name:'CLOS_BAL', type:'N', len:15, dec:6}, {name:'RUPEE_BAL', type:'N', len:15, dec:6}];
+  fs.writeFileSync(path.join(dir, 'WBR9C.dbf'), dbf(masterFields, [
+    {AMC_CODE:'B', PRODUCT_CO:'B92', FOLIOCHK:'7770001', INV_NAME:'Neel Testgupta', ADDRESS1:'SA 2 TEST ROAD', CITY:'VARANASI', PINCODE:'221002', EMAIL:'neel.test@example.com',
+     PAN_PEKRN:'DDDPT4444D', BANK_NAME:'Test Bank of India', AC_NO:'360500000000001', IFSC_CODE:'UBIN0000001', INV_DOB:'19710701', MOBILE_NO:'+919000000004',
+     CLOS_BAL:'1540.137000', RUPEE_BAL:'846320.680000'},
+  ]));
+  // CAMS WBR2-style transactions: refused, but they teach the scheme name behind B92.
+  fs.writeFileSync(path.join(dir, 'WBR2.dbf'), dbf([{name:'FOLIO_NO', type:'C', len:15}, {name:'PRODCODE', type:'C', len:8}, {name:'SCHEME', type:'C', len:60},
+    {name:'INV_NAME', type:'C', len:40}, {name:'TRXNTYPE', type:'C', len:4}, {name:'TRXNNO', type:'N', len:10}, {name:'UNITS', type:'N', len:15, dec:4}, {name:'AMOUNT', type:'N', len:15, dec:2}], [
+    {FOLIO_NO:'7770001', PRODCODE:'B92', SCHEME:'Kappa Large Cap Fund - Regular Growth', INV_NAME:'Neel Testgupta', TRXNTYPE:'P', TRXNNO:'1', UNITS:'10.0000', AMOUNT:'5000.00'},
+  ]));
   return dir;
 }
 
@@ -168,10 +183,29 @@ suite(async t => {
     return 'CAMS Live SIP ₹' + b.camsSip;
   });
 
+  t.section('CAMS investor master (scheme codes only)');
+  await t.step('WBR9C becomes holdings and fills DOB and bank details; the scheme is shown by AMC and code', async () => {
+    const r = await upload('mf-cams', 'aum', 'WBR9C.dbf');
+    if(!r[0].ok || r[0].rows !== 1 || !/1 scheme code had no name/.test(r[0].notes)) throw new Error(JSON.stringify(r));
+    const c = await t.eval(() => { const x = DB.clients.find(k => k.pan === 'DDDPT4444D'); return x && {dob: x.dob, acc: x.accNo, ifsc: x.ifsc, bank: x.bankName, state: x.mailingState}; });
+    if(!c || c.dob !== '1971-07-01' || c.acc !== '360500000000001' || c.ifsc !== 'UBIN0000001' || c.state !== 'Uttar Pradesh') throw new Error(JSON.stringify(c));
+    const name = await t.eval(() => maState().holdings.find(h => h.identifier === '7770001').security_name);
+    if(name !== 'Aditya Birla Sun Life — scheme B92') throw new Error(name);
+    return name;
+  });
+  await t.step('a transaction report teaches the name: the holding is renamed and counted as Equity, without uploading WBR9C again', async () => {
+    const r = await upload('mf-cams', 'aum', 'WBR2.dbf');
+    if(!r[0].refused || !/1 scheme name learnt/.test(r[0].error)) throw new Error(JSON.stringify(r));
+    const got = await t.eval(() => { const h = maState().holdings.find(x => x.identifier === '7770001'); const c = DB.clients.find(k => k.pan === 'DDDPT4444D');
+      const ph = DB.platformHoldings.find(p => !p.deletedAt && p.clientId === c.id && p.platform === 'CAMS'); return {name: h.security_name, sleeves: Object.keys((ph || {}).sleeves || {})}; });
+    if(got.name !== 'Kappa Large Cap Fund - Regular Growth' || got.sleeves.join() !== 'Equity') throw new Error(JSON.stringify(got));
+    return got.name + ' → ' + got.sleeves.join();
+  });
+
   t.section('the whole book');
   await t.step('Live AUM, Live SIP and the client count show both registrars', async () => {
     const b = await book();
-    if(Math.round(b.aum) !== 1077830 || b.sip !== 8500 || b.clients < 4) throw new Error(JSON.stringify(b));
+    if(Math.round(b.aum) !== 1924151 || b.sip !== 8500 || b.clients < 5) throw new Error(JSON.stringify(b));
     await t.eval(() => { if(typeof closeModal === 'function') closeModal(); navigate('dashboard'); });
     await t.page.waitForTimeout(400);
     const txt = await t.eval(() => document.body.innerText);
@@ -181,7 +215,7 @@ suite(async t => {
   await t.step('the same file again changes nothing', async () => {
     const r = await upload('mf-kfintech', 'aum', 'MFSD203.csv');
     const b = await book();
-    if(r[0].ok || Math.round(b.aum) !== 1077830) throw new Error(JSON.stringify(r) + ' ' + b.aum);
+    if(r[0].ok || Math.round(b.aum) !== 1924151) throw new Error(JSON.stringify(r) + ' ' + b.aum);
     return r[0].error;
   });
   } finally {

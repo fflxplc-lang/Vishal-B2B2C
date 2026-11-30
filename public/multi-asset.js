@@ -977,6 +977,10 @@ function maState(){
     Object.defineProperty(r, '_u', {value: u, enumerable: false, writable: true, configurable: true});
     all.push(r);
   }));
+  /* A holding from a file that gave only the scheme code takes the name a
+     later CAMS / KFintech file taught (maRtaLearn) — shown, never rewritten. */
+  const rtaNames = typeof maRtaNames === 'function' ? maRtaNames() : {};
+  all.forEach(r=>{ const x = r.extra; if(x && x.codeOnly && x.schemeCode && rtaNames[String(x.schemeCode).toUpperCase()]) r.security_name = rtaNames[String(x.schemeCode).toUpperCase()]; });
   const who = maResolver(all);
   all.forEach(r=>{
     const w = who(r);
@@ -1112,7 +1116,8 @@ async function maCreateUpload(body){
     && maKey(u.platform) === maKey(platform) && u.product === prod && u.kind === kind;
   const scoped = maUploads().filter(sameScope);
   if(body.sha256){
-    const dup = scoped.find(u=>u.sha256 === body.sha256);
+    // An earlier upload of this file that found nothing in it does not stop it being read again.
+    const dup = scoped.find(u=>u.sha256 === body.sha256 && (u.rowsCount || 0) > 0);
     if(dup) return {skipped: true, message: 'Already uploaded as version ' + dup.version + ' ("' + dup.file
       + '", data as of ' + fmtDate(dup.snapshotDate) + ').'};
   }
@@ -2052,14 +2057,15 @@ function maSpecialLayout(read, heads, kind){
    ===================================================================== */
 const MA_RTA_COLS = {
   name: ['investorname','invname','investor','firstholdername','name','invname1','holdername'],
-  pan: ['pan','pan1','panno','pannumber','itpanno1','firstholderpan','panno1','pan1no'],
+  pan: ['pan','pan1','panno','pannumber','itpanno1','firstholderpan','panno1','pan1no','panpekrn'],
+  dob: ['invdob','dob','dateofbirth'],
   email: ['email','emailid','email1','emailaddress'],
   mobile: ['mobileno','mobile','mobno','mobilenumber','mobileno1','phonemobile'],
   addr: ['address1','address2','address3','add1','add2','add3','addr1','addr2','addr3'],
   city: ['city'], pin: ['pincode','pin','pinno'], state: ['state','investorstate'],
-  folio: ['folionumber','foliono','folio','acno','foliochk'],
+  folio: ['folionumber','foliono','folio','foliochk','acno'],
   scheme: ['funddescription','schdesc','scheme','schname','schemename','schemedescription','schemedesc'],
-  code: ['productcode','prodcode','product','schemecode','schcode','schemecod'],
+  code: ['productcode','prodcode','productco','product','schemecode','schcode','schemecod'],
   amc: ['fund','amccode','amc'],
   units: ['balance','closbal','closingbalance','unitbal','balunits','closingunits','unitsbal','balanceunits','unitbalance','units'],
   nav: ['nav','navvalue','latestnav','closingnav'],
@@ -2083,6 +2089,22 @@ const MA_RTA_COLS = {
   euin: ['euin'],
   txnNo: ['transactionnumber','trxnno','usrtrxno','transactionid'],
 };
+/* CAMS's AMC letters, for a holding whose file gives only the scheme code. */
+const MA_CAMS_AMC = {B:'Aditya Birla Sun Life', D:'DSP', F:'Franklin Templeton', G:'Bandhan', H:'HDFC', K:'Kotak', L:'SBI', P:'ICICI Prudential',
+  PP:'PPFAS', Y:'WhiteOak Capital', IF:'360 ONE', T:'Tata', O:'HSBC', Q:'Quant'};
+/* Scheme names the registrars' files have told BOSS, by scheme code — so a
+   file that gives only the code (CAMS's investor master) still names the
+   fund. Learnt from every CAMS / KFintech file that carries both. */
+function maRtaNames(){ return (DB.config && DB.config.rtaSchemeNames) || {}; }
+function maRtaLearn(pairs){
+  const known = maRtaNames();
+  let n = 0;
+  pairs.forEach(([code, name])=>{ if(code && name && known[code] !== name){ known[code] = name; n++; } });
+  if(!n) return 0;
+  DB.config.rtaSchemeNames = known;
+  if(typeof save === 'function') save('config');
+  return n;
+}
 const MA_RTA_FREQ = {OM:'Monthly', M:'Monthly', OW:'Weekly', W:'Weekly', OQ:'Quarterly', Q:'Quarterly', OD:'Daily', D:'Daily',
   OF:'Fortnightly', F:'Fortnightly', OB:'Fortnightly', OH:'Half Yearly', H:'Half Yearly', OY:'Yearly', Y:'Yearly'};
 function maRtaState(v){
@@ -2138,6 +2160,8 @@ function maRtaLayout(read, heads, kind){
   const val = (r, i) => { const v = i < 0 ? '' : String(r[i] == null ? '' : r[i]).trim(); return /^[-–—]+$/.test(v) ? '' : v; };
   const num = (r, i) => { const v = val(r, i); if(!v) return null; const n = Number(v.replace(/[,₹\s]/g, '')); return isFinite(n) ? n : null; };
   const date = (r, i) => { const v = val(r, i); if(!v) return ''; const d = typeof impDate === 'function' ? impDate(v) : v; return d || ''; };
+  // CAMS's investor master also carries the bank the folio pays into.
+  const bank = {ac: H.indexOf('acno') !== C.folio ? H.indexOf('acno') : -1, name: H.indexOf('bankname'), branch: H.indexOf('branch'), ifsc: H.indexOf('ifsccode')};
   const details = r => {
     const cd = {};
     const put = (k, type, raw) => { if(!raw) return; const c = impCell(type, raw); if(!c.err && c.v !== '' && c.v !== null && c.v !== undefined) cd[k] = c.v; };
@@ -2152,16 +2176,25 @@ function maRtaLayout(read, heads, kind){
     if(/^\d{6}$/.test(pin)) cd.mailingZip = pin;
     const st = maRtaState(val(r, C.state)) || (cd.mailingZip ? maRtaStateForPin(cd.mailingZip) : '');
     if(st){ cd.mailingState = st; cd.mailingCountry = 'India'; }
+    put('dob', 'date', val(r, C.dob));
+    if(cams && bank.ac >= 0){
+      put('accNo', 'text', val(r, bank.ac).replace(/\s/g, ''));
+      put('bankName', 'text', val(r, bank.name));
+      put('branchName', 'text', val(r, bank.branch));
+      put('ifsc', 'text', val(r, bank.ifsc).toUpperCase());
+    }
     return cd;
   };
   const isTxn = has('txnNo') && (has('amount') || has('units'));
   const isSip = !isTxn && has('amount') && has('folio') && has('scheme') && (has('start') || has('freq')) && (has('trtype') || has('freq')) && !has('value');
-  const isAum = !isTxn && !isSip && has('folio') && has('scheme') && has('units') && (has('value') || has('nav')) && has('name');
+  const isAum = !isTxn && !isSip && has('folio') && (has('scheme') || has('code')) && has('units') && (has('value') || has('nav')) && has('name');
   const isMaster = !isTxn && !isSip && !isAum && has('folio') && has('name') && (has('pan') || has('email') || has('mobile') || C.addr.length) && !has('amount') && !has('units');
   if(!isTxn && !isSip && !isAum && !isMaster) return null;
   const code = cams ? '' : (isAum ? ' (MFSD203)' : isSip ? ' (MFSD230)' : isTxn ? ' (MFSD201)' : '');
+  const learnt = has('code') && has('scheme') ? maRtaLearn(read.rows.map(r=>[val(r, C.code).toUpperCase(), maTidy(val(r, C.scheme))])) : 0;
   if(isTxn) return {fmt: {id: 'rta_txn', label: rta + ' — Transaction report' + code}, rows: [], failed: 0, refused: true,
-    notes: ['This is a ' + rta + ' transaction report' + code + ' (' + read.rows.length + ' transactions). Transactions are not holdings, so they are not '
+    notes: [(learnt ? learnt + ' scheme name' + (learnt === 1 ? '' : 's') + ' learnt from it, for reports that give only the scheme code. ' : '')
+      + 'This is a ' + rta + ' transaction report' + code + ' (' + read.rows.length + ' transactions). Transactions are not holdings, so they are not '
       + 'added — that would count the same money again. Live AUM comes from the folio-wise AUM report (KFintech MFSD203, CAMS unit-balance / AUM report) '
       + 'and Live SIP from the SIP registration report (KFintech MFSD230, CAMS WBR49)']};
   // Folios BOSS already knows, so a file with no PAN still finds its client.
@@ -2175,6 +2208,7 @@ function maRtaLayout(read, heads, kind){
   } catch(e){ /* nothing uploaded yet */ }
   const rows = [], notes = [];
   let zero = 0, noName = 0;
+  const unnamedCodes = new Set();
   const left = {};
   let asOn = '';
   read.rows.forEach(r=>{
@@ -2184,10 +2218,21 @@ function maRtaLayout(read, heads, kind){
     if(!name){ noName++; return; }
     const cd = details(r);
     const pan = cd.pan || null;
-    const base = {client_name: name, pan, client_id: pan, cd, identifier: folio || null, security_name: maTidy(val(r, C.scheme)) || MA_UNNAMED_HOLDING};
+    let scheme = maTidy(val(r, C.scheme));
+    if(!scheme && has('code')){
+      const sc = val(r, C.code).toUpperCase();
+      scheme = maRtaNames()[sc] || '';
+      if(!scheme && sc){
+        const amc = MA_CAMS_AMC[(val(r, C.amc) || sc.replace(/\d.*$/, '')).toUpperCase()];
+        scheme = (amc ? amc + ' — ' : (rta + ' ')) + 'scheme ' + sc;
+        unnamedCodes.add(sc);
+      }
+    }
+    const base = {client_name: name, pan, client_id: pan, cd, identifier: folio || null, security_name: scheme || MA_UNNAMED_HOLDING};
     if(!pan && folio && folioOwner.get(folio)) base.cid = folioOwner.get(folio);
     if(isMaster){ rows.push({client_name: name, pan, cd, cid: base.cid, level: 'details'}); return; }
-    const extra = {format: 'rta_' + (isAum ? 'aum' : 'sip'), rta, folio, amc: val(r, C.amc), schemeCode: val(r, C.code), arn: val(r, C.arn)};
+    const extra = {format: 'rta_' + (isAum ? 'aum' : 'sip'), rta, folio, amc: val(r, C.amc), schemeCode: val(r, C.code).toUpperCase(), arn: val(r, C.arn),
+      codeOnly: !has('scheme') || undefined};
     Object.keys(extra).forEach(k=>{ if(!extra[k]) delete extra[k]; });
     if(isAum){
       const units = num(r, C.units), nav = num(r, C.nav);
@@ -2242,6 +2287,10 @@ function maRtaLayout(read, heads, kind){
     if(viaFolio) notes.push(viaFolio + ' SIP' + (viaFolio === 1 ? '' : 's') + ' matched to their client by folio number (the file carries no PAN)');
   }
   if(zero) notes.push(zero + ' folio' + (zero === 1 ? '' : 's') + ' with a zero balance left out');
+  if(learnt) notes.push(learnt + ' scheme name' + (learnt === 1 ? '' : 's') + ' learnt for reports that give only the code');
+  if(unnamedCodes.size) notes.push(unnamedCodes.size + ' scheme code' + (unnamedCodes.size === 1 ? '' : 's') + ' had no name in this file and none learnt yet, so '
+    + (unnamedCodes.size === 1 ? 'it is' : 'they are') + ' shown by AMC and code (e.g. “' + Array.from(unnamedCodes).slice(0, 3).join(', ')
+    + '”). and counted under Others. Upload a CAMS file that names its schemes (WBR2 transactions, WBR49 SIPs) and the names, and the Equity / Debt split, appear by themselves');
   if(noName) notes.push(noName + ' line' + (noName === 1 ? '' : 's') + ' with no investor name left out');
   return {fmt: {id: 'rta_' + (isAum ? 'aum' : 'sip'), label}, rows, failed: noName, kind: isAum ? 'aum' : 'sip', notes};
 }
@@ -2931,6 +2980,7 @@ async function maUploadAll(){
       }
     }
     const saved = results.filter(r=>r.ok);
+    if(!saved.length && results.some(r=>r.rta)){ maInvalidate(); await maSyncCrm({}); }
     if(saved.length){
       await logAudit('Import', batchId, 'Multi-asset files uploaded', saved.map(r=>({field: r.job.platform.name + ' · ' + r.job.platform.product
         + ' · ' + MA_KIND_LABEL[r.job.kind], oldValue: '', newValue: r.job.file.name + ' (v' + r.created.version + ', ' + r.created.rowsCount + ' rows)'})));
