@@ -111,16 +111,14 @@ suite(async t => {
       kfinAum: sum('aum', 'KFintech'), camsAum: sum('aum', 'CAMS'), kfinSip: sum('sip', 'KFintech'), camsSip: sum('sip', 'CAMS')};
   });
   try {
-  t.section('the upload page and the dashboard');
-  await t.step('the Dashboard has an upload button, and CAMS and KFintech are on the upload page', async () => {
-    await t.eval(() => navigate('dashboard'));
-    await t.page.waitForSelector('#dashUploadBook', {timeout: 8000});
-    await t.eval(() => document.getElementById('dashUploadBook').click());
+  t.section('the upload page');
+  await t.step('CAMS and KFintech are on the upload page', async () => {
+    await t.eval(() => maNav('upload'));
     await t.page.waitForSelector('input[data-ma="mf-kfintech:aum"]', {timeout: 8000});
     const has = await t.eval(() => ({cams: !!document.querySelector('input[data-ma="mf-cams:sip"]'), help: !!document.getElementById('maRtaHelp'),
-      dbf: (document.querySelector('input[data-ma="mf-cams:aum"]') || {}).accept || ''}));
-    if(!has.cams || !has.help || !/\.dbf/.test(has.dbf)) throw new Error(JSON.stringify(has));
-    return 'upload page reached from the dashboard';
+      dbf: (document.querySelector('input[data-ma="mf-cams:aum"]') || {}).accept || '', dash: (navigate('dashboard'), !!document.getElementById('dashUploadBook'))}));
+    if(!has.cams || !has.help || !/\.dbf/.test(has.dbf) || has.dash) throw new Error(JSON.stringify(has));
+    return 'CAMS and KFintech rows present; no upload button on the dashboard';
   });
 
   t.section('KFintech');

@@ -305,7 +305,7 @@ Routine AI changes are made in Setup, not in code (`ai-platform.js` on the serve
 
 ## CAMS and KFintech mailback reports → Dashboard AUM / SIP and the client book
 
-Setup → Platform Import Mapping → Upload files (also the **⬆ Upload AUM / SIP files** button on the Main Dashboard) has **MF · CAMS** and **MF · KFintech** rows. The registrars' reports go in exactly as they are mailed — KFintech's CSVs and CAMS's dBase (`.dbf`) files, up to 100 MB for CSV/DBF — and are recognised by their columns, not their file names (`maRtaLayout` in `public/multi-asset.js`; `.dbf` is read by `dbfSheets` in `index.html`).
+Setup → Platform Import Mapping → Upload files has **MF · CAMS** and **MF · KFintech** rows. The registrars' reports go in exactly as they are mailed — KFintech's CSVs and CAMS's dBase (`.dbf`) files, up to 100 MB for CSV/DBF — and are recognised by their columns, not their file names (`maRtaLayout` in `public/multi-asset.js`; `.dbf` is read by `dbfSheets` in `index.html`).
 
 | Report | What happens |
 |---|---|

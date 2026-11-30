@@ -41094,12 +41094,8 @@ function dashScopeBarHtml(){
   const sel = team.length ? `<select id="dashWho" onchange="window._dashWho=this.value; render()" style="width:auto;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card,#fff)" aria-label="Whose numbers">
       <option value="">Me and my team</option><option value="me" ${window._dashWho==='me'?'selected':''}>Only me</option>
       ${team.map(t=>`<option value="${esc(t.id)}" ${window._dashWho===t.id?'selected':''}>${esc(t.name)}${t.partnerLevel ? ' · ' + esc(t.partnerLevel) : ''} and their team</option>`).join('')}</select>` : '';
-  /* Where the AUM and SIP on this board come from: the platform and
-     registrar files (CAMS, KFintech, NJ, Finowise…), one press away. */
-  const up = typeof maCanUpload === 'function' && maCanUpload()
-    ? `<button class="btn sm" id="dashUploadBook" onclick="maNav('upload')" title="AUM and SIP files from CAMS, KFintech and every platform — they feed Live AUM, Live SIP and the client count">⬆ Upload AUM / SIP files</button>` : '';
   return `<div class="row between" id="dashScope" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
-    <span class="small-note" style="margin:0">Showing <b>${esc(what)}</b>, by your access and reporting line.</span><div class="row" style="gap:8px">${sel}${up}</div></div>`;
+    <span class="small-note" style="margin:0">Showing <b>${esc(what)}</b>, by your access and reporting line.</span>${sel}</div>`;
 }
 function viewDashboard(){
   if(window._dashWho && window._dashWho!=='me' && !dashTeamPeople().some(t=>t.id===window._dashWho)) window._dashWho = '';
