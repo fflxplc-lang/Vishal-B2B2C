@@ -313,7 +313,7 @@ suite(async t => {
   });
 
   await t.step('Review report: the review workbook opens for Mehta, as the asset management system draws it', async () => {
-    await t.eval(id => { ReviewReport.open(id); }, ids.mehta);
+    await t.eval(id => { ReviewReport.open(id, 'individual'); }, ids.mehta);
     let r = null;
     for(let i = 0; i < 60; i++){
       await t.wait(250);

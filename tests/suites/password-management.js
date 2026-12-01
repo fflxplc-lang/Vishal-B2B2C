@@ -114,7 +114,7 @@ suite({mail: true}, async t => {
     const r = await t.eval(async ()=>{
       navigate('profile');
       await new Promise(z=>setTimeout(z, 300));
-      const b = [...document.querySelectorAll('button')].find(x=>/^change password$/i.test(x.textContent.trim()));
+      const b = [...document.querySelectorAll('button')].find(x=>x.textContent.trim() === 'Change password');
       if(!b) return {err: 'no Change password button on the profile'};
       b.click();
       await new Promise(z=>setTimeout(z, 150));

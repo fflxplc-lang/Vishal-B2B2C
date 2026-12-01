@@ -118,8 +118,10 @@ suite(async t => {
       throw new Error('the panel offers: ' + r.panel.join(' | '));
     if(r.row.some(x=>/^←/.test(x)))
       throw new Error('a step backward is still offered: ' + r.row.join(' | '));
-    if(r.row.length !== 1)
-      throw new Error('the stage offers ' + r.row.length + ' actions: ' + r.row.join(' | '));
+    /* Skip is on every LMS stage now (changes 15-11-2026) and is not a way forward through the plan. */
+    const forward = r.row.filter(x=>!/^Skip/.test(x));
+    if(forward.length !== 1)
+      throw new Error('the stage offers ' + forward.length + ' actions: ' + r.row.join(' | '));
     if(!/approval/i.test(r.row[0]))
       throw new Error('the one action is not the next one: ' + r.row[0]);
     return 'panel: ' + r.panel.join(', ') + ' · stage: ' + r.row.join(', ');

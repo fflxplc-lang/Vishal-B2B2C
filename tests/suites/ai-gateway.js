@@ -115,12 +115,13 @@ suite(async t => {
     if(!r.json.tried.some(x => x.id === 'openai' && /500/.test(x.why))) throw new Error(JSON.stringify(r.json.tried));
     return 'answered by ' + r.json.connector + ' after ' + r.json.tried.map(x=>x.id).join(',');
   });
-  await t.step('when every model fails, the error names each one', async () => {
+  await t.step('when every model fails, BOSS answers itself and lists each model it tried', async () => {
     fail.own = true;
     const r = await ask(t, 'anything');
     fail.own = false;
-    if(r.status !== 502 || !/Other model|Claude|BOSS AI/.test(r.json.message)) throw new Error(r.status + ' ' + JSON.stringify(r.json));
-    return r.json.message.slice(0, 100);
+    if(r.status !== 200 || !r.json.ok || !r.json.builtin || r.json.connector !== 'builtin' || !r.json.text) throw new Error(r.status + ' ' + JSON.stringify(r.json));
+    if(!/Other model|Claude|BOSS AI/.test(r.json.why || '') || !r.json.tried.length) throw new Error('why/tried: ' + JSON.stringify(r.json));
+    return 'built-in answer after ' + r.json.tried.map(x => x.id).join(',');
   });
   await t.step('a disabled active model is skipped at the moment of the call', async () => {
     fail.pub = false;

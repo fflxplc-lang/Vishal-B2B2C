@@ -67,9 +67,18 @@ follow their own role and scope:
 | Branch | Their branch |
 | Own | Themselves |
 
+An employee can hold more than one scope at once (for example "team,branch").
+They then see what each scope gives them, added together.
+
 On Team, Branch and Own scope, an employee also gets the records of every
 partner they are the assigned RM of (PMS `assignedTo`). That is their support
-responsibility. Company Ops staff are usually on "Everyone".
+responsibility.
+
+Operations staff see their whole branch: that includes records whose own
+branch field is blank but whose client belongs to the branch. "Operations"
+means the departments listed in the setting `access.opsDepartments` (default
+`Operations`). The setting `access.opsBranchWide` switches this off. Both
+settings came from FINOWISE (1 Dec 2026).
 
 ## How a record is "in reach"
 

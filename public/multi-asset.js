@@ -36,27 +36,28 @@
    runs until BOSS calls it.
    ===================================================================== */
 
-const MA_PRODUCTS = ['MF','Stocks','PMS','AIF','Bonds','LAS','Other'];
-const MA_PRODUCT_LABEL = {MF:'Mutual Funds', Stocks:'Stocks', PMS:'PMS', AIF:'AIF', Bonds:'Bonds',
+const MA_PRODUCTS = ['MF','Stocks','PMS','AIF','Bonds','Insurance','LAS','Other'];
+const MA_PRODUCT_LABEL = {MF:'Mutual Funds', Stocks:'Stocks', PMS:'PMS', AIF:'AIF', Bonds:'Bonds', Insurance:'Insurance (ULIP / life policies)',
   LAS:'LAS (loans against securities)', Other:'Other'};
 const MA_LOANS = 'LAS';
 const MA_UNASSIGNED = 'Unassigned';
 /* The platforms from the firm's Multi Asset System Workflow sheet. More
    are added from the Upload page and kept in config. */
 const MA_DEFAULT_PLATFORMS = [
-  ['MF', ['Finowise','Freedomlifex','NJ','Anand Rathi','CAMS','KFintech']],
+  ['MF', ['Finowise','Freedomlifex','NJ','Anand Rathi','Motilal Oswal','CAMS','KFintech']],
   ['Stocks', ['Motilal Oswal','Omni Science','Piper Serica','Philip Capital']],
   ['PMS', ['NJ','Omni Science','AMETRA']],
   ['AIF', ['Piper Serica']],
   ['Bonds', ['Philip Capital']],
+  ['Insurance', ['Bajaj Life']],
   ['LAS', ['Volt Money']],
   ['Other', ['GIFT CITY']],
 ];
 /* The asset class a row takes when its file gives none that is recognised. */
-const MA_DEFAULT_ASSET = {MF:'Mutual Fund', Stocks:'Equity', PMS:'PMS', AIF:'AIF', Bonds:'Debt', LAS:'Loan', Other:'Other'};
-const MA_HOLDING_FIELDS = ['client_id','asset_class','category','security_name','isin','identifier','quantity',
-  'avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr','as_of','start_date','end_date','level'];
-const MA_SIP_FIELDS = ['client_id','asset_class','security_name','isin','identifier','sip_amount','monthly_amount',
+const MA_DEFAULT_ASSET = {MF:'Mutual Fund', Stocks:'Equity', PMS:'PMS', AIF:'AIF', Bonds:'Debt', Insurance:'Insurance', LAS:'Loan', Other:'Other'};
+const MA_HOLDING_FIELDS = ['dup_ok','client_id','asset_class','category','security_name','isin','identifier','quantity',
+  'avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr','as_of','start_date','end_date','level','portfolio_xirr'];
+const MA_SIP_FIELDS = ['dup_ok','client_id','asset_class','security_name','isin','identifier','sip_amount','monthly_amount',
   'frequency','sip_day','start_date','end_date','status','live','as_of'];
 const MA_NUMERIC = new Set(['quantity','avg_cost','invested','current_price','current_value','gain_loss','return_pct',
   'xirr','sip_amount','monthly_amount']);
@@ -330,8 +331,12 @@ const MaExtract = (function(){
       });
       const hasName = P.nameFields.some(f=>used.has(f));
       const hasAmount = P.amountFields.some(f=>used.has(f));
-      const sipLike = !STRICT || P !== PROFILES.sip || used.has('frequency') || used.has('sip_day')
-        || row.some(c=>/\bsip\b/.test(norm(c)));
+      const saysSip = used.has('frequency') || used.has('sip_day') || row.some(c=>/\bsip\b|instal/.test(norm(c)));
+      /* A holdings table (current value, units, NAV) whose only "amount" is
+         the money invested is not a list of SIPs: read as one, every holding
+         became a SIP of its invested amount (NJ, 19-11-2026). */
+      const holdingLike = row.some(c=>/current value|market value|no of unit|bal units|^units$|^nav$|cur nav/.test(norm(c)));
+      const sipLike = P !== PROFILES.sip || saysSip || (!STRICT && !holdingLike);
       if(hasName && hasAmount && sipLike && Object.keys(mapping).length >= 2
          && (!best || Object.keys(mapping).length > Object.keys(best.mapping).length)){
         best = {index: idx, mapping};
@@ -879,16 +884,24 @@ const MaStatements = (function(){
 /* =====================================================================
    THE PLATFORMS, THE UPLOADS AND THEIR ROWS
    ===================================================================== */
-function maPlatforms(){
+function maPlatforms(opts){
+  if(typeof itSyncCategories === 'function') itSyncCategories();
+  const all = maPlatformsAll();
+  if(opts && opts.all) return all;
+  /* A platform, or a whole category, switched off in Setup › Import templates leaves the upload pages; its data stays. */
+  return all.filter(p=>!p.inactive && (typeof itCategoryActive !== 'function' || itCategoryActive(p.product)));
+}
+function maPlatformsAll(){
   const cfg = (typeof DB !== 'undefined' && DB.config && DB.config.assetPlatforms) || null;
-  /* The two registrars are always offered for mutual funds, also on a list
-     the firm has already edited. */
-  if(Array.isArray(cfg) && cfg.length) return cfg.concat(['CAMS', 'KFintech']
-    .filter(n=>!cfg.some(p=>p.product === 'MF' && maKey(p.name) === maKey(n)))
-    .map(name=>({id: maKey('MF ' + name).replace(/\s+/g, '-'), name, product: 'MF'})));
+
   const out = [];
   MA_DEFAULT_PLATFORMS.forEach(([product, names])=>names.forEach(name=>out.push({id: maKey(product + ' ' + name).replace(/\s+/g, '-'), name, product})));
-  return out;
+  if(!(Array.isArray(cfg) && cfg.length)) return out;
+  /* A platform list saved from the Upload page is the defaults plus what the firm added (nothing
+     can be removed), so a default it lacks was added to BOSS later — Mutual Funds · Motilal Oswal
+     (25-11-2026) — and is shown after the saved ones. */
+  const have = new Set(cfg.map(p=>p && p.id));
+  return cfg.concat(out.filter(p=>!have.has(p.id)));
 }
 function maUploads(){ return (DB.assetUploads || []).filter(u=>u && !u.deletedAt); }
 function maRowsOf(u){ const v = DB[maRowsKey(u.id)]; return Array.isArray(v) ? v : []; }
@@ -967,6 +980,11 @@ function maResolver(allRows){
        no scheme rows exist for that client + category + platform;
      · a SIP is the same rule as a holding.
    ===================================================================== */
+/* A scheme's name without the words platforms spell differently. */
+function maSchemeKey(n){
+  return maKey(String(n || '').toLowerCase().replace(/\(\s*sip[^)]*\)/g, ' ').replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\b(fund|scheme|plan|option|reg|regular|dir|direct|gr|growth|idcw|div|dividend|payout|reinvestment|the|of|and)\b/g, ' ')).replace(/\s+/g, '');
+}
 function maState(){
   const c = MA.cache;
   if(c && c.uploadsRef === DB.assetUploads && c.clientsRef === DB.clients && c.nUp === (DB.assetUploads || []).length
@@ -1001,8 +1019,21 @@ function maState(){
   const scopeKey = r => r._c.ck + '|' + r.product + '|' + r.platform_key;
   const withDetail = new Set(detail.map(scopeKey));
   const summary = newest(holdRows.filter(r=>r.level === 'summary'), scopeKey).filter(r=>!withDetail.has(scopeKey(r)) && !r.removed);
-  const holdings = detail.concat(summary);
-  const sips = newest(sipRows, idKey).filter(r=>!r.removed);
+  /* The same holding or SIP written two ways — one file gave the ISIN and
+     "Multi - Asset … Regular Plan - Growth Option", another no ISIN and
+     "Multi Asset … Reg Plan Gr" — on the same folio is one, not two: the
+     newest stands. A SIP is the same only with the same start and amount
+     too, because one folio can carry two SIPs in a scheme (17-11-2026). */
+  const sameAs = (rows, extra) => {
+    const best = new Map();
+    /* A row imported as a duplicate on purpose ("Import duplicate rows too") is its own entry. */
+    const keyOf = r => { if(r.dup_ok) return null; const f = maKey(r.identifier); if(!f) return null; const n = maSchemeKey(r.security_name); if(!n) return null;
+      return r._c.ck + '|' + r.product + '|' + f + '|' + n + (extra ? '|' + extra(r) : ''); };
+    rows.forEach(r=>{ const k = keyOf(r); if(k === null) return; const s = r._u.seq || 0; if(!best.has(k) || s > best.get(k).s) best.set(k, {s, r}); });
+    return rows.filter(r=>{ const k = keyOf(r); return k === null || best.get(k).r === r; });
+  };
+  const holdings = sameAs(detail).concat(summary);
+  const sips = sameAs(newest(sipRows, idKey).filter(r=>!r.removed), r=>String(r.start_date || '') + '|' + String(r.sip_amount || ''));
   const cur = new Set(holdings.concat(sips).map(r=>r._u.id));
   MA.cache = {uploadsRef: DB.assetUploads, clientsRef: DB.clients, nUp: (DB.assetUploads || []).length,
     nCl: (DB.clients || []).length, at: Date.now(), all, holdings, sips, currentUploads: cur};
@@ -1031,12 +1062,23 @@ function maSums(holdings, sips){
   const inv = holdings.filter(h=>h.product !== MA_LOANS), loans = holdings.filter(h=>h.product === MA_LOANS);
   const t = {holdings: inv.length, invested: 0, current_value: 0, gain_loss: 0, as_of: '', xirrW: 0, xirrBase: 0,
     loans: 0, loan_rows: loans.length, sips: sips.length, live_sips: 0, sip_monthly: 0};
+  /* A report that states no gain per holding (NJ's valuation report, for
+     one) still has one: current value less invested. And a report that
+     states the portfolio's own return on its total line is taken at its
+     word for its holdings, rather than averaged from the schemes' returns
+     (17-11-2026: ₹7,82,065 of gain showed as ₹0, and 10.44% as 11.39%). */
+  const byReport = new Map();
   inv.forEach(h=>{
-    t.invested += h.invested || 0; t.current_value += h.current_value || 0; t.gain_loss += h.gain_loss || 0;
+    t.invested += h.invested || 0; t.current_value += h.current_value || 0;
+    t.gain_loss += (h.gain_loss !== null && h.gain_loss !== undefined && h.gain_loss !== '') ? (Number(h.gain_loss) || 0)
+      : (h.current_value !== null && h.current_value !== undefined && h.invested !== null && h.invested !== undefined ? (h.current_value || 0) - (h.invested || 0) : 0);
     const d = h.as_of || (h._u && h._u.snapshotDate) || '';
     if(/^\d{4}-\d{2}-\d{2}$/.test(d) && d > t.as_of) t.as_of = d;
-    if(h.xirr !== null && h.xirr !== undefined){ t.xirrW += h.xirr * (h.current_value || 0); t.xirrBase += h.current_value || 0; }
+    if(h.portfolio_xirr !== null && h.portfolio_xirr !== undefined && h._u){
+      const g = byReport.get(h._u.id) || {x: h.portfolio_xirr, base: 0}; g.base += h.current_value || 0; byReport.set(h._u.id, g);
+    } else if(h.xirr !== null && h.xirr !== undefined){ t.xirrW += h.xirr * (h.current_value || 0); t.xirrBase += h.current_value || 0; }
   });
+  byReport.forEach(g=>{ t.xirrW += g.x * g.base; t.xirrBase += g.base; });
   loans.forEach(h=>{ t.loans += h.current_value || 0; });
   sips.forEach(s=>{ if(s.live){ t.live_sips++; t.sip_monthly += s.monthly_amount || 0; } });
   t.xirr = t.xirrBase ? t.xirrW / t.xirrBase : null;
@@ -1207,6 +1249,15 @@ async function maCreateUpload(body){
 
 /* Removing an upload. Its rows go with it, and whatever it had replaced
    is what the screens show again. */
+/* The import history keeps its line for a removed upload, marked removed (who and when), so the
+   client's page stops listing it and the record of what happened stays (24-11-2026). */
+async function maMarkHistoryRemoved(ids){
+  const set = new Set(ids), at = new Date().toISOString();
+  let n = 0;
+  (DB.importHistory || []).forEach(h=>{ if(h && h.uploadId && set.has(h.uploadId) && !h.uploadRemovedAt){ h.uploadRemovedAt = at; h.uploadRemovedBy = currentUser; n++; } });
+  if(n) await save('importHistory');
+  return n;
+}
 async function maRemoveUpload(id){
   if(!maCanUpload()){ alert('You do not have permission to remove uploads.'); return; }
   const u = (DB.assetUploads || []).find(x=>x.id === id);
@@ -1217,6 +1268,7 @@ async function maRemoveUpload(id){
       : 'It is not the version in use, so nothing on the screens changes.') + '\n\nThis cannot be undone.')) return;
   DB.assetUploads = (DB.assetUploads || []).filter(x=>x.id !== id);
   await save('assetUploads');
+  await maMarkHistoryRemoved([id]);
   delete DB[maRowsKey(id)];
   await sdel(maRowsKey(id));
   if(u.hasFile) await sdel(maFileKey(id));
@@ -1251,6 +1303,7 @@ async function maResetAll(){
   try {
     DB.assetUploads = [];
     await save('assetUploads');
+    await maMarkHistoryRemoved(ups.map(u=>u.id));
     for(const u of ups){ delete DB[maRowsKey(u.id)]; await sdel(maRowsKey(u.id)); if(u.hasFile) await sdel(maFileKey(u.id)); }
     DB.platformHoldings = []; DB.platformSips = [];
     await save('platformHoldings'); await save('platformSips');
@@ -1298,9 +1351,38 @@ function maLegacyPlatformId(name){
   const p = (typeof IMPORT_PLATFORMS !== 'undefined' ? IMPORT_PLATFORMS : []).find(x=>maKey(x.label) === maKey(name));
   return p ? p.id : null;
 }
+/* ONLY WHAT THE CHANGE TOUCHED (25-11-2026). Reported: importing one client's Motilal Oswal
+   statement stopped on "This save would permanently remove 31 records from platformHoldings".
+   This rebuilt every client's portfolio lines from the upload rows this browser holds, and a line
+   whose upload's rows were not in hand (uploaded by a colleague after this page loaded, or not
+   fetched) came out as nothing — so saving it deleted other clients' lines. Now:
+     · the rows of every upload are fetched first (maLoadRows: only the ones not yet held);
+     · a change for one client (Client-Wise Import, a hand edit, deleting a client's imported
+       data) rebuilds that client's lines only — opts.clientIds — and an upload rebuilds the
+       clients it holds — opts.uploadIds; every other client's lines are left exactly as they are;
+     · a line is dropped only when its upload is gone or that upload's rows, in hand, no longer
+       give it — never because the rows were not loaded. */
 async function maSyncCrm(opts){
   opts = opts || {};
+  try { if(typeof maLoadRows === 'function') await maLoadRows(); } catch(e){}
+  maInvalidate();
   const s = maState();
+  let scope = null;
+  if(Array.isArray(opts.clientIds) && opts.clientIds.length) scope = new Set(opts.clientIds.filter(Boolean));
+  if(Array.isArray(opts.uploadIds) && opts.uploadIds.length){
+    const ids = new Set(opts.uploadIds);
+    scope = scope || new Set();
+    s.all.forEach(r=>{ if(r._u && ids.has(r._u.id) && r._c.clientId) scope.add(r._c.clientId); });
+  }
+  const inScope = h => !scope || scope.has(h.clientId);
+  const rowsUnknown = id => { const u = (DB.assetUploads || []).find(x=>x && x.id === id); if(!u || u.deletedAt) return false;
+    const v = DB[maRowsKey(id)]; return !(Array.isArray(v) && v.length); };
+  const keepOld = (fresh, old) => {
+    const out = fresh.filter(inScope);
+    const have = new Set(out.map(x=>x.key));
+    old.forEach((h, k)=>{ if(have.has(k)) return; if(!inScope(h) || rowsUnknown(h.batchId)){ out.push(h); have.add(k); } });
+    return out;
+  };
   const now = new Date().toISOString();
   const latestAt = new Map();          // clientId|legacyPlatform → newest upload time for MF
   const stamp = (cid, plat, at) => { const k = cid + '|' + plat; if(!latestAt.has(k) || at > latestAt.get(k)) latestAt.set(k, at); };
@@ -1385,7 +1467,7 @@ async function maSyncCrm(opts){
   /* ---- the wizard's lines for the same client and platform ---- */
   let shadowChanged = false;
   const shade = list => list.forEach(h=>{
-    if(!h || h.source === 'multiasset' || !h.clientId) return;
+    if(!h || h.source === 'multiasset' || !h.clientId || !inScope(h)) return;
     const beaten = maWins(h.clientId, h.platform);
     if(beaten && !h.deletedAt){ h.deletedAt = now; h.maShadowed = true; shadowChanged = true; }
     else if(!beaten && h.maShadowed){ delete h.deletedAt; delete h.maShadowed; shadowChanged = true; }
@@ -1479,7 +1561,7 @@ function maClientsTable(holdings, sips, opts){
       {t: 'Gain', r: 1}, {t: 'XIRR', r: 1}, {t: 'Monthly SIP', r: 1}, {t: 'Loans', r: 1}],
       shown.map(r=>{
         const one = (r.h[0] || r.s[0])._c;
-        return `<tr class="row-clickable" onclick="maOpenClient('${esc(r.key)}')"><td><b>${esc(r.label)}</b>${one.pan ? `<div class="small-note" style="margin:2px 0 0">${esc(bossMaskSafe(one.pan))}</div>` : ''}</td>
+        return `<tr class="row-clickable" onclick="maOpenClient('${jsq(r.key)}')"><td><b>${esc(r.label)}</b>${one.pan ? `<div class="small-note" style="margin:2px 0 0">${esc(bossMaskSafe(one.pan))}</div>` : ''}</td>
         <td>${one.clientId ? '<span class="badge ok">Matched</span>' : '<span class="badge muted">Not in BOSS</span>'}</td>
         <td>${r.products.map(p=>`<span class="ma-chip">${esc(p)}</span>`).join('')}</td>
         <td class="small-note">${esc(r.platformNames.join(', '))}</td>
@@ -1519,12 +1601,12 @@ function maHomePage(){
         {label: 'Download Excel', icon: '⤓', onclick: "maExportXlsx({}, 'All clients')"}]})}
     ${maKpis(t)}
     <div class="section-title">Categories</div>
-    <div class="ma-cards">${products.map(p=>`<div class="ma-card" onclick="maGo({page:'scope', product:'${esc(p.key)}'})">
+    <div class="ma-cards">${products.map(p=>`<div class="ma-card" onclick="maGo({page:'scope', product:'${jsq(p.key)}'})">
       <div class="t">${esc(MA_PRODUCT_LABEL[p.key] || p.key)}</div>
       <div class="v">${money(p.key === MA_LOANS ? p.loanValue : p.current_value)}</div>
       <div class="d">${p.clients} client${p.clients === 1 ? '' : 's'} · ${p.platforms} platform${p.platforms === 1 ? '' : 's'}${p.sip_monthly ? ' · SIP ' + money(p.sip_monthly) + '/mo' : ''}${p.key === MA_LOANS ? ' · not in AUM' : ''}</div></div>`).join('')}</div>
     <div class="section-title">Platforms</div>
-    <div class="ma-cards">${plats.map(p=>`<div class="ma-card" onclick="maGo({page:'scope', platform:'${esc(p.label)}'})">
+    <div class="ma-cards">${plats.map(p=>`<div class="ma-card" onclick="maGo({page:'scope', platform:'${jsq(p.label)}'})">
       <div class="t">${esc(p.label)}</div><div class="v">${money(p.current_value || p.loanValue)}</div>
       <div class="d">${p.products.join(', ')} · ${p.clients} client${p.clients === 1 ? '' : 's'}${p.loanValue ? (p.current_value ? ' · loans ' + money(p.loanValue) : ' · loans, not in AUM') : ''}</div></div>`).join('')}</div>
     <div class="card">${maAllocHtml(v.holdings, t.current_value)}</div>
@@ -1557,7 +1639,7 @@ function maScopePage(r){
     ${split.length ? `<div class="card"><div class="section-title" style="margin-top:0">${r.platform ? 'By category' : 'By platform'}</div>
       ${repTable([{t: r.platform ? 'Category' : 'Platform'}, {t: 'Clients', r: 1}, {t: 'Invested', r: 1}, {t: 'Current value', r: 1}, {t: 'Gain', r: 1},
         {t: 'XIRR', r: 1}, {t: 'Monthly SIP', r: 1}, {t: 'Loans', r: 1}],
-        split.map(g=>`<tr class="row-clickable" onclick="maGo({page:'scope', platform:'${esc(r.platform || g.label)}', product:'${esc(r.product || g.key)}'})">
+        split.map(g=>`<tr class="row-clickable" onclick="maGo({page:'scope', platform:'${jsq(r.platform || g.label)}', product:'${jsq(r.product || g.key)}'})">
           <td><b>${esc(g.label)}</b></td><td class="se-r">${g.clients}</td><td class="se-r">${money(g.invested)}</td><td class="se-r">${money(g.current_value)}</td>
           <td class="se-r">${money(g.gain_loss)}</td><td class="se-r">${maPct(g.xirr)}</td><td class="se-r">${g.sip_monthly ? money(g.sip_monthly) : '—'}</td>
           <td class="se-r">${g.loanValue ? money(g.loanValue) : '—'}</td></tr>`))}</div>` : ''}
@@ -1618,8 +1700,8 @@ function maHoldingsTable(rows, opts){
       <td class="se-r">${r.quantity === null || r.quantity === undefined ? '—' : maRound(r.quantity, 3).toLocaleString(numberLocale())}</td>
       <td class="se-r">${maMoney(r.invested)}</td><td class="se-r">${maMoney(r.current_value)}</td>
       <td class="se-r ${(r.gain_loss || 0) < 0 ? 'md-down' : ''}">${maMoney(r.gain_loss)}</td><td class="se-r">${maPct(r.return_pct)}</td><td class="se-r">${maPct(r.xirr)}</td>
-      ${opts.editable ? `<td><div class="row" style="gap:4px;flex-wrap:nowrap"><button class="btn ghost sm" onclick="maOpenEdit('${esc(opts.clientId)}','aum','${esc(maRowRef(r))}')">Edit</button>
-        <button class="btn ghost sm" style="color:var(--danger)" onclick="maRemoveHolding('${esc(opts.clientId)}','${esc(maRowRef(r))}')">Remove</button></div></td>` : ''}</tr>`),
+      ${opts.editable ? `<td><div class="row" style="gap:4px;flex-wrap:nowrap"><button class="btn ghost sm" onclick="maOpenEdit('${jsq(opts.clientId)}','aum','${jsq(maRowRef(r))}')">Edit</button>
+        <button class="btn ghost sm" style="color:var(--danger)" onclick="maRemoveHolding('${jsq(opts.clientId)}','${jsq(maRowRef(r))}')">Remove</button></div></td>` : ''}</tr>`),
     'No holdings.');
 }
 function maRowRef(r){ return r._u.id + ':' + maRowsOf(r._u).indexOf(r); }
@@ -1633,13 +1715,13 @@ function maSipTable(rows, opts){
   opts = opts || {};
   return repTable([opts.noClient ? null : {t: 'Client'}, {t: 'Platform'}, {t: 'Category'}, {t: 'Scheme'}, {t: 'SIP amount', r: 1}, {t: 'Frequency'},
       {t: 'Monthly', r: 1}, {t: 'SIP day', r: 1}, {t: 'Start'}, {t: 'End'}, {t: 'Status'}, opts.editable ? {t: ''} : null].filter(Boolean),
-    rows.map(r=>`<tr class="row-clickable" onclick="maOpenSip('${esc(maSipId(r))}')">${opts.noClient ? '' : `<td><b>${esc(r._c.name)}</b></td>`}
+    rows.map(r=>`<tr class="row-clickable" onclick="maOpenSip('${jsq(maSipId(r))}')">${opts.noClient ? '' : `<td><b>${esc(r._c.name)}</b></td>`}
       <td>${esc(r.platform)}</td><td>${esc(r.product)}</td><td>${esc(r.security_name || '—')}${r.identifier ? `<div class="small-note" style="margin:2px 0 0">${esc(r.identifier)}</div>` : ''}</td>
       <td class="se-r">${maMoney(r.sip_amount)}</td><td>${esc(r.frequency || '—')}</td><td class="se-r">${maMoney(r.monthly_amount)}</td>
       <td class="se-r">${r.sip_day || '—'}</td><td>${maDate(r.start_date)}</td><td>${maDate(r.end_date)}</td>
       <td>${r.live ? `<span class="badge ok">${esc(r.status || 'Active')}</span>` : `<span class="badge muted">${esc(r.status || 'Ended')}</span>`}</td>
-      ${opts.editable ? `<td onclick="event.stopPropagation()"><div class="row" style="gap:4px;flex-wrap:nowrap"><button class="btn ghost sm" onclick="maOpenEdit('${esc(opts.clientId)}','sip','${esc(maRowRef(r))}')">Edit</button>
-        <button class="btn ghost sm" style="color:var(--danger)" onclick="maRemoveHolding('${esc(opts.clientId)}','${esc(maRowRef(r))}')">Remove</button></div></td>` : ''}</tr>`),
+      ${opts.editable ? `<td onclick="event.stopPropagation()"><div class="row" style="gap:4px;flex-wrap:nowrap"><button class="btn ghost sm" onclick="maOpenEdit('${jsq(opts.clientId)}','sip','${jsq(maRowRef(r))}')">Edit</button>
+        <button class="btn ghost sm" style="color:var(--danger)" onclick="maRemoveHolding('${jsq(opts.clientId)}','${jsq(maRowRef(r))}')">Remove</button></div></td>` : ''}</tr>`),
     'No SIPs.');
 }
 
@@ -1750,11 +1832,11 @@ function maHistoryTable(list, opts){
     list.map(u=>`<tr><td>${esc(fmtDate(u.at))}<div class="small-note" style="margin:2px 0 0">${esc(teamName(u.by))}</div></td>
       <td>${u.uploadType === 'client' ? 'Client Wise<div class="small-note" style="margin:2px 0 0">' + esc(u.clientName) + '</div>' : 'Platform Wise'}</td>
       <td>${esc(u.platform)}</td><td>${esc(u.product)} · ${MA_KIND_LABEL[u.kind]}</td>
-      <td class="small-note">${u.hasFile ? `<a class="cell-link" href="javascript:void(0)" onclick="maDownloadOriginal('${esc(u.id)}')">${esc(u.file)}</a>` : esc(u.file)}
+      <td class="small-note">${u.hasFile ? `<a class="cell-link" href="javascript:void(0)" onclick="maDownloadOriginal('${jsq(u.id)}')">${esc(u.file)}</a>` : esc(u.file)}
         ${u.notes ? `<div>${esc(u.notes)}</div>` : ''}${u.unmatched && u.unmatched.length ? `<div>Not in BOSS: ${esc(u.unmatched.slice(0, 6).join(', '))}${u.unmatched.length > 6 ? ' and ' + (u.unmatched.length - 6) + ' more' : ''}</div>` : ''}</td>
       <td>v${u.version}</td><td>${maDate(u.snapshotDate)}</td><td class="se-r">${u.rowsCount}</td><td class="se-r">${u.clientsCount}</td>
       <td>${cur.has(u.id) ? '<span class="badge ok">In use</span>' : '<span class="badge muted">Earlier</span>'}</td>
-      ${mayRemove ? `<td><button class="btn sm ghost" onclick="maRemoveUpload('${esc(u.id)}')">Remove</button></td>` : ''}</tr>`),
+      ${mayRemove ? `<td><button class="btn sm ghost" onclick="maRemoveUpload('${jsq(u.id)}')">Remove</button></td>` : ''}</tr>`),
     opts.empty || 'No uploads yet.');
 }
 function viewAssetUpload(){
@@ -1822,10 +1904,10 @@ function viewAssetUpload(){
         const last = [la, ls].filter(Boolean).sort((a, b)=>(b.seq || 0) - (a.seq || 0))[0];
         const fileCell = kind => `<input type="file" accept=".xlsx,.xls,.csv,.pdf,.dbf,.txt" data-ma="${esc(p.id)}:${kind}" onchange="maPick(this)" ${MA.busy ? 'disabled' : ''}>
           ${MA.picked[p.id + ':' + kind] ? `<div class="small-note" style="margin:2px 0 0">${esc(MA.picked[p.id + ':' + kind].name)}</div>` : ''}
-          <div class="ma-tpl"><a href="javascript:void 0" data-tpl="${esc(p.id)}:${kind}" onclick="maDownloadTemplate('${esc(p.id)}', '${kind}')"
+          <div class="ma-tpl"><a href="javascript:void 0" data-tpl="${esc(p.id)}:${kind}" onclick="maDownloadTemplate('${jsq(p.id)}', '${kind}')"
             title="An Excel sheet laid out as this file should be, with sample rows and a guide to every column">⬇ Sample template</a>${
             kind === 'aum' && maKey(p.product + ' ' + p.name) === 'mf nj' ? ` · <a href="javascript:void 0" data-tpl="${esc(p.id)}:folio"
-            onclick="maDownloadTemplate('${esc(p.id)}', 'aum', 'nj_folio')" title="NJ's Folio Detail report fills in the client records; it goes in this same AUM column">Folio Detail</a>` : ''}</div>`;
+            onclick="maDownloadTemplate('${jsq(p.id)}', 'aum', 'nj_folio')" title="NJ's Folio Detail report fills in the client records; it goes in this same AUM column">Folio Detail</a>` : ''}</div>`;
         return `<tr><td>${esc(p.product)}</td><td><b>${esc(p.name)}</b></td><td>${fileCell('aum')}</td><td>${fileCell('sip')}</td>
           <td class="small-note">${last ? 'v' + last.version + ' · ' + esc(fmtDate(last.at)) + ' · data as of ' + maDate(last.snapshotDate) : '—'}</td></tr>`;
       }).join('')}</tbody></table></div>
@@ -1922,7 +2004,7 @@ function maLegacyImportsHtml(){
       <td>${esc(typeof impPlatformLabel === 'function' ? impPlatformLabel(x.b.platform) : x.b.platform)} · ${esc(x.b.report || '')}</td><td class="small-note">${esc(x.b.file || '')}</td>
       <td class="se-r">${x.h.length}</td><td class="se-r">${x.s.length}</td>
       <td class="se-r">${money(x.h.filter(h=>!h.deletedAt).reduce((n, h)=>n + (Number(h.current) || 0), 0) + x.s.filter(v=>!v.deletedAt).reduce((n, v)=>n + (Number(v.monthlyAmount || v.amount) || 0), 0))}</td>
-      ${may ? `<td><button class="btn sm ghost" onclick="maRemoveLegacyBatch('${esc(x.b.id)}')">Delete</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+      ${may ? `<td><button class="btn sm ghost" onclick="maRemoveLegacyBatch('${jsq(x.b.id)}')">Delete</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 async function maRemoveLegacyBatch(id){
   if(!maCanUpload()){ alert('You do not have permission to delete imported data.'); return; }
@@ -1961,7 +2043,7 @@ async function maAddPlatform(){
   const name = maTidy((document.getElementById('maNewPlatform') || {}).value).slice(0, 80);
   const product = (document.getElementById('maNewProduct') || {}).value;
   if(!name){ alert('Enter the platform name.'); return; }
-  const list = maPlatforms().slice();
+  const list = maPlatforms({all: true}).slice();
   if(list.some(p=>maKey(p.name) === maKey(name) && p.product === product)){ alert(name + ' is already listed under ' + product + '.'); return; }
   list.push({id: maKey(product + ' ' + name).replace(/\s+/g, '-') + '-' + Date.now().toString(36), name, product});
   list.sort((a, b)=>MA_PRODUCTS.indexOf(a.product) - MA_PRODUCTS.indexOf(b.product));
@@ -2294,8 +2376,607 @@ function maRtaLayout(read, heads, kind){
   if(noName) notes.push(noName + ' line' + (noName === 1 ? '' : 's') + ' with no investor name left out');
   return {fmt: {id: 'rta_' + (isAum ? 'aum' : 'sip'), label}, rows, failed: noName, kind: isAum ? 'aum' : 'sip', notes};
 }
-
+/* NJ's "Scheme Wise Summary - Valuation Report" — one investor's mutual
+   funds, a row per scheme (changes 17-11-2026, item 8). Above the table:
+   the investor's address, e-mail and mobile in the first two columns, their
+   relationship handler's in the next two; the report date in the title; the
+   investor's name on the "Investor" line under the headings. */
+/* NJ'S SIP VALUATION REPORT (19-11-2026) — the SIP report, read on its own
+   map: Investor, Scheme, Folio No, Start / End / Cease Date, Frequency, SIP
+   Installment Amount. Only SIP fields are taken; its invested and current
+   values are the AUM report's business and are never read from here. A
+   ceased SIP comes in as ceased, not counted. */
+async function maNjSipReport(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  for(const sh of (book.sheets || [])){
+    const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : String(v).replace(/\s+/g, ' ').trim()));
+    const hi = rows.findIndex(r=>r.some(c=>/^sip installment amount$/i.test(c)) && r.some(c=>/^scheme$/i.test(c)));
+    if(hi < 0) continue;
+    const title = rows.slice(0, hi).map(r=>r.join(' ')).join(' ');
+    if(!/sip\s*valuation\s*report/i.test(title) && !rows[hi].some(c=>/^cease date$/i.test(c))) continue;
+    const H = rows[hi].map(c=>c.toLowerCase());
+    const col = rx => H.findIndex(h=>rx.test(h));
+    const C = {investor: col(/^investor$/), scheme: col(/^scheme$/), folio: col(/^folio/), start: col(/^start date$/), end: col(/^end date$/),
+      cease: col(/^cease date$/), freq: col(/^frequency$/), amt: col(/^sip installment amount$/), last: col(/latest installment date/)};
+    const per = {monthly: 1, quarterly: 1 / 3, weekly: 52 / 12, fortnightly: 26 / 12, daily: 21, yearly: 1 / 12, annual: 1 / 12, 'half yearly': 1 / 6};
+    const out = [];
+    for(let i = hi + 1; i < rows.length; i++){
+      const r = rows[i];
+      if(/^total/i.test(r[0]) || /^note/i.test(r[0])) break;
+      const scheme = C.scheme >= 0 ? r[C.scheme] : '';
+      if(!scheme) continue;
+      const cell = k => C[k] >= 0 ? r[C[k]] : '';
+      const date = k => { const v = cell(k); return v && v !== '-' ? P.parseDate(v) : null; };
+      const amt = P.parseNumber(cell('amt'));
+      const freq = cell('freq') || 'Monthly';
+      const ceased = date('cease');
+      const last = date('last'), start = date('start');
+      const day = (last || start) ? Number(String(last || start).slice(8, 10)) || null : null;
+      out.push({client_name: cell('investor') || null, asset_class: 'Mutual Fund', security_name: scheme, identifier: cell('folio') || null,
+        sip_amount: amt, frequency: freq, sip_day: day, start_date: start, end_date: ceased || date('end'),
+        status: ceased ? 'Ceased' : 'Active', live: !ceased,
+        monthly_amount: amt === null ? null : Math.round(amt * (per[freq.toLowerCase()] || 1) * 100) / 100});
+    }
+    const live = out.filter(x=>x.live);
+    return {rows: out, notes: ['Read as NJ’s SIP Valuation Report: ' + out.length + ' SIP' + (out.length === 1 ? '' : 's') + ', ' + live.length + ' live (' +
+      live.reduce((n, x)=>n + (x.monthly_amount || 0), 0).toLocaleString('en-IN') + ' a month)' + (out.length - live.length ? ', ' + (out.length - live.length) + ' ceased' : '') + '. SIP figures only — nothing from it goes into AUM.']};
+  }
+  return null;
+}
+async function maNjValuation(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  for(const sh of (book.sheets || [])){
+    const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : String(v).trim()));
+    const title = rows.slice(0, 3).map(r=>r.join(' ')).join(' ');
+    if(!/scheme\s*wise\s*summary/i.test(title) || !/valuation\s*report/i.test(title)) continue;
+    const hi = rows.findIndex(r=>r.some(c=>/^scheme$/i.test(c)) && r.some(c=>/current\s*value/i.test(c)));
+    if(hi < 0) continue;
+    const H = rows[hi].map(c=>c.toLowerCase());
+    const col = rx => H.findIndex(h=>rx.test(h));
+    const C = {scheme: col(/^scheme$/), sub: col(/sub\s*type/), amount: col(/^amount/), units: col(/no\.?\s*of\s*unit|units/), value: col(/^current\s*value/),
+      ann: col(/annuali[sz]ed/), abs: col(/abs\.?\s*return/)};
+    const dm = /as\s*on\s*date\s*:?\s*(\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{2,4})/i.exec(title);
+    const asOf = dm ? P.parseDate(dm[1]) : null;
+    let name = '', mobile = '', email = '';
+    rows.slice(0, hi).forEach(r=>{
+      if(/^mobile$/i.test(r[0]) && /\d{10}/.test(String(r[1]).replace(/\D/g, ''))) mobile = String(r[1]).replace(/\D/g, '').slice(-10);
+      if(/^e-?mail$/i.test(r[0]) && /@/.test(r[1])) email = r[1];
+    });
+    const out = [];
+    let portfolioXirr = null;
+    for(let i = hi + 1; i < rows.length; i++){
+      const r = rows[i];
+      if(/^investor$/i.test(r[0])){ const nm = r.slice(1).find(c=>c); if(nm && !/^all$/i.test(nm)) name = nm; continue; }
+      if(/grand\s*total|^total$/i.test(r[0])){ if(C.ann >= 0) portfolioXirr = P.parseNumber(r[C.ann]); break; }
+      if(/^return\s*:|current value of your/i.test(r[0])) break;
+      const scheme = C.scheme >= 0 ? r[C.scheme] : '';
+      if(!scheme) continue;
+      const num = k => C[k] >= 0 ? P.parseNumber(r[C[k]]) : null;
+      const sub = C.sub >= 0 ? r[C.sub] : '';
+      const cd = {}; if(mobile) cd.mobile = mobile; if(email) cd.email = email;
+      out.push({client_name: name || null, security_name: scheme, category: sub || null, invested: num('amount'), quantity: num('units'),
+        current_value: num('value'), xirr: num('ann'), return_pct: num('abs'), as_of: asOf, cd,
+        asset_class: P.inferAssetClass(scheme, null, null, sub)});
+    }
+    out.forEach(h=>{
+      if(!h.client_name) h.client_name = name || null;
+      if(h.current_value !== null && h.invested !== null) h.gain_loss = Math.round((h.current_value - h.invested) * 100) / 100;
+      if(portfolioXirr !== null) h.portfolio_xirr = portfolioXirr;
+    });
+    /* "Investor ALL": the report is for the investor in the header (the
+       first line, above "Address"), not for somebody called All. */
+    if(!name){ const top = rows.slice(1, 6).map(r=>r[0]).find(c=>c && !/^(address|city|pincode|e-?mail|mobile)$/i.test(c)); if(top) out.forEach(h=>{ h.client_name = top; }); name = top || ''; }
+    if(!out.length) continue;
+    const inv = out.reduce((n, h)=>n + (h.invested || 0), 0), cur = out.reduce((n, h)=>n + (h.current_value || 0), 0);
+    return {fmt: {id: 'nj_valuation', label: 'NJ — Scheme Wise Valuation Report'}, rows: out, failed: 0,
+      notes: ['Read as NJ’s Scheme Wise Valuation Report for ' + (name || 'the investor') + ': ' + out.length + ' schemes, '
+        + money(inv) + ' invested, ' + money(cur) + ' current value' + (asOf ? ', as on ' + fmtDate(asOf) : '')]};
+  }
+  return null;
+}
+/* OMNISCIENCE — DETAILED PORTFOLIO REPORT (24-11-2026).
+   Every Omniscience product (Stocks and PMS) is uploaded as Omniscience's own Detailed Portfolio
+   Report: one client per sheet (a workbook may carry several), the investor in the title block
+   (name, address, e-mail | Tel), each strategy with its OFIN Code and Date of Investment, the
+   holdings by asset class, and an Investment Summary at the foot. The client's figures are the
+   summary's own: Invested = "Total Cost of Investment", Current value = "Current Value of
+   Investment" — not the holdings added up (the holdings' cost is the cost of what is held now,
+   after years of buying and selling). The holdings, asset-class totals and the summary are kept
+   on the line. */
+async function maOmniDetailed(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  const round2 = n => Math.round(n * 100) / 100;
+  const out = [], notes = [];
+  for(const sh of (book.sheets || [])){
+    const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : String(v).trim()));
+    const flat = rows.map(r=>r.join(' '));
+    if(!flat.some(t=>/Detailed\s+Portfolio\s+Report/i.test(t)) || !flat.some(t=>/OFIN\s*Code/i.test(t))) continue;
+    /* the summary's own cells, not a sentence that mentions them (a guide sheet does) */
+    if(!rows.some(r=>r.some(c=>/^Current\s+Value\s+of\s+Investment$/i.test(c))) && !rows.some(r=>r.some(c=>/^Asset\s+Class$/i.test(c)))) continue;
+    if(!rows.some(r=>r.some(c=>/^OFIN\s*Code\s*:/i.test(c)))) continue;
+    /* the title block: the cells above the first OFIN line, one line each */
+    const ofinAt = flat.findIndex(t=>/OFIN\s*Code/i.test(t));
+    const lines = [];
+    rows.slice(0, ofinAt).forEach(r=>r.forEach(c=>String(c).split(/\r?\n/).forEach(x=>{ x = x.trim(); if(x) lines.push(x); })));
+    const firm = lines.findIndex(x=>/omni\s*science|omniscience/i.test(x));
+    const asOfLine = lines.find(x=>/^As\s+on\b/i.test(x)) || '';
+    const asOf = P.parseDate(asOfLine.replace(/^As\s+on\s*/i, '').trim()) || null;
+    const contact = lines.find(x=>/@/.test(x) || /\bTel\b/i.test(x)) || '';
+    const email = ((/[\w.+\-]+@[\w\-]+(\.[\w\-]+)+/.exec(contact) || [])[0] || '').toLowerCase();
+    const tel = String((/Tel\s*:?\s*([+\d\s\-]+)/i.exec(contact) || [])[1] || '').replace(/\D/g, '').slice(-10);
+    const skip = x => /^(Detailed\s+Portfolio\s+Report|As\s+on\b|Amount\s+in)/i.test(x) || /@/.test(x) || /\bTel\b/i.test(x) || /^[()₹]+$/.test(x) || /omni\s*science|omniscience/i.test(x);
+    const after = lines.slice(firm >= 0 ? firm + 1 : 0).filter(x=>!skip(x));
+    const name = (after[0] || sh.name || '').replace(/\s+/g, ' ').trim();
+    const address = after[1] && !/^(Omni|Asset Class)/i.test(after[1]) ? after[1] : '';
+    const pin = (/Pin\s*-?\s*:?\s*(\d{6})/i.exec(address) || [])[1] || '';
+    /* the strategies: the name on the line above each OFIN line */
+    const schemes = [];
+    flat.forEach((t, i)=>{
+      const m = /OFIN\s*Code\s*:?\s*([A-Z0-9\-]+)/i.exec(t);
+      if(!m) return;
+      const dm = /Date\s+of\s+Investment\s*:?\s*([0-9A-Za-z\-\/ ]+?\d{4})/i.exec(t);
+      let nm = '';
+      for(let k = i - 1; k >= 0 && k >= i - 4; k--){ const cells = rows[k].filter(Boolean); if(cells.length === 1 && !/Detailed|Amount\s+in/i.test(cells[0])){ nm = cells[0]; break; } }
+      schemes.push({name: nm, ofin: m[1], since: dm ? P.parseDate(dm[1].trim()) : null});
+    });
+    /* the holdings, by asset class */
+    const hi = rows.findIndex(r=>r.some(c=>/^Asset\s+Class$/i.test(c)) && r.some(c=>/^Market\s+Value$/i.test(c)));
+    const holdings = [], classes = {};
+    let grand = null;
+    if(hi >= 0){
+      const H = rows[hi];
+      const col = rx => H.findIndex(c=>rx.test(c));
+      const C = {cls: col(/^Asset\s+Class$/i), desc: col(/^Item\s+Description$/i), isin: col(/^ISIN$/i), qty: col(/^Quantity$/i), unit: col(/^Unit\s+Cost$/i),
+        cost: col(/^Total\s+Cost$/i), price: col(/^Market\s+Price$/i), value: col(/^Market\s+Value$/i), gain: col(/^Unrealized\s+Gain$/i), pct: col(/^Holding\s*%$/i)};
+      const num = (r, k) => C[k] >= 0 && r[C[k]] !== '' ? P.parseNumber(r[C[k]]) : null;
+      let group = '';
+      for(let i = hi + 1; i < rows.length; i++){
+        const r = rows[i], first = C.cls >= 0 ? r[C.cls] : '';
+        if(/^Grand\s+Total/i.test(first)){ grand = {cost: num(r, 'cost'), value: num(r, 'value')}; break; }
+        if(/^Total\s*:?$/i.test(first)){ if(group) classes[group] = {cost: num(r, 'cost'), value: num(r, 'value')}; continue; }
+        if(!first) continue;
+        if(num(r, 'cost') === null && num(r, 'value') === null){ group = first; continue; }
+        holdings.push({assetClass: group, symbol: first, name: C.desc >= 0 ? r[C.desc] : '', isin: C.isin >= 0 ? r[C.isin] : '',
+          qty: num(r, 'qty'), unitCost: num(r, 'unit'), cost: num(r, 'cost'), price: num(r, 'price'), value: num(r, 'value'), gain: num(r, 'gain'), pct: num(r, 'pct')});
+      }
+    }
+    /* the Investment Summary and the Investable Surplus: label, then its amount */
+    const summary = {};
+    const footFrom = Math.max(0, rows.findIndex(r=>r.some(c=>/^Grand\s+Total/i.test(c))) + 1);
+    rows.slice(footFrom).forEach(r=>{
+      const i = r.findIndex(c=>c && !/^[\d.,()\-\s]+$/.test(c));
+      if(i < 0) return;
+      const amt = r.slice(i + 1).find(c=>c !== '' && /^[(\-]?[\d,]+(\.\d+)?\)?$/.test(c));
+      if(amt !== undefined && r.slice(0, i).every(c=>!c)) summary[r[i].replace(/\s+/g, ' ').trim()] = P.parseNumber(amt);
+    });
+    const pick = rx => { const k = Object.keys(summary).find(x=>rx.test(x)); return k === undefined ? null : summary[k]; };
+    const invested = pick(/^Total\s+Cost\s+of\s+Investment$/i);
+    const current = pick(/^Current\s+Value\s+of\s+Investment$/i);
+    const inv = invested !== null ? invested : (grand ? grand.cost : null);
+    const cur = current !== null ? current : (grand ? grand.value : null);
+    const gain = inv !== null && cur !== null ? round2(cur - inv) : null;
+    const strategy = schemes.map(x=>x.name).filter(Boolean).join(' + ') || 'Omniscience portfolio';
+    const cd = {}; if(tel) cd.mobile = tel; if(email) cd.email = email; if(pin) cd.mailingZip = pin;
+    out.push({client_name: name || null, client_id: (schemes[0] || {}).ofin || null, security_name: strategy, identifier: (schemes[0] || {}).ofin || null,
+      asset_class: 'Equity', invested: inv, current_value: cur, gain_loss: gain, return_pct: inv ? round2(gain / inv * 100) : null, xirr: null,
+      start_date: (schemes[0] || {}).since || null, as_of: asOf, cd,
+      extra: {format: 'omni_detailed', platformClientCode: (schemes[0] || {}).ofin || '', schemes, address, assetClasses: classes, summary,
+        holdings, holdingsCost: grand ? grand.cost : null, holdingsValue: grand ? grand.value : null}});
+    notes.push('Read as Omniscience’s Detailed Portfolio Report for ' + (name || sh.name) + ' (' + strategy + (schemes[0] ? ', OFIN ' + schemes[0].ofin : '') + '): '
+      + money(inv || 0) + ' total cost of investment, ' + money(cur || 0) + ' current value of investment — ' + holdings.length + ' holdings'
+      + (Object.keys(classes).length ? ' in ' + Object.keys(classes).join(', ') : '') + (asOf ? ', as on ' + fmtDate(asOf) : ''));
+    if(invested === null || current === null) notes.push((name || sh.name) + ': the Investment Summary was not found, so the Grand Total line was used');
+  }
+  if(!out.length) return null;
+  return {fmt: {id: 'omni_detailed', label: 'Omniscience — Detailed Portfolio Report'}, rows: out, failed: 0, notes};
+}
+/* MOTILAL OSWAL — MODEL PORTFOLIO CLIENT STATEMENT (24-11-2026).
+   Motilal Oswal's client statement for a model portfolio (RS Alpha Bluechip and the like) is a
+   workbook of two sheets: "Client Summary", a row per client (Client Code, Client Name, Model
+   Portfolio, As On Date, Investment Start Date, Total Investment Value, Net Investment, Withdrawal,
+   Dividend Paid, Current Portfolio Value, Cash Remaining, P&L …), and "Holdings", a row per stock.
+   Each client is one line: Invested = Net Investment (what went in less what was withdrawn; the
+   statement's own Absolute Gain/Loss is worked from it), Current value = Current Portfolio Value
+   (stocks and the cash remaining). The stocks are kept on the line, not added a second time. */
+async function maMoModelPortfolio(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  const round2 = n => Math.round(n * 100) / 100;
+  const cellsOf = sh => (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : (v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim())));
+  const head = (rows, rx) => rows.findIndex(r=>rx.every(x=>r.some(c=>x.test(c))));
+  const dateOf = v => {
+    const t = String(v || '').trim();
+    if(!t) return null;
+    if(/^\d{4,5}(\.\d+)?$/.test(t)){ const d = new Date(Date.UTC(1899, 11, 30) + Math.round(Number(t)) * 86400000); return d.toISOString().slice(0, 10); }
+    if(/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+    return P.parseDate(t) || null;
+  };
+  const numOf = v => { const t = String(v || '').trim(); if(!t || /^#/.test(t)) return null; const n = P.parseNumber(t); return n === null || isNaN(n) ? null : n; };
+  let sum = null, hold = null;
+  for(const sh of (book.sheets || [])){
+    const rows = cellsOf(sh);
+    const hs = head(rows, [/^Client\s*Code$/i, /^Client\s*Name$/i, /^Model\s*Portfolio$/i, /^Current\s*Portfolio\s*Value$/i]);
+    if(hs >= 0 && !sum) sum = {rows, at: hs};
+    const hh = head(rows, [/^Client\s*Code$/i, /^Stock\s*Name$/i, /^Market\s*Value/i]);
+    if(hh >= 0 && !hold) hold = {rows, at: hh};
+  }
+  if(!sum) return null;
+  const col = (H, rx) => H.findIndex(c=>rx.test(c));
+  const H = sum.rows[sum.at];
+  const C = {code: col(H, /^Client\s*Code$/i), name: col(H, /^Client\s*Name$/i), branch: col(H, /^Branch/i), status: col(H, /^Status$/i), model: col(H, /^Model\s*Portfolio$/i),
+    asOn: col(H, /^As\s*On\s*Date$/i), type: col(H, /^Investment\s*Type$/i), start: col(H, /^Investment\s*Start\s*Date$/i), modelKind: col(H, /^Model$/i), bench: col(H, /^Benchmark$/i),
+    total: col(H, /^Total\s*Investment\s*Value$/i), net: col(H, /^Net\s*Investment$/i), wd: col(H, /^Withdrawal$/i), div: col(H, /^Dividend\s*Paid$/i), cur: col(H, /^Current\s*Portfolio\s*Value$/i),
+    cash: col(H, /^Cash\s*Remaining$/i), buy: col(H, /^Total\s*Equity\s*Buy\s*Value$/i), mkt: col(H, /^Total\s*Equity\s*Market\s*Value$/i), upl: col(H, /^Unrealised\s*P&L$/i),
+    rpl: col(H, /^Realised\s*P&L$/i), gain: col(H, /^Absolute\s*Gain/i), ret: col(H, /^Absolute\s*Return/i), n: col(H, /^No\.?\s*of\s*Holdings$/i)};
+  const g = (r, k) => C[k] >= 0 ? r[C[k]] : '';
+  const stocks = {};
+  if(hold){
+    const HH = hold.rows[hold.at];
+    const D = {code: col(HH, /^Client\s*Code$/i), stock: col(HH, /^Stock\s*Name$/i), qty: col(HH, /^Qty|^Quantity/i), bp: col(HH, /^Buy\s*Price/i), bv: col(HH, /^Buy\s*Value/i),
+      mp: col(HH, /^Market\s*Price/i), mv: col(HH, /^Market\s*Value/i), pl: col(HH, /^Unrealised\s*P&L/i), w: col(HH, /^Weight/i)};
+    hold.rows.slice(hold.at + 1).forEach(r=>{
+      const code = D.code >= 0 ? r[D.code] : '';
+      if(!code || /^total$/i.test(code) || !(D.stock >= 0 && r[D.stock])) return;
+      const n = k => D[k] >= 0 ? numOf(r[D[k]]) : null;
+      (stocks[code] = stocks[code] || []).push({stock: r[D.stock], qty: n('qty'), buyPrice: n('bp'), buyValue: n('bv'), price: n('mp'), value: n('mv'), pl: n('pl'), weight: n('w')});
+    });
+  }
+  const out = [];
+  sum.rows.slice(sum.at + 1).forEach(r=>{
+    const code = g(r, 'code'), name = g(r, 'name');
+    if(!name || /^total$/i.test(code)) return;
+    const net = numOf(g(r, 'net')), total = numOf(g(r, 'total')), wd = numOf(g(r, 'wd'));
+    const inv = net !== null ? net : (total !== null ? round2(total - (wd || 0)) : null);
+    const cur = numOf(g(r, 'cur'));
+    const gain = inv !== null && cur !== null ? round2(cur - inv) : numOf(g(r, 'gain'));
+    const model = g(r, 'model') || 'Motilal Oswal model portfolio';
+    const list = stocks[code] || [];
+    out.push({client_name: name, client_id: code || null, security_name: model, identifier: code || null, category: 'Model portfolio', asset_class: 'Equity',
+      invested: inv, current_value: cur, gain_loss: gain, return_pct: inv ? round2(gain / inv * 100) : null, xirr: null,
+      start_date: dateOf(g(r, 'start')), as_of: dateOf(g(r, 'asOn')), status: g(r, 'status') || '',
+      extra: {format: 'mo_model_portfolio', platformClientCode: code, branch: g(r, 'branch'), investmentType: g(r, 'type'), model: g(r, 'modelKind'), benchmark: g(r, 'bench'),
+        totalInvestment: total, netInvestment: net, withdrawal: wd, dividendPaid: numOf(g(r, 'div')), cashRemaining: numOf(g(r, 'cash')),
+        equityBuyValue: numOf(g(r, 'buy')), equityMarketValue: numOf(g(r, 'mkt')), unrealisedPL: numOf(g(r, 'upl')), realisedPL: numOf(g(r, 'rpl')),
+        absoluteGain: numOf(g(r, 'gain')), absoluteReturn: numOf(g(r, 'ret')), holdingsCount: numOf(g(r, 'n')), holdings: list}});
+  });
+  if(!out.length) return null;
+  const notes = out.map(h=>'Read as Motilal Oswal’s model portfolio statement for ' + h.client_name + ' (' + (h.identifier || '—') + ', ' + h.security_name + '): '
+    + money(h.invested || 0) + ' net investment, ' + money(h.current_value || 0) + ' current portfolio value — ' + h.extra.holdings.length + ' stocks'
+    + (h.as_of ? ', as on ' + fmtDate(h.as_of) : ''));
+  return {fmt: {id: 'mo_model_portfolio', label: 'Motilal Oswal — Model Portfolio statement'}, rows: out, failed: 0, notes};
+}
+/* PIPER SERICA — AIF STATEMENT OF ACCOUNT (24-11-2026).
+   Piper Serica's statement for an investor's folio: "Client Summary" (a row per folio: Folio No,
+   Investor Name, Fund, Class of Units, Date of Agreement, Statement Date, Commitment, Called-Up,
+   Received, Amount Invested, Current Valuation, Cash Balance incl. Liquid Fund, Total Value incl.
+   Cash), "Investment Details" (a row per scheme / portfolio company), "Transaction Summary" (money
+   received, fees, taxes) and "Unallocated Details". Each folio comes in as two lines:
+     · the fund's investments — Invested = Amount Invested, Current value = Current Valuation;
+     · its cash — the Cash Balance incl. Liquid Fund, at that amount on both sides —
+   so the client's total is the statement's Total Value incl. Cash, and the gain is the schemes'
+   own. A summary cell left blank (the statement's formulas often carry no saved value) is worked
+   out from the schemes. The schemes and the transactions are kept on the line. */
+async function maPiperSoa(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  const round2 = n => Math.round(n * 100) / 100;
+  const cellsOf = sh => (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : (v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim())));
+  const head = (rows, rx) => rows.findIndex(r=>rx.every(x=>r.some(c=>x.test(c))));
+  const dateOf = v => {
+    const t = String(v || '').trim();
+    if(!t) return null;
+    if(/^\d{4,5}(\.\d+)?$/.test(t)){ const d = new Date(Date.UTC(1899, 11, 30) + Math.round(Number(t)) * 86400000); return d.toISOString().slice(0, 10); }
+    if(/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+    return P.parseDate(t) || null;
+  };
+  const numOf = v => { const t = String(v || '').trim(); if(!t || /^#/.test(t)) return null; const n = P.parseNumber(t); return n === null || isNaN(n) ? null : n; };
+  const col = (H, rx) => H.findIndex(c=>rx.test(c));
+  let sum = null, det = null, txn = null, una = null;
+  for(const sh of (book.sheets || [])){
+    const rows = cellsOf(sh);
+    let at;
+    if(!sum && (at = head(rows, [/^Folio\s*No$/i, /^Investor\s*Name$/i, /^Fund$/i, /^Commitment/i])) >= 0) sum = {rows, at};
+    else if(!det && (at = head(rows, [/^Folio\s*No$/i, /^Scheme\s*Name$/i, /^Current\s*Valuation/i])) >= 0) det = {rows, at};
+    else if((at = head(rows, [/^Folio\s*No$/i, /^Transaction\s*Type$/i, /^Amount/i])) >= 0){
+      if(!txn && /transaction/i.test(sh.name || '') ) txn = {rows, at};
+      else if(!una && /unallocated/i.test(sh.name || '')) una = {rows, at};
+      else if(!txn) txn = {rows, at};
+    }
+  }
+  if(!sum) return null;
+  const H = sum.rows[sum.at];
+  const C = {folio: col(H, /^Folio\s*No$/i), name: col(H, /^Investor\s*Name$/i), fund: col(H, /^Fund$/i), sebi: col(H, /^SEBI/i), cls: col(H, /^Class\s*of\s*Units$/i),
+    agreed: col(H, /^Date\s*of\s*Agreement$/i), dcode: col(H, /^Distributor\s*Code$/i), dname: col(H, /^Distributor\s*Name$/i), asOn: col(H, /^Statement\s*Date$/i),
+    commit: col(H, /^Commitment/i), called: col(H, /^Called-?\s*Up/i), uncalled: col(H, /^Uncalled/i), recd: col(H, /^Received/i), notRecd: col(H, /^Not\s*Received/i),
+    repaid: col(H, /^Repaid/i), inv: col(H, /^Amount\s*Invested/i), val: col(H, /^Current\s*Valuation/i), gain: col(H, /^Unrealised\s*Gain/i),
+    cash: col(H, /^Cash\s*Balance/i), total: col(H, /^Total\s*Value/i)};
+  const g = (r, k) => C[k] >= 0 ? r[C[k]] : '';
+  const schemes = {}, txns = {}, unalloc = {};
+  if(det){
+    const D0 = det.rows[det.at];
+    const D = {folio: col(D0, /^Folio\s*No$/i), sr: col(D0, /^Sr\.?\s*No$/i), name: col(D0, /^Scheme\s*Name$/i), commit: col(D0, /^Capital\s*Commitment/i), alloc: col(D0, /^Allocation/i),
+      inv: col(D0, /^Amount\s*Invested/i), fv: col(D0, /^Face\s*Value/i), units: col(D0, /^No\.?\s*of\s*Units$/i), nav: col(D0, /^Current\s*NAV/i), val: col(D0, /^Current\s*Valuation/i),
+      gain: col(D0, /^Gain/i), chg: col(D0, /^Change/i)};
+    det.rows.slice(det.at + 1).forEach(r=>{
+      const f = D.folio >= 0 ? r[D.folio] : '';
+      if(!f || /^total$/i.test(f) || !(D.name >= 0 && r[D.name])) return;
+      const n = k => D[k] >= 0 ? numOf(r[D[k]]) : null;
+      const x = {sr: n('sr'), scheme: r[D.name], commitment: n('commit'), allocation: n('alloc'), invested: n('inv'), faceValue: n('fv'), units: n('units'), nav: n('nav'), value: n('val'), gain: n('gain'), change: n('chg')};
+      if(x.value === null && x.units !== null && x.nav !== null) x.value = round2(x.units * x.nav);
+      if(x.gain === null && x.value !== null && x.invested !== null) x.gain = round2(x.value - x.invested);
+      (schemes[f] = schemes[f] || []).push(x);
+    });
+  }
+  const readTx = (src, into) => {
+    if(!src) return;
+    const T0 = src.rows[src.at];
+    const T = {folio: col(T0, /^Folio\s*No$/i), type: col(T0, /^Transaction\s*Type$/i), amt: col(T0, /^Amount/i)};
+    src.rows.slice(src.at + 1).forEach(r=>{
+      const f = r[T.folio];
+      if(!f || /^total$/i.test(f) || !r[T.type]) return;
+      (into[f] = into[f] || []).push({type: r[T.type], amount: numOf(r[T.amt])});
+    });
+  };
+  readTx(txn, txns); readTx(una, unalloc);
+  const out = [], notes = [];
+  sum.rows.slice(sum.at + 1).forEach(r=>{
+    const folio = g(r, 'folio'), name = g(r, 'name');
+    if(!name || /^total$/i.test(folio)) return;
+    const list = schemes[folio] || [];
+    const add = k => list.length ? round2(list.reduce((n, x)=>n + (x[k] || 0), 0)) : null;
+    const invStated = numOf(g(r, 'inv')), valStated = numOf(g(r, 'val'));
+    const inv = invStated !== null ? invStated : add('invested');
+    const val = valStated !== null ? valStated : add('value');
+    const tx = txns[folio] || [];
+    const cashTx = tx.find(x=>/^cash\s*balance/i.test(x.type));
+    const cash = numOf(g(r, 'cash')) !== null ? numOf(g(r, 'cash')) : (cashTx ? cashTx.amount : null);
+    const total = numOf(g(r, 'total')) !== null ? numOf(g(r, 'total')) : (val !== null ? round2(val + (cash || 0)) : null);
+    const fund = g(r, 'fund') || 'Piper Serica AIF';
+    const cls = g(r, 'cls');
+    const asOf = dateOf(g(r, 'asOn')), start = dateOf(g(r, 'agreed'));
+    const gain = inv !== null && val !== null ? round2(val - inv) : numOf(g(r, 'gain'));
+    const extra = {format: 'piper_soa', platformClientCode: folio, fund, sebiRegNo: g(r, 'sebi'), classOfUnits: cls, distributorCode: g(r, 'dcode'), distributorName: g(r, 'dname'),
+      commitment: numOf(g(r, 'commit')), calledUp: numOf(g(r, 'called')), uncalled: numOf(g(r, 'uncalled')), received: numOf(g(r, 'recd')), notReceived: numOf(g(r, 'notRecd')),
+      repaid: numOf(g(r, 'repaid')), cashBalance: cash, totalValueInclCash: total, schemes: list, transactions: tx, unallocated: unalloc[folio] || [],
+      worked: {invested: invStated === null && inv !== null, value: valStated === null && val !== null}};
+    out.push({client_name: name, client_id: folio || null, security_name: fund + (cls ? ' — ' + cls : ''), identifier: folio || null, category: 'AIF', asset_class: 'Alternative',
+      invested: inv, current_value: val, gain_loss: gain, return_pct: inv ? round2(gain / inv * 100) : null, xirr: null, start_date: start, as_of: asOf, extra});
+    if(cash){
+      out.push({client_name: name, client_id: folio || null, security_name: fund + ' — Cash balance incl. liquid fund', identifier: folio ? folio + '-CASH' : null, category: 'AIF',
+        asset_class: 'Cash', invested: cash, current_value: cash, gain_loss: 0, return_pct: 0, xirr: null, start_date: start, as_of: asOf,
+        extra: {format: 'piper_soa', platformClientCode: folio, fund, part: 'cash'}});
+    }
+    notes.push('Read as Piper Serica’s statement of account for ' + name + ' (folio ' + (folio || '—') + ', ' + fund + (cls ? ' ' + cls : '') + '): '
+      + list.length + ' schemes, ' + money(inv || 0) + ' invested, ' + money(val || 0) + ' current valuation'
+      + (cash ? ', plus ' + money(cash) + ' cash balance' : '') + ' — total ' + money(total || 0) + (asOf ? ', as on ' + fmtDate(asOf) : ''));
+    if(extra.worked.invested || extra.worked.value) notes.push(name + ': the summary’s ' + [extra.worked.invested ? 'Amount Invested' : '', extra.worked.value ? 'Current Valuation' : ''].filter(Boolean).join(' and ')
+      + ' was blank, so it is the schemes added up');
+  });
+  if(!out.length) return null;
+  return {fmt: {id: 'piper_soa', label: 'Piper Serica — AIF Statement of Account'}, rows: out, failed: 0, notes};
+}
+/* MOTILAL OSWAL — "HOLDING — ALL ASSET" (25-11-2026).
+   Motilal Oswal's holdings summary for one client: a title ("Holding--All Asset"), then
+   Client Equity Code/UCID/Name (e.g. FNOW1230/6938994/Anita Jimmy Moos), Partner Name, SB
+   Name/Mobile No, Report Generation Date, and a table of Asset Class · Invested Value · Current
+   Value · Unrealised Gain/Loss · % · % Of Portfolio, ending in a Total line. Each asset class is
+   the client's total in it (MF → their mutual funds on Motilal Oswal): one investor-total line
+   each, at its Invested Value and Current Value. A total line gives way by itself when the same
+   client's schemes are uploaded one by one later. */
+async function maMoAllAsset(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  const round2 = n => Math.round(n * 100) / 100;
+  const numOf = v => { const t = String(v == null ? '' : v).trim(); if(!t || /^#/.test(t)) return null; const n = P.parseNumber(t); return n === null || isNaN(n) ? null : n; };
+  const dateOf = v => { const t = String(v || '').trim(); if(!t) return null; if(/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+    if(/^\d{4,5}(\.\d+)?$/.test(t)) return new Date(Date.UTC(1899, 11, 30) + Math.round(Number(t)) * 86400000).toISOString().slice(0, 10); return P.parseDate(t) || null; };
+  const CLASS = {mf: ['Mutual Fund', 'Mutual Funds'], equity: ['Equity', 'Equity'], stocks: ['Equity', 'Stocks'], bonds: ['Debt', 'Bonds'], debt: ['Debt', 'Debt'],
+    pms: ['PMS', 'PMS'], aif: ['AIF', 'AIF'], fd: ['Debt', 'Fixed Deposits'], gold: ['Gold', 'Gold'], etf: ['Equity', 'ETFs']};
+  const out = [], notes = [];
+  for(const sh of (book.sheets || [])){
+    const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : (v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim())));
+    const hi = rows.findIndex(r=>r.some(c=>/^Asset\s*Class$/i.test(c)) && r.some(c=>/^Invested\s*Value$/i.test(c)) && r.some(c=>/^Current\s*Value$/i.test(c)));
+    if(hi < 0) continue;
+    const top = rows.slice(0, hi);
+    if(!top.some(r=>r.some(c=>/Holding\s*-*\s*All\s*Asset/i.test(c))) && !top.some(r=>r.some(c=>/Client\s*Equity\s*Code/i.test(c)))) continue;
+    const field = rx => { for(const r of top){ const i = r.findIndex(c=>rx.test(c)); if(i >= 0){ const v = r.slice(i + 1).find(c=>c !== ''); if(v !== undefined) return v; } } return ''; };
+    const idLine = field(/^Client\s*Equity\s*Code/i);
+    const parts = String(idLine).split('/').map(x=>x.trim());
+    const code = parts[0] || '', ucid = parts[1] || '', name = parts.slice(2).join('/').trim() || '';
+    const sb = String(field(/^SB\s*Name/i));
+    const mobile = (sb.match(/(\d{10})\D*$/) || [])[1] || '';
+    const asOf = dateOf(field(/^Report\s*Generation\s*Date/i));
+    const partner = field(/^Partner\s*Name/i);
+    const H = rows[hi];
+    const col = rx => H.findIndex(c=>rx.test(c));
+    const C = {cls: col(/^Asset\s*Class$/i), inv: col(/^Invested\s*Value$/i), cur: col(/^Current\s*Value$/i), gain: col(/^Unrealised\s*Gain\/?Loss$/i),
+      pct: col(/^Unrealised\s*Gain\/?Loss\s*%$/i), share: col(/^%\s*Of\s*Portfolio$/i)};
+    const lines = [];
+    let total = null;
+    rows.slice(hi + 1).forEach(r=>{
+      const cls = r[C.cls] || '';
+      if(!cls) return;
+      const vals = {inv: numOf(r[C.inv]), cur: numOf(r[C.cur]), gain: C.gain >= 0 ? numOf(r[C.gain]) : null, pct: C.pct >= 0 ? numOf(r[C.pct]) : null, share: C.share >= 0 ? numOf(r[C.share]) : null};
+      if(/^(grand\s*)?total$/i.test(cls)){ total = vals; return; }
+      if(vals.inv === null && vals.cur === null) return;
+      lines.push({cls, ...vals});
+    });
+    lines.forEach(l=>{
+      const k = CLASS[maKey(l.cls).replace(/\s+/g, '')] || [l.cls, l.cls];
+      const gain = l.inv !== null && l.cur !== null ? round2(l.cur - l.inv) : l.gain;
+      /* The mobile on the SB line is the sub-broker's, not the client's: kept, never written on the client. */
+      out.push({client_name: name || null, client_id: code || null, level: 'summary', security_name: 'All schemes (investor total)' + (lines.length > 1 ? ' — ' + k[1] : ''),
+        identifier: code || null, asset_class: k[0], category: k[1], invested: l.inv, current_value: l.cur, gain_loss: gain,
+        return_pct: l.inv ? round2(gain / l.inv * 100) : l.pct, xirr: null, as_of: asOf,
+        extra: {format: 'mo_all_asset', platformClientCode: code, ucid, partner, subBroker: sb, subBrokerMobile: mobile, assetClassLabel: l.cls, unrealisedGain: l.gain, unrealisedPct: l.pct,
+          portfolioShare: l.share, total}});
+    });
+    if(lines.length) notes.push('Read as Motilal Oswal’s Holding — All Asset report for ' + (name || code) + ' (' + code + (ucid ? ', UCID ' + ucid : '') + '): '
+      + lines.map(l=>l.cls + ' ' + money(l.inv || 0) + ' invested → ' + money(l.cur || 0)).join('; ') + (asOf ? ', as on ' + fmtDate(asOf) : ''));
+  }
+  if(!out.length) return null;
+  return {fmt: {id: 'mo_all_asset', label: 'Motilal Oswal — Holding (All Asset)'}, rows: out, failed: 0, notes};
+}
+/* INSURANCE — A POLICY STATEMENT (ULIP), e.g. BAJAJ LIFE (26-11-2026).
+   An insurer's statement for one or more policies: "Client Summary" (a row per policy: Policy
+   No, Policy Holder / Life Assured, Joint Life Assured, Insurer, Plan Name, Policy Status, Start /
+   End / Next Due Date, Policy Term, Premium Paying Term, Payment Frequency, Life Insurance Cover,
+   Premium Amount, Annual Premium, Total Premium Paid, Fund Value As On, Total Equity / Debt /
+   Fund Value, Gain/Loss, Nominee, Rider/Coverage, Mobile, Email) and "Fund Value" (a row per fund
+   the policy is invested in: Fund Name, Asset Class, Total Premium Paid, Fund Value, Percentage).
+   The values come from Fund Value — each fund a line: Invested = its Total Premium Paid, Current
+   value = its Fund Value; everything else about the policy from Client Summary, kept on each line.
+   A policy without fund lines comes in as one line at Total Premium Paid → Total Fund Value. */
+async function maInsuranceStatement(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  const round2 = n => Math.round(n * 100) / 100;
+  const cellsOf = sh => (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : (v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim())));
+  const head = (rows, rx) => rows.findIndex(r=>rx.every(x=>r.some(c=>x.test(c))));
+  const numOf = v => { const t = String(v == null ? '' : v).trim(); if(!t || /^#|^--?$/.test(t)) return null; const n = P.parseNumber(t); return n === null || isNaN(n) ? null : n; };
+  const dateOf = v => { const t = String(v || '').trim(); if(!t || /^--?$/.test(t)) return null; if(/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+    if(/^\d{4,5}(\.\d+)?$/.test(t)) return new Date(Date.UTC(1899, 11, 30) + Math.round(Number(t)) * 86400000).toISOString().slice(0, 10); return P.parseDate(t) || null; };
+  const col = (H, rx) => H.findIndex(c=>rx.test(c));
+  let sum = null, funds = null;
+  for(const sh of (book.sheets || [])){
+    const rows = cellsOf(sh); let at;
+    if(!sum && (at = head(rows, [/^Policy\s*No/i, /^Plan\s*Name$/i, /Fund\s*Value/i])) >= 0) sum = {rows, at};
+    else if(!funds && (at = head(rows, [/^Policy\s*No/i, /^Fund\s*Name$/i, /^Fund\s*Value/i])) >= 0) funds = {rows, at};
+  }
+  if(!sum) return null;
+  const H = sum.rows[sum.at];
+  const C = {pol: col(H, /^Policy\s*No/i), holder: col(H, /^Policy\s*Holder/i), joint: col(H, /^Joint\s*Life/i), insurer: col(H, /^Insurer$/i), plan: col(H, /^Plan\s*Name$/i),
+    status: col(H, /^Policy\s*Status$/i), start: col(H, /^Policy\s*Start/i), end: col(H, /^Policy\s*End/i), due: col(H, /^Next\s*Due/i), term: col(H, /^Policy\s*Term/i),
+    ppt: col(H, /^Premium\s*Paying\s*Term/i), freq: col(H, /^Payment\s*Frequency$/i), mode: col(H, /Mode\s*of\s*Payment/i), dispatch: col(H, /Dispatch/i),
+    cover: col(H, /Insurance\s*Cover|Sum\s*Assured/i), prem: col(H, /^Premium\s*Amount/i), annual: col(H, /^Annual\s*Premium/i), paid: col(H, /^Total\s*Premium\s*Paid/i),
+    adv: col(H, /^Advance|Suspense/i), asOn: col(H, /^Fund\s*Value\s*As\s*On$/i), eq: col(H, /^Total\s*Equity/i), debt: col(H, /^Total\s*Debt/i),
+    fv: col(H, /^Total\s*Fund\s*Value/i), gain: col(H, /^Gain\/?Loss\s*vs/i), gainPct: col(H, /^Gain\/?Loss\s*%$/i), nominee: col(H, /^Nominee$/i),
+    rider: col(H, /^Rider/i), stp: col(H, /Systematic\s*Transfer/i), mobile: col(H, /^Mobile$/i), email: col(H, /^E-?mail$/i)};
+  const g = (r, k) => C[k] >= 0 ? r[C[k]] : '';
+  const fundsOf = {};
+  if(funds){
+    const F0 = funds.rows[funds.at];
+    const F = {pol: col(F0, /^Policy\s*No/i), name: col(F0, /^Fund\s*Name$/i), cls: col(F0, /^Asset\s*Class$/i), paid: col(F0, /^Total\s*Premium\s*Paid/i),
+      fv: col(F0, /^Fund\s*Value\s*\(|^Fund\s*Value$/i), pct: col(F0, /^Percentage$/i), asOn: col(F0, /As\s*On/i)};
+    funds.rows.slice(funds.at + 1).forEach(r=>{
+      const pol = F.pol >= 0 ? r[F.pol] : '';
+      if(!pol || /^total$/i.test(pol) || !(F.name >= 0 && r[F.name])) return;
+      (fundsOf[pol] = fundsOf[pol] || []).push({name: r[F.name], cls: F.cls >= 0 ? r[F.cls] : '', paid: F.paid >= 0 ? numOf(r[F.paid]) : null,
+        value: F.fv >= 0 ? numOf(r[F.fv]) : null, pct: F.pct >= 0 ? numOf(r[F.pct]) : null, asOn: F.asOn >= 0 ? dateOf(r[F.asOn]) : null});
+    });
+  }
+  const out = [], notes = [];
+  sum.rows.slice(sum.at + 1).forEach(r=>{
+    const pol = g(r, 'pol'), holder = g(r, 'holder');
+    if(!pol || !holder || /^total$/i.test(pol)) return;
+    const insurer = g(r, 'insurer'), plan = g(r, 'plan');
+    const asOf = dateOf(g(r, 'asOn'));
+    const policy = {policyNo: pol, insurer, planName: plan, jointLifeAssured: g(r, 'joint'), status: g(r, 'status'), startDate: dateOf(g(r, 'start')), endDate: dateOf(g(r, 'end')),
+      nextDueDate: dateOf(g(r, 'due')), policyTerm: numOf(g(r, 'term')), premiumPayingTerm: numOf(g(r, 'ppt')), paymentFrequency: g(r, 'freq'), modeOfPayment: g(r, 'mode'),
+      dispatchStatus: g(r, 'dispatch'), lifeCover: numOf(g(r, 'cover')), premium: numOf(g(r, 'prem')), annualPremium: numOf(g(r, 'annual')), totalPremiumPaid: numOf(g(r, 'paid')),
+      advance: numOf(g(r, 'adv')), equity: numOf(g(r, 'eq')), debt: numOf(g(r, 'debt')), totalFundValue: numOf(g(r, 'fv')), gainVsPremium: numOf(g(r, 'gain')),
+      gainPct: numOf(g(r, 'gainPct')), nominee: g(r, 'nominee'), rider: g(r, 'rider'), stp: g(r, 'stp')};
+    const cd = {};
+    const mob = String(g(r, 'mobile')).replace(/\D/g, '').slice(-10); if(mob.length === 10) cd.mobile = mob;
+    const em = String(g(r, 'email')).trim(); if(/@/.test(em)) cd.email = em.toLowerCase();
+    const extra = {format: 'ins_policy', platformClientCode: pol, policy};
+    const base = {client_name: holder, client_id: pol, identifier: pol, category: 'Insurance' + (plan ? ' — ' + plan : ''), xirr: null,
+      start_date: policy.startDate, end_date: policy.endDate, as_of: asOf, status: policy.status, cd};
+    const list = fundsOf[pol] || [];
+    if(list.length){
+      list.forEach(f=>{
+        const gain = f.paid !== null && f.value !== null ? round2(f.value - f.paid) : null;
+        out.push(Object.assign({}, base, {security_name: f.name, asset_class: /debt|bond|income|liquid|money/i.test(f.cls) ? 'Debt' : /equity/i.test(f.cls) ? 'Equity' : (f.cls || 'Insurance'),
+          invested: f.paid, current_value: f.value, gain_loss: gain, return_pct: f.paid ? round2(gain / f.paid * 100) : null, as_of: f.asOn || asOf,
+          extra: Object.assign({}, extra, {fund: {name: f.name, assetClass: f.cls, share: f.pct}})}));
+      });
+    } else {
+      const inv = policy.totalPremiumPaid, cur = policy.totalFundValue;
+      const gain = inv !== null && cur !== null ? round2(cur - inv) : policy.gainVsPremium;
+      out.push(Object.assign({}, base, {security_name: plan || 'Insurance policy', asset_class: 'Insurance', invested: inv, current_value: cur, gain_loss: gain,
+        return_pct: inv ? round2(gain / inv * 100) : null, extra}));
+    }
+    const inv = list.length ? list.reduce((n, f)=>n + (f.paid || 0), 0) : policy.totalPremiumPaid, cur = list.length ? list.reduce((n, f)=>n + (f.value || 0), 0) : policy.totalFundValue;
+    notes.push('Read as ' + (insurer || 'the insurer') + '’s policy statement for ' + holder + ' (policy ' + pol + (plan ? ', ' + plan : '') + '): '
+      + (list.length ? list.length + ' fund' + (list.length === 1 ? '' : 's') + ', ' : '') + money(inv || 0) + ' premium paid, ' + money(cur || 0) + ' fund value'
+      + (policy.lifeCover ? ', life cover ' + money(policy.lifeCover) : '') + (asOf ? ', as on ' + fmtDate(asOf) : ''));
+  });
+  if(!out.length) return null;
+  return {fmt: {id: 'ins_policy', label: 'Insurance — policy statement'}, rows: out, failed: 0, notes};
+}
+function maInsTplBook(c2, asOn){
+  const d = maTplDate(asOn);
+  const SH = ['Policy No', 'Policy Holder / Life Assured', 'Joint Life Assured', 'Insurer', 'Plan Name', 'Policy Status', 'Policy Start Date', 'Policy End Date', 'Next Due Date',
+    'Policy Term (Yrs)', 'Premium Paying Term (Yrs)', 'Payment Frequency', 'Latest Mode of Payment', 'Policy Dispatch Status', 'Life Insurance Cover (₹)', 'Premium Amount (₹)',
+    'Annual Premium (₹)', 'Total Premium Paid (₹)', 'Advance/Suspense (₹)', 'Fund Value As On', 'Total Equity (₹)', 'Total Debt (₹)', 'Total Fund Value (₹)',
+    'Gain/Loss vs Premium Paid (₹)', 'Gain/Loss %', 'Nominee', 'Rider/Coverage', 'Systematic Transfer Plan', 'Mobile', 'Email'];
+  const people = [MA_TPL_C1].concat(c2 ? [MA_TPL_C2] : []);
+  const pol = (i) => '000000000' + (i + 1);
+  const sum = [SH].concat(people.map((c, i)=>{ const paid = 250000 * (i + 1), eq = Math.round(paid * 1.08), dbt = i ? Math.round(paid * 0.05) : 0, fv = eq + dbt;
+    return [pol(i), c.name, '', 'Bajaj Life', 'SAMPLE ULIP PLAN', 'ISSUED', '30-03-2026', '27-03-2046', '28-03-2027', 20, 10, 'Yearly', 'NACH', '--', paid * 10, paid, paid, paid, 0, d,
+      eq, dbt, fv, fv - paid, Math.round((fv - paid) / paid * 1e6) / 1e6, 'Nominee Name', '', 'No data', c.mobile, c.email]; }));
+  const fundRows = [['Policy No', 'Policy Holder', 'Fund Value As On', 'Fund Name', 'Asset Class', 'Total Premium Paid (₹)', 'Fund Value (₹)', 'Percentage']];
+  people.forEach((c, i)=>{ const paid = 250000 * (i + 1), eq = Math.round(paid * 1.08);
+    if(i === 0) fundRows.push([pol(i), c.name, d, 'SAMPLE EQUITY INDEX FUND', 'Equity', paid, eq, 1]);
+    else { const dbt = Math.round(paid * 0.05); fundRows.push([pol(i), c.name, d, 'SAMPLE EQUITY GROWTH FUND', 'Equity', paid * 0.9, eq, Math.round(eq / (eq + dbt) * 1e4) / 1e4],
+      [pol(i), c.name, d, 'SAMPLE BOND FUND', 'Debt', paid * 0.1, dbt, Math.round(dbt / (eq + dbt) * 1e4) / 1e4]); } });
+  return {sum, fundRows};
+}
+function maInsGuide(say){
+  say('This is the insurer’s policy statement (as Bajaj Life issues it): a Client Summary sheet, a row per policy, and a Fund Value sheet, a row per fund the policy is invested in. The statement downloaded from the insurer can be uploaded as it comes.');
+  say('');
+  say('WHAT BOSS READS');
+  say('Values — from the Fund Value sheet: each fund is a line, INVESTED = its Total Premium Paid (₹), CURRENT VALUE = its Fund Value (₹), with its Asset Class and Fund Value As On.');
+  say('Everything else — from Client Summary, matched by Policy No: Policy Holder / Life Assured (whose policy it is), Joint Life Assured, Insurer, Plan Name, Policy Status, Start / End / Next Due Date, Policy and Premium Paying Term, Payment Frequency, Life Insurance Cover, Premium and Annual Premium, Total Equity / Debt / Fund Value, Gain/Loss, Nominee, Rider/Coverage. Mobile and Email fill in the client.');
+  say('A policy with no Fund Value lines comes in as one line: Total Premium Paid → Total Fund Value.');
+  say('A client can hold several policies: a statement updates the policy with its Policy No and leaves the others as they are.');
+}
 async function maKnownLayout(file, kind){
+  /* A template the firm set up in Setup › Import templates comes first: it is their own word on this layout. */
+  if(typeof itRead === 'function'){
+    const tp = await itRead(file, kind, Object.assign({}, window._maReadHint || {}, window._itForce || {}));
+    if(tp) return tp;
+  }
+  /* Each built-in reader can be switched off in Setup › Import Management
+     (import-management.js): a file of its layout is then refused with the
+     reason, rather than half-read by the generic finder. */
+  const imG = id => { if(typeof imGuard === 'function') imGuard(id); };
+  const ins = await maInsuranceStatement(file);
+  if(ins) imG('ins_policy');
+  if(ins) return kind === 'sip'
+    ? {fmt: ins.fmt, rows: [], failed: 0, notes: ['This is an insurance policy statement — it carries no SIPs. Upload it as AUM.']}
+    : ins;
+  const moAll = await maMoAllAsset(file);
+  if(moAll) imG('mo_all_asset');
+  if(moAll) return kind === 'sip'
+    ? {fmt: moAll.fmt, rows: [], failed: 0, notes: ['This is Motilal Oswal’s Holding — All Asset report — it carries no SIPs. Upload it as AUM.']}
+    : moAll;
+  const ps = await maPiperSoa(file);
+  if(ps) imG('piper_soa');
+  if(ps) return kind === 'sip'
+    ? {fmt: ps.fmt, rows: [], failed: 0, notes: ['This is Piper Serica’s statement of account — it carries no SIPs. Upload it as AUM.']}
+    : ps;
+  const mo = await maMoModelPortfolio(file);
+  if(mo) imG('mo_model_portfolio');
+  if(mo) return kind === 'sip'
+    ? {fmt: mo.fmt, rows: [], failed: 0, notes: ['This is Motilal Oswal’s model portfolio statement — it carries no SIPs. Upload it as AUM.']}
+    : mo;
+  const omni = await maOmniDetailed(file);
+  if(omni) imG('omni_detailed');
+  if(omni) return kind === 'sip'
+    ? {fmt: omni.fmt, rows: [], failed: 0, notes: ['This is Omniscience’s Detailed Portfolio Report — it carries no SIPs. Upload it as AUM.']}
+    : omni;
+  if(kind !== 'sip'){ const nj = await maNjValuation(file); if(nj){ imG('nj_valuation'); return nj; } }
   if(typeof IMPORT_FORMATS === 'undefined' || typeof impReadFile !== 'function') return null;
   let read;
   try { read = await impReadFile(file); } catch(e){ return null; }
@@ -2303,9 +2984,10 @@ async function maKnownLayout(file, kind){
   const rtaRead = maRtaLayout(read, heads, kind);
   if(rtaRead) return rtaRead;
   const special = maSpecialLayout(read, heads, kind);
-  if(special) return special;
+  if(special){ imG('nj_special'); return special; }
   let best = null;
   IMPORT_FORMATS.filter(f=>f.report === (kind === 'sip' ? 'SIP' : 'AUM')).forEach(fmt=>{
+    if(typeof imOn === 'function' && !imOn('fmt_' + fmt.id)) return;   // switched off: not offered
     const map = impMapFor(fmt.id);
     const named = Object.keys(map).filter(src=>map[src]);
     const hit = named.filter(src=>heads.has(maLooseHead(src))).length;
@@ -2482,6 +3164,7 @@ async function maApplyClients(rows, ctx){
     g.rows.push(h);
     if(!g.name) g.name = name;
     if(!g.cid && h.cid) g.cid = h.cid;
+    if(!g.code && h.client_id && !maPanOf(h.client_id)) g.code = String(h.client_id);
     const d = maClientDetails(h);
     Object.keys(d).forEach(f=>{ if(g.details[f] === undefined) g.details[f] = d[f]; });
   });
@@ -2497,7 +3180,7 @@ async function maApplyClients(rows, ctx){
       if(ctx.clientId) client = byId.get(ctx.clientId) || null;
       else if(g.cid && byId.has(g.cid)) client = byId.get(g.cid);
       else {
-        const m = impMatchClient({pan: g.pan || '', name: ctx.clientName || g.name, mobile: ctx.clientName ? '' : (g.details.mobile || '')}, live, idx);
+        const m = impMatchClient({pan: g.pan || '', name: ctx.clientName || g.name, mobile: ctx.clientName ? '' : (g.details.mobile || ''), code: ctx.clientName ? '' : g.code}, live, idx);
         if(m.clientId) client = byId.get(m.clientId) || null;
         else if(m.how === 'ambiguous'){
           /* Two records fit. The money still counts: it goes to the older
@@ -2653,8 +3336,8 @@ const MA_TEMPLATE_KNOWN = {
   'mf nj': {aum: 'nj_aum', sip: 'nj_sip'},
   'mf anand rathi': {aum: 'ar_aum'},
   'stocks motilal oswal': {aum: 'mo_aum'},
-  'stocks omni science': {aum: 'omni_pms'},
-  'pms omni science': {aum: 'omni_pms'},
+  'stocks omni science': {aum: 'omni_detailed'},
+  'pms omni science': {aum: 'omni_detailed'},
 };
 /* Statements BOSS reads straight from the platform's PDF. */
 const MA_TEMPLATE_PDF = {
@@ -2784,14 +3467,74 @@ const MA_TPL_TYPE_NOTE = {
 };
 /* What the template for this platform row and file is: sheets, file name,
    and the number of sample records the reader should find in it. */
+/* Omniscience's Detailed Portfolio Report for one sample client, laid out as Omniscience prints it. */
+function maOmniTplRows(c, asOn, n){
+  const dt = new Date((asOn || maToday()) + 'T00:00:00');
+  const mon = String(dt.getDate()).padStart(2, '0') + '-' + dt.toLocaleDateString('en-GB', {month: 'short'}) + '-' + dt.getFullYear();
+  const pad = at => { const r = []; Object.keys(at).forEach(k=>{ r[Number(k)] = at[k]; }); for(let i = 0; i < r.length; i++) if(r[i] === undefined) r[i] = ''; return r; };
+  const k = n === 2 ? 0.6 : 1;
+  const st = [['RELIANCE', 'RELIANCE INDUSTRIES LTD', 'INE002A01018', 400, 2400, 1450], ['HDFCBANK', 'HDFC BANK LTD', 'INE040A01034', 600, 1500, 1800],
+    ['ITC', 'ITC LTD', 'INE154A01025', 1500, 380, 420]].map(x=>[x[0], x[1], x[2], Math.round(x[3] * k), x[4], x[5]]);
+  const lines = st.map(x=>({sym: x[0], name: x[1], isin: x[2], qty: x[3], unit: x[4], cost: x[3] * x[4], price: x[5], value: x[3] * x[5]}));
+  const eqCost = lines.reduce((t, x)=>t + x.cost, 0), eqVal = lines.reduce((t, x)=>t + x.value, 0);
+  const bank = Math.round(50000 * k), fee = -Math.round(12000 * k);
+  const cost = eqCost + bank + fee, value = eqVal + bank + fee;
+  const totalCost = Math.round(cost * 0.8), held = value;
+  const row = (sym, name, isin, qty, unit, tc, price, mv) => pad({6: sym, 8: name, 11: isin, 13: qty, 14: unit, 15: tc, 16: price, 19: mv, 21: mv - tc, 24: Math.round(mv / held * 1e6) / 1e6});
+  return [
+    pad({7: 'Omniscience Investment Adviser\n' + c.name + '\n12, Sample Housing Society, Varanasi, Uttar Pradesh, India, Pin- 221001\n'
+      + c.email.toUpperCase() + ' | Tel: ' + c.mobile + ' \nDetailed Portfolio Report\nAs on  ' + mon}), [], [], pad({25: 'Amount in('}), pad({30: ')'}), [], [], [],
+    pad({2: 'Omni Supreme Fundamental'}), pad({17: 'OFIN Code : ' + (n === 2 ? '00000002' : '00000001') + '   Date of Investment : 15-Jan-2019'}), [], [], [],
+    pad({6: 'Asset Class', 8: 'Item Description', 11: 'ISIN', 13: 'Quantity', 14: 'Unit Cost', 15: 'Total Cost', 16: 'Market Price', 19: 'Market Value', 21: 'Unrealized Gain', 24: 'Holding %', 26: '% Gain To Cost'}),
+    pad({6: 'Equity'})].concat(lines.map(x=>row(x.sym, x.name, x.isin, x.qty, x.unit, x.cost, x.price, x.value))).concat([
+    pad({6: 'Total :', 15: eqCost, 19: eqVal, 21: eqVal - eqCost}),
+    pad({6: 'Bank Balance'}), pad({6: 'BALANCE WITH BANKS', 15: bank, 19: bank, 21: 0}), pad({6: 'Total :', 15: bank, 19: bank, 21: 0}),
+    pad({6: 'Accruals'}), pad({6: 'MANAGEMENT FEES PAYABLE', 15: fee, 19: fee}), pad({6: 'Total :', 15: fee, 19: fee}),
+    pad({6: 'Grand Total :', 15: cost, 19: value}), [],
+    pad({6: 'Investment Summary', 9: 'Amount'}), pad({6: 'Cost of Current Portfolio', 9: cost}), pad({6: 'Realized Gain / (Loss) on Investment', 9: cost - totalCost}),
+    pad({6: 'MTM on Derivatives Trades', 9: 0}), pad({6: 'Total Cost of Investment', 9: totalCost}), pad({6: 'Current Value of Investment', 9: value})]);
+}
+function maOmniTplGuide(say, p){
+  say('This is Omniscience’s own “Detailed Portfolio Report” — the report downloaded from Omniscience for a client can be uploaded exactly as it comes. One client per sheet; a workbook with several clients’ sheets is read sheet by sheet.');
+  say('');
+  say('WHAT BOSS READS');
+  say('The client — the name on the second line of the title block, and the e-mail and Tel on the contact line (how the client is matched when there is no PAN).');
+  say('The date — “As on” in the title block.');
+  say('The strategy — the name above each “OFIN Code … Date of Investment” line; the OFIN Code is the account number and the Date of Investment its start.');
+  say('Invested — “Total Cost of Investment” in the Investment Summary at the foot (not the holdings’ Total Cost added up).');
+  say('Current value — “Current Value of Investment” in the Investment Summary.');
+  say('The holdings, by asset class (Equity, Exchange Traded Fund, Bank Balance, Accruals …), are kept with the client’s line for reference and are not added to AUM a second time.');
+}
 function maTemplateBook(p, kind, opts){
   opts = opts || {};
   const key = maKey(p.product + ' ' + p.name);
   const kindLabel = MA_KIND_LABEL[kind];
   const fmtId = opts.layout || (MA_TEMPLATE_KNOWN[key] || {})[kind];
-  const known = fmtId ? maTplKnown(fmtId, opts.asOn) : null;
+  const known = fmtId && fmtId !== 'omni_detailed' ? maTplKnown(fmtId, opts.asOn) : null;
   const guide = [[p.name + ' · ' + (MA_PRODUCT_LABEL[p.product] || p.product) + ' · ' + kindLabel + ' upload template']];
   const say = t => guide.push([t]);
+  if(p.product === 'Insurance' && kind !== 'sip'){
+    const t = maInsTplBook(true, opts.asOn);
+    maInsGuide(say);
+    say('');
+    say('BEFORE YOU UPLOAD');
+    say('1. Replace the sample policies (Sample Client One, Sample Client Two) with your own. Uploaded as they are, they would be added as two clients.');
+    say('2. Choose the file in the ' + kindLabel + ' file column of the ' + (MA_PRODUCT_LABEL[p.product] || p.product) + ' · ' + p.name + ' row and press Upload All.');
+    const safe = s => String(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
+    return {sheets: [{name: 'Client Summary', rows: t.sum, boldRows: [0], autoWidth: true}, {name: 'Fund Value', rows: t.fundRows, boldRows: [0], autoWidth: true},
+      {name: 'How to fill', rows: guide, boldRows: [0]}], file: safe(p.name + ' Insurance ' + kindLabel + ' policy statement template') + '.xlsx', samples: 3, layout: 'ins_policy'};
+  }
+  if(fmtId === 'omni_detailed'){
+    maOmniTplGuide(say, p);
+    say('');
+    say('BEFORE YOU UPLOAD');
+    say('1. Replace the two sample sheets (Sample Client One, Sample Client Two) with your clients’ reports. Uploaded as they are, they would be added as two clients.');
+    say('2. Choose the file in the ' + kindLabel + ' file column of the ' + (MA_PRODUCT_LABEL[p.product] || p.product) + ' · ' + p.name + ' row and press Upload All.');
+    const safe = s => String(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
+    return {sheets: [{name: MA_TPL_C1.name, rows: maOmniTplRows(MA_TPL_C1, opts.asOn, 1), boldRows: [0, 8, 13], autoWidth: true},
+        {name: MA_TPL_C2.name, rows: maOmniTplRows(MA_TPL_C2, opts.asOn, 2), boldRows: [0, 8, 13], autoWidth: true}, {name: 'How to fill', rows: guide, boldRows: [0]}],
+      file: safe(p.name + ' ' + p.product + ' ' + kindLabel + ' Detailed Portfolio template') + '.xlsx', samples: 2, layout: fmtId};
+  }
   let rows, bold, samples;
   if(known){
     rows = known.head.concat(known.data); bold = known.bold; samples = known.data.length;
@@ -2828,6 +3571,215 @@ function maTemplateBook(p, kind, opts){
   const safe = s => String(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
   return {sheets: [{name: kindLabel + ' data', rows, boldRows: bold, autoWidth: true}, {name: 'How to fill', rows: guide, boldRows: [0]}],
     file: safe(p.name + ' ' + p.product + ' ' + kindLabel + (fmtId === 'nj_folio' ? ' Folio Detail' : '') + ' template') + '.xlsx', samples, layout: fmtId || 'generic'};
+}
+/* =====================================================================
+   CLIENT-WISE IMPORT TEMPLATES (17-11-2026)
+
+   The templates above are the platforms' bulk reports: one row per client,
+   every client of the firm. A client's own statement is the other shape —
+   one client, a row per scheme — so the Client-Wise Import has templates of
+   its own, one per platform and report:
+
+     · Finowise MF holdings: the Finowise "Current Portfolio" statement, as
+       the platform issues it (the layout the firm uploads for a client);
+     · Finowise MF SIP: Finowise's Active SIP report for one investor;
+     · every other platform: that category's table, for one investor.
+
+   The sample investor's PAN is one no real person holds, so a template
+   uploaded unedited is never filed against the client it was opened for.
+   ===================================================================== */
+const MA_CLIENT_TPL_ROWS = {
+  MF: [['Parag Parikh Flexi Cap Fund - Direct Growth', '1234567890', 'INF879O01027', 'Equity - Flexi Cap', 1520.35, 65.78, 100000, 82.21, 124990],
+       ['HDFC Corporate Bond Fund - Direct Growth', '1234567891', 'INF179K01XQ0', 'Debt - Corporate Bond', 1650.2, 30.3, 50000, 32.45, 53549],
+       ['SBI Small Cap Fund - Direct Growth', '9988776655', 'INF200K01T51', 'Equity - Small Cap', 410.5, 146.16, 60000, 172.4, 70770]],
+};
+function maClientTemplateBook(p, kind, opts){
+  opts = opts || {};
+  const key = maKey(p.product + ' ' + p.name);
+  const c = MA_TPL_C1;
+  const asOn = opts.asOn || maToday();
+  const d = maTplDate(asOn);
+  const mon = new Date(asOn + 'T00:00:00').toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'}).replace(/ /g, '-');
+  const guide = [[p.name + ' · ' + (MA_PRODUCT_LABEL[p.product] || p.product) + ' · ' + (kind === 'sip' ? 'SIP registrations' : 'Holdings') + ' — Client-Wise Import template']];
+  const say = t => guide.push([t]);
+  let rows, bold, samples, layout;
+  if(kind !== 'sip' && key === 'mf finowise'){
+    layout = 'finowise_client_portfolio';
+    const head = ['Scheme Name', 'Folio No', 'Start Date', 'Units', 'Average\nNAV', 'Inv.\nCost', 'Dividend', 'Latest\nNAV/Date', 'Current\nValue',
+      'Unrealised\nGain/Loss', 'Realised\nGain/Loss', 'Scheme\nWeight(%)', 'Avg \nDays', 'Absolute\nRtn(%)', 'XIRR(%)', 'ISIN', 'Scheme Category', 'ARN'];
+    const data = MA_CLIENT_TPL_ROWS.MF.map(r=>{ const gain = Math.round((r[8] - r[6]) * 100) / 100;
+      return [r[0], r[1], '15-01-2025', r[4], r[5], r[6], 0, d, r[8], gain, 0, '', 300, Math.round(gain / r[6] * 10000) / 100, '', r[2], r[3], 'ARN-000000']; });
+    const inv = data.reduce((n, r)=>n + r[5], 0), cur = data.reduce((n, r)=>n + r[8], 0);
+    rows = [[''], [' ' + c.name.toUpperCase() + ' (' + c.pan + ')', '', '', 'Finowise Freedom LLP'], ['Address line of the investor', '', '', 'Corporate office address'],
+      ['Phone: ' + c.mobile, '', '', c.email], [''], ['Current Portfolio'], ['NAME:  ' + c.name.toUpperCase() + ' (' + c.pan + ')', '', '', 'Investment Report as on ' + mon], [''],
+      head].concat(data).concat([['', '', '', '', 'Grand Total:', inv, 0, '', cur, cur - inv, 0, 100]]);
+    bold = [5, 6, 8]; samples = data.length;
+    say('This is Finowise’s own “Current Portfolio” statement for one investor. The statement downloaded from Finowise for a client can be uploaded exactly as it comes — this sheet shows the shape it has.');
+    say('');
+    say('THE COLUMNS BOSS READS');
+    [['Scheme Name', 'the scheme, as Finowise names it (required)'], ['Folio No', 'the folio'], ['Units', 'units held'], ['Average NAV', 'average purchase NAV'],
+     ['Inv. Cost', 'invested amount, rupees (required unless Units and Latest NAV are given)'], ['Current Value', 'current value, rupees (required unless Units and Latest NAV are given)'],
+     ['XIRR(%)', 'a percentage as a number'], ['ISIN', '12 characters, INF… for mutual funds'], ['Scheme Category', 'Equity / Debt / Hybrid …']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('Total, Grand Total and Goal lines are skipped; the NAME line at the top says whose statement it is (name and PAN).');
+  } else if(kind !== 'sip' && key === 'mf nj'){
+    /* NJ's own Scheme Wise Summary - Valuation Report for one investor —
+       the layout of the sample the firm gave (changes 17-11-2026). */
+    layout = 'nj_valuation';
+    const head = ['Sr. No.', 'Scheme', 'Sub Type', 'Amount (₹)', 'Div.Reinv. (₹)', 'No Of Unit', 'Current Value (₹)', 'Div R (₹)', 'Div P (₹)', 'Total (₹)',
+      'Annualized Return (%)', 'Abs. Return(%)', '%Holding', 'Tenure'];
+    const src = [['HDFC Flexi Cap Fund - Gr', 'Flexi Cap', 100000, 515.757, 124990, 15.2, 'ST'], ['ICICI Prudential Liquid Fund - Gr', 'Liquid', 50000, 327.399, 53549, 6.8, 'LT'],
+      ['SBI Small Cap Fund - Gr', 'Small Cap', 60000, 410.5, 70770, 18.1, 'Both']];
+    const tot = src.reduce((n, r)=>n + r[4], 0);
+    const data = src.map((r, i)=>[i + 1, r[0], r[1], r[2], 0, r[3], r[4], 0, 0, r[4], r[5], Math.round((r[4] - r[2]) / r[2] * 10000) / 100, Math.round(r[4] / tot * 10000) / 100, r[6]]);
+    const inv = src.reduce((n, r)=>n + r[2], 0);
+    rows = [['Scheme Wise Summary - Valuation Report As on Date : ' + d], [' '], [c.name, '', 'Your Relationship Handler'], ['Address', 'Investor address', 'Name', 'Relationship handler'],
+      ['City', 'Varanasi', 'Mobile', '9000000000'], ['E-Mail', c.email, 'E-Mail', 'operations@example.com'], ['Mobile', c.mobile], [''], [''],
+      head, ['Investor', '', '', c.name]].concat(data).concat([['Grand Total', '', '', inv, 0, '', tot, 0, 0, tot, 13.6, Math.round((tot - inv) / inv * 10000) / 100, 100, '']]);
+    bold = [0, 9]; samples = data.length;
+    say('This is NJ’s own “Scheme Wise Summary - Valuation Report” for one investor. The report downloaded from NJ for a client can be uploaded exactly as it comes.');
+    say('');
+    say('WHAT BOSS READS');
+    say('The investor — the “Investor” line under the headings (name), and the Mobile and E-Mail in the first two columns above the table. The investor’s mobile is how BOSS checks it is their report.');
+    say('The date — “As on Date” in the title.');
+    [['Scheme', 'the scheme (required)'], ['Sub Type', 'the scheme’s category'], ['Amount (₹)', 'invested amount, rupees (required)'], ['No Of Unit', 'units held'],
+     ['Current Value (₹)', 'current value, rupees (required)'], ['Annualized Return (%)', 'return, as a number'], ['Abs. Return(%)', 'absolute return, as a number']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('The Grand Total line and the notes below it are skipped.');
+  } else if(kind !== 'sip' && p.product === 'Insurance'){
+    layout = 'ins_policy';
+    const t = maInsTplBook(false, asOn);
+    rows = t.sum; bold = [0]; samples = 1;
+    opts._extraSheets = [{name: 'Fund Value', rows: t.fundRows, boldRows: [0], autoWidth: true}];
+    maInsGuide(say);
+  } else if(kind !== 'sip' && key === 'mf motilal oswal'){
+    layout = 'mo_all_asset';
+    const inv = 1139942.8, cur = 1334894.77, gain = Math.round((cur - inv) * 100) / 100;
+    rows = [[''], ['Holding--All Asset'], ['Client Equity Code/UCID/Name', 'MO10001/1234567/' + c.name], ['Partner Name', 'PARTNER01'],
+      ['SB Name/Mobile No', '12345 / PARTNER01 / SUBBROKER/' + c.mobile], ['Report Generation Date', asOn], [''],
+      ['Asset Class', 'Invested Value', 'Current Value', 'Unrealised Gain/Loss', 'Unrealised Gain/Loss %', '% Of Portfolio'],
+      ['MF', inv, cur, gain, Math.round(gain / inv * 1000) / 10, ''], [''], ['Total', inv, cur, gain, Math.round(gain / inv * 1000) / 10, '']];
+    bold = [1, 7]; samples = 1;
+    say('This is Motilal Oswal’s “Holding — All Asset” report for one client — the report downloaded from Motilal Oswal can be uploaded exactly as it comes.');
+    say('');
+    say('WHAT BOSS READS');
+    [['Client Equity Code/UCID/Name', 'the client code, UCID and the client’s name, written code/UCID/name (required)'], ['SB Name/Mobile No', 'the sub-broker and their mobile — kept with the line, not put on the client'],
+     ['Report Generation Date', 'the date the figures are true of'], ['Asset Class', 'MF — the client’s mutual funds on Motilal Oswal (each other class is a line of its own)'],
+     ['Invested Value', 'INVESTED'], ['Current Value', 'CURRENT VALUE'], ['Unrealised Gain/Loss and %', 'kept with the line; the gain shown is Current less Invested']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('The Total line is skipped. Each asset class comes in as the client’s total in it; uploading the client’s schemes one by one later replaces that total by itself.');
+  } else if(kind !== 'sip' && /piper serica$/.test(key)){
+    layout = 'piper_soa';
+    const S = [['PS SAMPLE ALPHA III', 2500000, 100000, 1000, 1500], ['PS SAMPLE BETA II', 2500000, 60000, 1000, 1000], ['PS SAMPLE GAMMA I', 5500000, 40000, 1000, 2200]];
+    const det = S.map((x, i)=>{ const units = Math.round(x[2] / x[3] * 100) / 100, val = Math.round(units * x[4] * 100) / 100;
+      return ['AIF0001', c.name, i + 1, x[0], x[1], Math.round(x[2] / 200000 * 10000) / 10000, x[2], x[3], units, x[4], val, Math.round((val - x[2]) * 100) / 100, Math.round((x[4] - x[3]) / x[3] * 10000) / 10000]; });
+    const inv = det.reduce((n, r)=>n + r[6], 0), val = Math.round(det.reduce((n, r)=>n + r[10], 0) * 100) / 100, cash = 25000;
+    rows = [['Folio No', 'Investor Name', 'Fund', 'SEBI Reg. No.', 'Class of Units', 'Date of Agreement', 'Distributor Code', 'Distributor Name', 'Statement Date', 'Commitment (INR)',
+        'Called-Up (INR)', 'Uncalled (INR)', 'Received (INR)', 'Not Received (INR)', 'Repaid (INR)', 'Amount Invested (INR)', 'Current Valuation (INR)', 'Unrealised Gain (INR)',
+        'Change in Value (%)', 'Cash Balance incl. Liquid Fund (INR)', 'Total Value incl. Cash (INR)', 'No. of Schemes'],
+      ['AIF0001', c.name, 'PIPER SERICA ANGEL FUND', 'IN/AIF1/00-00/0000', 'Class A', '22-06-2023', 'D000', 'Distributor Name', d, 250000, 250000, 0, 250000, 0, 0,
+        inv, val, Math.round((val - inv) * 100) / 100, Math.round((val - inv) / inv * 10000) / 10000, cash, Math.round((val + cash) * 100) / 100, det.length]];
+    bold = [0]; samples = 2;   // the fund line and its cash balance line
+    opts._extraSheets = [
+      {name: 'Investment Details', rows: [['Folio No', 'Investor Name', 'Sr No', 'Scheme Name', 'Capital Commitment at Time of Investment (INR)', 'Allocation at Cost (%)', 'Amount Invested (INR)',
+        'Face Value (INR)', 'No. of Units', 'Current NAV (INR)', 'Current Valuation (INR)', 'Gain/Loss (INR)', 'Change in Value (%)']].concat(det).concat([[], ['TOTAL']]), boldRows: [0], autoWidth: true},
+      {name: 'Transaction Summary', rows: [['Folio No', 'Investor Name', 'Sr No', 'Transaction Type', 'Amount (INR)'], ['AIF0001', c.name, 1, 'Funds Received', 250000],
+        ['AIF0001', c.name, 2, 'Total Investment', -inv], ['AIF0001', c.name, 3, 'Management Fee', -(250000 - inv - cash)], ['AIF0001', c.name, 4, 'Cash Balance (Incl. Liquid Fund)', cash]], boldRows: [0], autoWidth: true},
+      {name: 'Unallocated Details', rows: [['Folio No', 'Investor Name', 'Sr No', 'Transaction Type', 'Amount (INR)'], ['AIF0001', c.name, 1, 'Funds Unutilized', cash], [], ['TOTAL']], boldRows: [0], autoWidth: true}];
+    say('This is Piper Serica’s statement of account for an investor’s folio — the workbook downloaded from Piper Serica can be uploaded exactly as it comes: Client Summary, Investment Details, Transaction Summary and Unallocated Details.');
+    say('');
+    say('WHAT BOSS READS');
+    [['Folio No', 'the account number (how the client is recognised again)'], ['Investor Name', 'whose folio it is (required)'], ['Fund / Class of Units', 'the line’s name, e.g. PIPER SERICA ANGEL FUND — Class A'],
+     ['Statement Date', 'the date the figures are true of'], ['Date of Agreement', 'when it started'],
+     ['Amount Invested (INR)', 'INVESTED — if blank, the schemes’ Amount Invested added up'], ['Current Valuation (INR)', 'CURRENT VALUE — if blank, the schemes’ Current Valuation added up'],
+     ['Cash Balance incl. Liquid Fund (INR)', 'a second line, Cash, at that amount — so the client’s total is the Total Value incl. Cash'],
+     ['Commitment, Called-Up, Uncalled, Received, Repaid', 'kept with the client’s line']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('Investment Details — one row per scheme, matched by Folio No, kept with the line (not added a second time). Transaction Summary and Unallocated Details are kept with it too. TOTAL lines are skipped.');
+  } else if(kind !== 'sip' && key === 'stocks motilal oswal'){
+    layout = 'mo_model_portfolio';
+    const dt = asOn, start = '2026-01-14';
+    const st = [['HDFCBANK', 40, 937.35, 817.8], ['ICICIBANK', 20, 1437, 1585.5], ['INFY', 20, 1481.52, 1103.4]];
+    const hold = st.map(x=>({s: x[0], q: x[1], bp: x[2], bv: Math.round(x[1] * x[2] * 100) / 100, mp: x[3], mv: Math.round(x[1] * x[3] * 100) / 100}));
+    const buy = hold.reduce((n, x)=>n + x.bv, 0), mkt = hold.reduce((n, x)=>n + x.mv, 0), cash = 2500, wd = 100, total = 100000, net = total - wd, cur = Math.round((mkt + cash) * 100) / 100;
+    const sumHead = ['Client Code', 'Client Name', 'Branch/BA Name', 'Status', 'Model Portfolio', 'As On Date', 'Investment Type', 'Investment Start Date', 'Model', 'Benchmark',
+      'Total Investment Value', 'Net Investment', 'Withdrawal', 'Dividend Paid', 'Current Portfolio Value', 'Cash Remaining', 'Total Equity Buy Value', 'Total Equity Market Value',
+      'Unrealised P&L', 'Realised P&L', 'Absolute Gain/Loss', 'Absolute Return %', 'No. of Holdings'];
+    const sumRow = ['MO10001', c.name, 'BRANCH01', 'Active', 'RS Alpha Bluechip Model Portfolio', d, 'LUMPSUM', '14-01-2026', 'Sub', 'Nifty 200', total, net, wd, 0, cur, cash,
+      buy, mkt, Math.round((mkt - buy) * 100) / 100, 0, Math.round((cur - net) * 100) / 100, Math.round((cur - net) / net * 10000) / 10000, hold.length];
+    rows = [sumHead, sumRow]; bold = [0]; samples = 1;
+    const holdRows = [['Client Code', 'Client Name', 'As On Date', 'Stock Name', 'Qty', 'Buy Price (₹)', 'Buy Value (₹)', 'Market Price (₹)', 'Market Value (₹)', 'Unrealised P&L (₹)', 'P&L %', 'Weight %']]
+      .concat(hold.map(x=>['MO10001', c.name, d, x.s, x.q, x.bp, x.bv, x.mp, x.mv, Math.round((x.mv - x.bv) * 100) / 100, Math.round((x.mv - x.bv) / x.bv * 10000) / 10000, Math.round(x.mv / cur * 10000) / 10000]))
+      .concat([[], ['TOTAL', '', '', '', '', '', buy, '', mkt, Math.round((mkt - buy) * 100) / 100]]);
+    opts._extraSheets = [{name: 'Holdings', rows: holdRows, boldRows: [0], autoWidth: true}];
+    say('This is Motilal Oswal’s model portfolio statement for a client — the workbook downloaded from Motilal Oswal can be uploaded exactly as it comes: the Client Summary sheet and the Holdings sheet.');
+    say('');
+    say('WHAT BOSS READS — Client Summary, one row per client');
+    [['Client Code', 'the account number (how the client is recognised again)'], ['Client Name', 'whose portfolio it is (required)'], ['Model Portfolio', 'the strategy, e.g. RS Alpha Bluechip Model Portfolio'],
+     ['As On Date', 'the date the figures are true of'], ['Investment Start Date', 'when it started'],
+     ['Net Investment', 'INVESTED — what went in less what was withdrawn (if blank, Total Investment Value less Withdrawal)'],
+     ['Current Portfolio Value', 'CURRENT VALUE — the stocks plus the cash remaining'],
+     ['Total Investment Value, Withdrawal, Dividend Paid, Cash Remaining, Equity Buy / Market Value, P&L, Benchmark', 'kept with the client’s line']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('Holdings — one row per stock (Client Code, Stock Name, Qty, Buy Price/Value, Market Price/Value, P&L, Weight), kept with the client’s line and not added to AUM a second time. The TOTAL line is skipped.');
+  } else if(kind !== 'sip' && /omni science$/.test(key)){
+    layout = 'omni_detailed';
+    rows = maOmniTplRows(c, asOn, 1); bold = [0, 8, 13]; samples = 1;
+    maOmniTplGuide(say, p);
+  } else if(kind === 'sip' && key === 'mf nj'){
+    /* NJ's own SIP Valuation Report — the layout of the sample the firm gave
+       (19-11-2026). Read by maNjSipReport, for SIPs only. */
+    layout = 'nj_sip';
+    const head = ['Sr No.', 'Investor', 'Scheme', 'Folio No', 'Start Date', 'End Date', 'Cease Date', 'Frequency', 'No Of Installments', 'SIP Installment Amount',
+      'Total Invested Value', 'Bal.\n Units', 'Cur.\n NAV', 'Current Value', 'Div R.', 'Div P.', 'Total\n (Rs.)', 'Annualized\n Return (%)', 'Abs.\n Return (%)', 'Latest Installment Date'];
+    const data = [[1, c.name, 'HDFC Flexi Cap Fund - Gr', '* 1234567890', '05-01-2022', '31-12-2099', '-', 'Monthly', 46, 5000, 230000, 180.5, 1650.2, 297861, 0, 0, 297861, 14.2, 29.5, d],
+      [2, c.name, 'SBI Small Cap Fund - Gr', '9876543210', '10-03-2021', '10-03-2031', '10-08-2025', 'Monthly', 53, 2000, 106000, 640.1, 180.4, 115474, 0, 0, 115474, 11.8, 8.9, '10-07-2025']];
+    rows = [[''], ['SIP Valuation Report'], head].concat(data).concat([['Total No of SIP : 2', '', '', '', '', '', '', '', 'Total :', 7000, 336000, '', '', 413335, 0, 0, 413335, '', '', ''],
+      ['Note:'], ['1) Folio No. with * symbol indicate Destatementized Folios.']]);
+    bold = [1, 2]; samples = data.length;
+    say('This is NJ’s own “SIP Valuation Report”. The report downloaded from NJ can be uploaded exactly as it comes — choose SIP registrations.');
+    say('');
+    say('WHAT BOSS READS — SIP figures only');
+    [['Investor', 'whose SIP it is (required)'], ['Scheme', 'the scheme (required)'], ['Folio No', 'the folio'], ['Start Date / End Date', 'the SIP’s dates'],
+     ['Cease Date', 'a date here means the SIP has stopped: it comes in as ceased and is not counted'], ['Frequency', 'Monthly, Quarterly …'],
+     ['SIP Installment Amount', 'the instalment, rupees (required)'], ['Latest Installment Date', 'its day is the SIP date']].forEach(x=>say(x[0] + ' — ' + x[1]));
+    say('Total Invested Value, Current Value and the other money columns belong to the AUM report and are not read from here: AUM comes only from the Scheme Wise Valuation Report.');
+    say('The Total line and the notes below it are skipped.');
+  } else if(kind === 'sip' && key === 'mf finowise'){
+    layout = 'finowise_sip';
+    const known = maTplKnown('finowise_sip', asOn);
+    const one = known.data.filter(r=>r[1] === c.pan);
+    const second = one[0].slice(); second[6] = '1234567891'; second[7] = 'SBI Small Cap Fund - Direct Growth'; second[13] = 3000; second[14] = 3000; second[19] = 'INF200K01T51';
+    rows = known.head.concat([one[0], second]); bold = known.bold; samples = 2;
+    say('This is Finowise’s Active SIP report for one investor — every SIP of theirs, one row each. The report downloaded from Finowise can be uploaded as it comes.');
+    say('');
+    say('THE COLUMNS BOSS READS');
+    say('Investor Name and PAN Number (whose SIPs these are), Folio, Scheme Name, Start Date, End Date, SIP Date, Frequency, SIP Amount (required), ISIN No.');
+  } else {
+    layout = 'generic';
+    const g = kind === 'sip' ? MA_TPL_GENERIC_SIP : (MA_TPL_GENERIC[p.product] || MA_TPL_GENERIC.Other);
+    const mine = g.data.filter(r=>r[1] === c.pan || r[0] === c.name);
+    const data = (mine.length ? mine : g.data.slice(0, 1)).map(r=>{ const x = r.slice(); x[0] = c.name; x[1] = c.pan; if(g.cols[2] && g.cols[2][1] === 'mobile') x[2] = c.mobile; return x; });
+    if(data.length < 2){ const x = data[0].slice(); const i = g.cols.findIndex(col=>col[2] && col[1] === 'text'); if(i >= 0) x[i] = String(x[i]) + ' (second)'; data.push(x); }
+    rows = [[p.name + ' ' + (MA_PRODUCT_LABEL[p.product] || p.product) + ' ' + (kind === 'sip' ? 'SIP statement' : 'holdings statement') + ' — ' + c.name + ' (' + c.pan + ') | As on ' + d],
+      g.cols.map(col=>col[0])].concat(data);
+    bold = [0, 1]; samples = data.length;
+    if(MA_TEMPLATE_PDF[key]) say(MA_TEMPLATE_PDF[key]);
+    say('One investor’s ' + (kind === 'sip' ? 'SIPs' : (MA_PRODUCT_LABEL[p.product] || p.product) + ' holdings') + ' on ' + p.name + ', a row each. A statement from ' + p.name + ' whose headings read like these is understood as it is — the names below are the surest.');
+    say('');
+    say('THE COLUMNS');
+    g.cols.forEach(col=>say(col[0] + (col[2] ? ' (required)' : '') + ' — ' + MA_TPL_TYPE_NOTE[col[1]]));
+  }
+  say('');
+  say('BEFORE YOU UPLOAD');
+  say('1. Put your client’s name and PAN where the sample says ' + c.name + ' / ' + c.pan + ' — that is how BOSS checks the statement is theirs. Left as the sample, BOSS asks which client it is rather than guessing.');
+  say('2. Replace the sample rows with the client’s own, one row per ' + (kind === 'sip' ? 'SIP' : 'scheme or holding') + '. Keep the heading row and column names.');
+  say('3. Upload it from the client’s Portfolio tab › Client-Wise Import, with ' + p.name + ' — ' + p.product + ' and ' + (kind === 'sip' ? 'SIP registrations' : 'Holdings') + ' chosen. You see every row before anything is saved; holdings already on file are updated, not doubled.');
+  const safe = s => String(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
+  return {sheets: [{name: layout === 'mo_model_portfolio' || layout === 'piper_soa' || layout === 'ins_policy' ? 'Client Summary' : kind === 'sip' ? 'SIP data' : 'Holdings', rows, boldRows: bold, autoWidth: true}]
+      .concat(opts._extraSheets || []).concat([{name: 'How to fill', rows: guide, boldRows: [0]}]),
+    file: safe(p.name + ' ' + p.product + ' client ' + (kind === 'sip' ? 'SIP' : 'holdings') + ' template') + '.xlsx', samples, layout};
+}
+function maDownloadClientTemplate(pid, kind){
+  const p = maPlatforms().find(x=>x.id === pid);
+  if(!p){ alert('Choose the platform first.'); return; }
+  const b = maClientTemplateBook(p, kind === 'sip' ? 'sip' : 'aum');
+  downloadXlsx(b.sheets, b.file);
 }
 function maDownloadTemplate(pid, kind, layout){
   const p = maPlatforms().find(x=>x.id === pid);
@@ -2868,6 +3820,21 @@ async function maReadFile(file, kind, password, strict){
     const h = new Uint8Array(buffer.slice(0, 4));
     if(!(h[0] === 0x25 && h[1] === 0x50 && h[2] === 0x44 && h[3] === 0x46)) throw new Error('This does not look like a real .pdf file.');
   }
+  /* NJ's two reports each go to their own section only (19-11-2026): the
+     SIP Valuation Report is SIPs and never AUM; the Scheme Wise Valuation
+     Report is AUM and never SIPs. Chosen under the other kind, nothing is
+     read from it, and it says which kind it is. */
+  if(format !== 'pdf'){
+    const njSip = await maNjSipReport(file);
+    if(njSip && typeof imGuard === 'function') imGuard('nj_sip');
+    if(njSip){
+      if(kind === 'sip') return {buffer, format, rows: njSip.rows, notes: njSip.notes, layout: 'nj_sip', status: njSip.rows.length ? 'Processed' : 'Nothing found'};
+      return {buffer, format, rows: [], layout: 'nj_sip', wrongKind: 'sip', status: 'Nothing found',
+        notes: ['This is NJ’s SIP Valuation Report — SIPs only. Upload it as SIP; nothing from it goes into AUM.']};
+    }
+    if(kind === 'sip' && await maNjValuation(file)) return {buffer, format, rows: [], layout: 'nj_valuation', wrongKind: 'aum', status: 'Nothing found',
+      notes: ['This is NJ’s Scheme Wise Valuation (AUM) report — it carries no SIPs. Upload it as AUM; nothing from it goes into SIP.']};
+  }
   let rows = [], notes = [], status;
   /* A statement whose layout is known is read that way (MaStatements). */
   if(format === 'pdf' && !strict){
@@ -2878,14 +3845,16 @@ async function maReadFile(file, kind, password, strict){
         throw new Error(password ? 'The PDF password is incorrect.' : 'This PDF is password protected. Enter the PDF password and upload again.');
       st = null;
     }
+    if(st && typeof imGuard === 'function') imGuard(st.id);
     if(st) return {buffer, format, rows: st.rows, notes: st.notes, layout: st.id, status: st.rows.length ? 'Processed' : 'Nothing found'};
   }
   if(format !== 'pdf' && !strict){
     const known = await maKnownLayout(file, kind);
-    if(known) return {buffer, format, rows: known.rows, notes: known.notes, layout: known.fmt.id, detailsOnly: !!known.detailsOnly,
+    if(known) return {buffer, format, rows: known.rows, notes: known.notes, layout: known.fmt.id, detailsOnly: !!known.detailsOnly, summary: known.summary || null,
       refused: !!known.refused, kind: known.kind || kind,
       status: known.detailsOnly ? MA_DETAILS_ONLY : known.rows.length ? 'Processed' : 'Nothing found'};
   }
+  if(typeof imGuard === 'function') imGuard('generic');
   try {
     const out = await MaExtract.extract(file, buffer.slice(0), format, password, kind, strict);
     rows = out.holdings; notes = out.notes;
@@ -2927,7 +3896,10 @@ async function maUploadAll(){
       const m = document.getElementById('maUploadMsg'); if(m) m.textContent = MA.msg;
       try {
         if(job.auto && results.some(x=>x.job && x.job.platform === job.platform && x.rta)) continue;   // an RTA file is one report, not a statement with a SIP table
-        const r = await maReadFile(job.file, job.kind, password, !!job.auto);
+        /* An import template of this platform reads the file first (import-templates.js). */
+        window._maReadHint = {platform: job.platform.name, product: job.platform.product, mode: MA.uploadType};
+        let r;
+        try { r = await maReadFile(job.file, job.kind, password, !!job.auto); } finally { window._maReadHint = null; }
         /* A registrar's file says what it is: a SIP report chosen under AUM
            (or the other way round) is filed as what it is, and said so. */
         const isRta = /^rta_/.test(r.layout || '');
@@ -2990,7 +3962,7 @@ async function maUploadAll(){
         skipped: 0, date: new Date().toISOString(), by: currentUser, batchId});
       await save('importHistory');
       const snap = saved.map(r=>r.created.snapshotDate).sort().pop();
-      await maSyncCrm({asOn: snap, batchId});
+      await maSyncCrm({asOn: snap, batchId, uploadIds: saved.map(r=>r.created && r.created.upload && r.created.upload.id).filter(Boolean)});
     }
   } finally {
     MA.busy = false;
@@ -3039,7 +4011,7 @@ function maShowResults(){
     <div class="table-wrap" id="maResultTable"><table><thead><tr><th>Platform</th><th>Category</th><th>File</th><th>Result</th><th>Compared with BOSS</th></tr></thead>
     <tbody>${rowsHtml || '<tr><td colspan="5" class="empty">No file was read.</td></tr>'}</tbody></table></div>`,
     `<button class="btn" onclick="closeModal()">Close</button>
-     ${ok.some(r=>r.created.rowsCount) ? `<button class="btn" onclick="maExportXlsx({batch:'${esc(R.batchId)}'}, '${R.uploadType === 'client' ? esc(R.clientName).replace(/'/g, '') : 'Platform upload'}')">Generate Report</button>` : ''}
+     ${ok.some(r=>r.created.rowsCount) ? `<button class="btn" onclick="maExportXlsx({batch:'${jsq(R.batchId)}'}, '${R.uploadType === 'client' ? esc(R.clientName).replace(/'/g, '') : 'Platform upload'}')">Generate Report</button>` : ''}
      <button class="btn primary" onclick="closeModal(); ${dash}">Open the dashboard</button>`);
 }
 
@@ -3114,7 +4086,11 @@ function maExportXlsx(scope, label){
    line cannot: the schemes themselves, the SIPs, the loans, and a way to
    the client's full multi-asset dashboard.
    ===================================================================== */
-function maClientBlockHtml(clientId){
+/* Inside the Platform-reported holdings block (opts.inPlatform), the totals
+   are already shown just above it: the second row of cards repeated them
+   (19-11-2026), so only the schemes, SIPs and loans are drawn. */
+function maClientBlockHtml(clientId, opts){
+  opts = opts || {};
   if(typeof DB === 'undefined' || !maUploads().length) return '';
   const editable = maCanUpload();
   const st = maState();
@@ -3128,10 +4104,11 @@ function maClientBlockHtml(clientId){
   const loans = h.filter(r=>r.product === MA_LOANS);
   return `
     <div class="between" style="margin-top:14px"><div class="section-title" style="margin:0">Holdings by scheme, from the uploaded files</div>
-      <button class="btn sm ghost" onclick="ReviewReport.open('${esc(clientId)}')">Review report</button></div>
+      <button class="btn sm ghost" onclick="ReviewReport.open('${jsq(clientId)}')">Review report</button></div>
     <div class="small-note" style="margin-top:4px">Read from the AUM and SIP files uploaded in Platform Import Mapping — the newest version of each platform and category.
       ${t.loans ? 'Loans against securities are shown on their own and are not part of the AUM.' : ''}</div>
-    ${repKpis([{label: 'Current value', html: money(t.current_value)}, {label: 'Invested', html: money(t.invested)},
+    ${opts.inPlatform ? (t.loans ? repKpis([{label: 'Loans (LAS)', html: money(t.loans), note: 'not in AUM'}]) : '')
+      : repKpis([{label: 'Current value', html: money(t.current_value)}, {label: 'Invested', html: money(t.invested)},
       {label: 'Gain', html: money(t.gain_loss), tone: t.gain_loss >= 0 ? 'ok' : 'danger', note: t.return_pct === null ? '' : maPct(t.return_pct)},
       {label: 'XIRR', value: maPct(t.xirr)}, {label: 'Monthly SIP', html: money(t.sip_monthly), note: t.live_sips + ' live'},
       t.loans ? {label: 'Loans (LAS)', html: money(t.loans), note: 'not in AUM'} : null])}
@@ -3188,7 +4165,7 @@ async function maSaveManual(clientId, platform, product, kind, rows, note){
   DB.assetUploads = (DB.assetUploads || []).concat([up]);
   await save('assetUploads');
   maInvalidate();
-  await maSyncCrm({asOn: today});
+  await maSyncCrm({asOn: today, clientIds: [clientId]});
   return up;
 }
 function maEditFieldsHtml(kind, r){
@@ -3197,6 +4174,10 @@ function maEditFieldsHtml(kind, r){
   const platNames = Array.from(new Set(plats.map(p=>p.name).concat(r && r.platform ? [r.platform] : []))).sort();
   const field = (id, label, input, req) => `<div class="field"><label>${esc(label)}${req ? ' <span class="req">*</span>' : ''}</label>${input}</div>`;
   const num = (id, val) => `<input type="text" inputmode="decimal" id="${id}" value="${esc(String(val))}">`;
+  /* worked out unless typed: a typed value is marked, and only a marked one is kept as typed */
+  const auto = (id, val) => `<input type="text" inputmode="decimal" id="${id}" value="${esc(String(val))}" placeholder="worked out" oninput="this.dataset.typed='1'">`;
+  const classes = Array.from(new Set(['Equity', 'Debt', 'Hybrid', 'Gold', 'Liquid', 'Mutual Fund', 'PMS', 'AIF', 'Alternative', 'Insurance', 'Cash', 'Real Estate', 'Other'].concat(v('asset_class') ? [v('asset_class')] : [])));
+  const assetIn = `<input type="text" id="maeAsset" list="maeAssets" value="${esc(v('asset_class'))}" placeholder="from the category"><datalist id="maeAssets">${classes.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>`;
   return `<div class="field-grid">
       ${field('maePlatform', 'Platform', `<input type="text" id="maePlatform" list="maePlatforms" value="${esc(v('platform'))}" placeholder="e.g. NJ, Motilal Oswal"><datalist id="maePlatforms">${platNames.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>`, true)}
       ${field('maeProduct', 'Category', `<select id="maeProduct">${MA_PRODUCTS.map(p=>`<option value="${p}" ${(v('product') || 'MF') === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`, true)}
@@ -3208,15 +4189,27 @@ function maEditFieldsHtml(kind, r){
     </div>
     ${kind === 'sip' ? `<div class="field-grid">
         ${field('maeSip', 'SIP amount', num('maeSip', v('sip_amount')), true)}
-        ${field('maeFreq', 'Frequency', `<select id="maeFreq">${['Monthly', 'Quarterly', 'Half-Yearly', 'Yearly', 'Weekly', 'Daily'].map(f=>`<option ${(v('frequency') || 'Monthly') === f ? 'selected' : ''}>${f}</option>`).join('')}</select>`)}
-        ${field('maeStart', 'Start date', `<input type="date" id="maeStart" value="${esc(v('start_date'))}">`)}
+        ${field('maeFreq', 'Frequency', `<select id="maeFreq">${['Monthly', 'Quarterly', 'Half-Yearly', 'Yearly', 'Weekly', 'Fortnightly', 'Daily'].map(f=>`<option ${(v('frequency') || 'Monthly') === f ? 'selected' : ''}>${f}</option>`).join('')}</select>`)}
+        ${field('maeDay', 'SIP day', num('maeDay', v('sip_day')))}
         ${field('maeStatus', 'Status', `<select id="maeStatus">${['Active', 'Paused', 'Ceased'].map(f=>`<option ${(v('status') || 'Active') === f ? 'selected' : ''}>${f}</option>`).join('')}</select>`)}
+        ${field('maeStart', 'Start date', `<input type="date" id="maeStart" value="${esc(v('start_date'))}">`)}
+        ${field('maeEnd', 'End date', `<input type="date" id="maeEnd" value="${esc(v('end_date'))}">`)}
+        ${field('maeAsset', 'Asset class', assetIn)}
       </div>` : `<div class="field-grid">
         ${field('maeQty', 'Units / quantity', num('maeQty', v('quantity')))}
+        ${field('maeAvg', 'Average cost / NAV', num('maeAvg', v('avg_cost')))}
         ${field('maeInv', 'Invested', num('maeInv', v('invested')))}
+        ${field('maePrice', 'Current price / NAV', num('maePrice', v('current_price')))}
         ${field('maeCur', 'Current value', num('maeCur', v('current_value')), true)}
         ${field('maeAsOf', 'Value as on', `<input type="date" id="maeAsOf" value="${esc(v('as_of') || maToday())}">`)}
-      </div>`}`;
+        ${field('maeGain', 'Gain / loss', auto('maeGain', v('gain_loss')))}
+        ${field('maeRet', 'Return %', auto('maeRet', v('return_pct')))}
+        ${field('maeXirr', 'XIRR %', num('maeXirr', v('xirr')))}
+        ${field('maeStart', 'Investment date', `<input type="date" id="maeStart" value="${esc(v('start_date'))}">`)}
+        ${field('maeAsset', 'Asset class', assetIn)}
+        ${field('maeSub', 'Sub-category', `<input type="text" id="maeSub" value="${esc(v('category'))}" placeholder="e.g. Large Cap, Flexi Cap, Liquid">`)}
+      </div>
+      <div class="small-note" style="margin-top:0">Gain / loss and Return % are worked out from Invested and Current value unless you type your own. Units × Average cost and Units × Current price fill Invested and Current value when those are left blank. XIRR is kept as you enter it.</div>`}`;
 }
 function maOpenEdit(clientId, kind, ref){
   if(!maCanUpload()){ alert('You do not have permission to change portfolio data.'); return; }
@@ -3225,8 +4218,8 @@ function maOpenEdit(clientId, kind, ref){
   maEditState = {clientId, kind: kind === 'sip' ? 'sip' : 'aum', ref: ref || '', was: r ? Object.assign({}, r) : null};
   const c = (DB.clients || []).find(x=>x.id === clientId) || {};
   const switcher = ref ? '' : `<div class="row" style="gap:6px;margin-bottom:10px">
-      <button class="btn sm ${maEditState.kind === 'aum' ? 'primary' : ''}" onclick="maOpenEdit('${esc(clientId)}','aum','')">A holding</button>
-      <button class="btn sm ${maEditState.kind === 'sip' ? 'primary' : ''}" onclick="maOpenEdit('${esc(clientId)}','sip','')">A SIP</button></div>`;
+      <button class="btn sm ${maEditState.kind === 'aum' ? 'primary' : ''}" onclick="maOpenEdit('${jsq(clientId)}','aum','')">A holding</button>
+      <button class="btn sm ${maEditState.kind === 'sip' ? 'primary' : ''}" onclick="maOpenEdit('${jsq(clientId)}','sip','')">A SIP</button></div>`;
   openModal((ref ? 'Edit ' : 'Add ') + (maEditState.kind === 'sip' ? 'SIP' : 'investment') + ' — ' + (c.cmsName || ''), switcher + maEditFieldsHtml(maEditState.kind, r)
     + `<div class="small-note">Saved as a version entered by hand for this client, platform and category${r && !r.manual ? '; the uploaded figure stays on file underneath and comes back if this entry is removed' : ''}. AUM, SIP, the dashboards and the review report follow at once.</div>
        <div id="maeNote" class="small-note" style="color:var(--danger)"></div>`,
@@ -3240,20 +4233,46 @@ async function maSaveEdit(){
   const platform = val('maePlatform'), product = val('maeProduct'), name = val('maeName');
   if(!platform) return say('Enter the platform.');
   if(!name) return say('Enter the scheme or security.');
-  const row = {security_name: name, isin: val('maeIsin').toUpperCase() || null, identifier: val('maeId') || null};
-  if(st.kind === 'sip'){
-    const amt = num('maeSip');
-    if(amt === null || isNaN(amt) || amt <= 0) return say('Enter the SIP amount as a number.');
-    Object.assign(row, {sip_amount: amt, frequency: val('maeFreq') || 'Monthly', start_date: val('maeStart') || null, status: val('maeStatus') || 'Active'});
-    MaExtract.completeSip(row);
-  } else {
-    const cur = num('maeCur'), inv = num('maeInv'), qty = num('maeQty');
-    if(cur === null || isNaN(cur)) return say('Enter the current value as a number.');
-    if(isNaN(inv) || isNaN(qty)) return say('Invested and units have to be numbers, or left blank.');
-    Object.assign(row, {current_value: cur, invested: inv, quantity: qty, as_of: val('maeAsOf') || maToday()});
-    if(inv !== null && inv > 0){ row.gain_loss = maRound(cur - inv, 2); row.return_pct = maRound((cur - inv) / inv * 100, 2); }
-  }
   const was = st.was;
+  /* EVERY FIELD IS KEPT (30-11-2026). The row starts from the one being edited — XIRR, asset class,
+     sub-category, the file's own details (extra, sleeves) — and the form's fields are written over it,
+     so an edit no longer drops what it does not show. */
+  const carry = {};
+  if(was){
+    (st.kind === 'sip' ? MA_SIP_FIELDS : MA_HOLDING_FIELDS).concat(MA_KEEP_OBJECTS).forEach(k=>{ if(was[k] !== undefined && was[k] !== null && k !== 'client_id') carry[k] = was[k]; });
+  }
+  const row = Object.assign(carry, {security_name: name, isin: val('maeIsin').toUpperCase() || null, identifier: val('maeId') || null});
+  const typed = id => !!((document.getElementById(id) || {}).dataset || {}).typed;
+  if(st.kind === 'sip'){
+    const amt = num('maeSip'), day = num('maeDay');
+    if(amt === null || isNaN(amt) || amt <= 0) return say('Enter the SIP amount as a number.');
+    if(isNaN(day) || (day !== null && (day < 1 || day > 31))) return say('The SIP day is a day of the month, 1 to 31, or blank.');
+    const end = val('maeEnd'), start = val('maeStart');
+    if(start && end && end < start) return say('The end date is before the start date.');
+    delete row.monthly_amount; delete row.live;
+    Object.assign(row, {sip_amount: amt, frequency: val('maeFreq') || 'Monthly', sip_day: day, start_date: start || null, end_date: end || null,
+      status: val('maeStatus') || 'Active'});
+    const keepClass = val('maeAsset') || row.asset_class || null;
+    MaExtract.completeSip(row);
+    /* completeSip works the class out from the scheme's name; one typed (or already on the row) wins */
+    if(keepClass) row.asset_class = keepClass;
+  } else {
+    let cur = num('maeCur'), inv = num('maeInv');
+    const qty = num('maeQty'), avg = num('maeAvg'), price = num('maePrice'), xirr = num('maeXirr');
+    if([inv, qty, avg, price, xirr].some(x=>isNaN(x))) return say('Units, average cost, invested, current price and XIRR have to be numbers, or left blank.');
+    if(inv === null && qty !== null && avg !== null) inv = maRound(qty * avg, 2);
+    if(cur === null && qty !== null && price !== null) cur = maRound(qty * price, 2);
+    if(cur === null || isNaN(cur)) return say('Enter the current value as a number (or units and current price).');
+    let gain = num('maeGain'), ret = num('maeRet');
+    if(isNaN(gain) || isNaN(ret)) return say('Gain / loss and Return % have to be numbers, or left blank to be worked out.');
+    /* Not typed: worked out from Invested and Current value, so a changed amount never keeps a stale gain. */
+    /* with no Invested to work from, the file's own figure is kept only while the value it belongs to is unchanged */
+    const sameValue = was && Number(was.current_value) === cur;
+    if(!typed('maeGain') || gain === null) gain = inv !== null ? maRound(cur - inv, 2) : (!typed('maeGain') && sameValue ? (row.gain_loss ?? null) : null);
+    if(!typed('maeRet') || ret === null) ret = inv !== null && inv > 0 ? maRound((cur - inv) / inv * 100, 2) : (!typed('maeRet') && sameValue ? (row.return_pct ?? null) : null);
+    Object.assign(row, {current_value: cur, invested: inv, quantity: qty, avg_cost: avg, current_price: price, gain_loss: gain, return_pct: ret, xirr,
+      as_of: val('maeAsOf') || maToday(), start_date: val('maeStart') || null, asset_class: val('maeAsset') || null, category: val('maeSub') || null});
+  }
   const fresh = Object.assign({product, platform}, row);
   const rows = [row];
   /* Moved to another platform, category or scheme: the old one is removed
@@ -3269,7 +4288,11 @@ async function maSaveEdit(){
   await logAudit('CMS', st.clientId, was ? 'Portfolio Holding Corrected' : 'Portfolio Holding Added', [
     {field: 'Holding', oldValue: was ? (was.platform + ' · ' + was.product + ' · ' + (was.security_name || '')) : '', newValue: platform + ' · ' + product + ' · ' + name},
     {field: st.kind === 'sip' ? 'SIP amount' : 'Current value', oldValue: was && was[amtField] !== undefined ? String(was[amtField]) : '', newValue: String(row[amtField])}]
-    .concat(st.kind !== 'sip' && was && String(was.invested || '') !== String(row.invested || '') ? [{field: 'Invested', oldValue: String(was.invested || ''), newValue: String(row.invested || '')}] : []));
+    .concat(was ? (st.kind === 'sip'
+        ? [['frequency', 'Frequency'], ['sip_day', 'SIP day'], ['start_date', 'Start date'], ['end_date', 'End date'], ['status', 'Status'], ['asset_class', 'Asset class']]
+        : [['invested', 'Invested'], ['quantity', 'Units'], ['avg_cost', 'Average cost'], ['current_price', 'Current price'], ['gain_loss', 'Gain / loss'], ['return_pct', 'Return %'],
+           ['xirr', 'XIRR %'], ['as_of', 'Value as on'], ['start_date', 'Investment date'], ['asset_class', 'Asset class'], ['category', 'Sub-category']])
+      .filter(([k])=>String(was[k] ?? '') !== String(row[k] ?? '')).map(([k, l])=>({field: l, oldValue: String(was[k] ?? ''), newValue: String(row[k] ?? '')})) : []));
   maEditState = null;
   closeModal();
   render();
@@ -3289,11 +4312,11 @@ async function maRemoveHolding(clientId, ref){
 /* The button on the client's Portfolio tab. */
 function maAddInvestmentButton(clientId){
   if(typeof maCanUpload !== 'function' || !maCanUpload()) return '';
-  return `<button class="btn sm primary" onclick="maOpenEdit('${esc(clientId)}','aum','')">+ Add investment</button>`;
+  return `<button class="btn sm primary" onclick="maOpenEdit('${jsq(clientId)}','aum','')">+ Add investment</button>`;
 }
 
 /* ---- the four sections of Setup › Platform Import Mapping ----------- */
-const MA_SECTIONS = [['upload', 'Upload files'], ['reports', 'Import comparison']];
+const MA_SECTIONS = [['upload', 'Upload files'], ['swpstp', 'SWP / STP'], ['reports', 'Import comparison'], ['templates', 'Import templates']];
 function maSectionBar(cur){
   maStyle();
   /* One section: what the files hold is read on the Main Dashboard and the
@@ -3307,5 +4330,7 @@ function maSectionHtml(cur){
   if(cur === 'data') return viewAssets();
   if(cur === 'sips') return viewAssetSips();
   if(cur === 'reports') return typeof icHistoryHtml === 'function' ? icHistoryHtml() : '';
+  if(cur === 'templates') return typeof itSectionHtml === 'function' ? itSectionHtml() : '';
+  if(cur === 'swpstp') return typeof spSectionHtml === 'function' ? spSectionHtml() : '';
   return '';
 }

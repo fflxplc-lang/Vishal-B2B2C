@@ -149,8 +149,9 @@ suite(async t => {
       const subs = DB.tasks.filter(x=>x.parentTaskId === pid && !x.deletedAt);
       navigate('dst', pid);
       await new Promise(z=>setTimeout(z, 200));
-      const table = [...document.querySelectorAll('table')].find(tb=>/Task Time/i.test(tb.innerText));
-      const shown = table ? [...table.querySelectorAll('input[type=time]')].map(x=>x.value) : [];
+      /* since 24-11-2026 the column is Start – End: a start picker (tt_) and an end picker (te_) per row */
+      const table = [...document.querySelectorAll('table')].find(tb=>/Start – End|Task Time/i.test(tb.innerText) && tb.querySelector('input[type=time][id^="tt_"]'));
+      const shown = table ? [...table.querySelectorAll('input[type=time][id^="tt_"]')].map(x=>x.value) : [];
       return {kind, times: subs.map(s=>s.taskTime), shown};
     }, parent);
     if(r.kind !== 'INPUT:time') throw new Error('Task Time is ' + r.kind + ', not a time picker');
@@ -165,7 +166,7 @@ suite(async t => {
       const el = document.getElementById('tt_' + sub.id);
       el.value = '17:45';
       el.dispatchEvent(new Event('change', {bubbles: true}));
-      const audited = ()=>DB.auditLog.some(a=>a.recordId === pid && (a.details || []).some(d=>d.field === 'Task Time' && d.newValue === '17:45'));
+      const audited = ()=>DB.auditLog.some(a=>a.recordId === pid && (a.details || []).some(d=>(d.field === 'Task Time' || d.field === 'Start – End') && d.newValue === '17:45'));
       for(let i = 0; i < 30 && !(sub.taskTime === '17:45' && audited()); i++) await new Promise(z=>setTimeout(z, 100));
       const audit = audited();
       return {now: sub.taskTime, audit};

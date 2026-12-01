@@ -371,3 +371,44 @@ table.xl-grid.xl-modern td.xl-edited::after { border-color: transparent #f2a900 
 @media (max-width: 900px) { .cv-jsplit { grid-template-columns: 1fr; } }
 .cv-bars-gap { margin-top: 12px; }
 .cv-bars > .cv-bars-h:first-child { margin-top: 0; }
+
+/* A family report: a tab per member on Detailed Portfolio and Freedom Blueprint (23-11-2026). */
+.xl-members { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; background: #f6f8fa; border-bottom: 1px solid #e3e6ea; }
+.xl-members[hidden] { display: none; }
+.xl-mtab { border: 1px solid #cfd6de; background: #fff; color: #1f3864; border-radius: 999px; padding: 5px 12px; font: 600 12.5px/1.2 inherit; cursor: pointer; }
+.xl-mtab i { font-style: normal; font-weight: 500; color: #6b7280; margin-left: 4px; }
+.xl-mtab.on { background: #1f3864; color: #fff; border-color: #1f3864; }
+.xl-mtab.on i { color: #dbe4f0; }
+.xl-mnote { font-size: 12px; color: #6b7280; margin-left: 6px; }
+.xl-note { margin: 16px; padding: 16px; }
+/* Freedom Blueprint: the client's own goals, from the Blueprint module. */
+.xl-goals { margin: 12px 12px 4px; padding: 14px 16px; }
+.xl-goals-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-bottom: 8px; }
+.xl-goals-head b { font-size: 14px; color: #1f3864; }
+.xl-goals-who { font-weight: 700; margin: 10px 0 4px; color: #0f766e; }
+.xl-goals-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.xl-goals-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #6b7280; padding: 6px 8px; border-bottom: 1px solid #e5e7eb; }
+.xl-goals-table td { padding: 7px 8px; border-bottom: 1px solid #f0f1f3; }
+.xl-goals-table .num { text-align: right; white-space: nowrap; }
+.xl-gsrc { font-size: 10.5px; color: #0f766e; background: #e6f4f1; border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
+.xl-gbar { display: inline-block; width: 70px; height: 6px; border-radius: 3px; background: #e5e7eb; overflow: hidden; vertical-align: middle; }
+.xl-gbar span { display: block; height: 100%; background: #0f766e; }
+
+/* RIA Insight, the review's last sheet (23-11-2026). */
+.ria-ins-wrap{padding:14px 16px}
+.ria-ins-top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;margin-bottom:10px}
+.ria-ins-top b{font-size:16px;color:#1f3864}
+.ria-ins{margin:0 0 12px;padding:14px 16px}
+.ria-ins-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.ria-ins-head b{font-size:14.5px}
+.ria-ins-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:6px}
+.ria-ins-kpis>div{border:1px solid #e5e7eb;border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.ria-ins-kpis span{font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:#6b7280}
+.ria-ins-kpis b{font-size:16px}
+.ria-ins-kpis i{font-style:normal;font-size:11.5px;color:#6b7280}
+.ria-ins-sec{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#0f766e;margin:12px 0 6px}
+.ria-ins-list{margin:0;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.ria-ins-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 14px;font-size:13px}
+.ria-ins-grid label{display:block;font-size:11.5px;font-weight:700;color:#1f3864;margin-bottom:2px}
+.ria-ins.card{background:#fff;border:1px solid #e5e7eb;border-radius:14px}
+.ria-ins .badge{font-size:11px}

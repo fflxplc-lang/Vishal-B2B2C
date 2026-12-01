@@ -248,7 +248,7 @@ suite(async t => {
 
   await t.step('the review report lists each account with what was invested in it', async () => {
     const det = await t.eval(async id => {
-      ReviewReport.open(id);
+      ReviewReport.open(id, 'individual');
       for(let i = 0; i < 60; i++){
         await new Promise(r => setTimeout(r, 250));
         if(document.querySelectorAll('#xlTabs .xl-tab').length) break;

@@ -119,6 +119,31 @@ function createAccess({ getStore, revision }) {
     return out;
   }
 
+  /* ---- scopes and Operations ---- */
+  const SCOPE_KEYS = ['own', 'team', 'branch', 'all'];
+  function scopeParts(sc) {
+    const p = String(sc || 'own').split(',').map((x) => x.trim()).filter((x) => SCOPE_KEYS.indexOf(x) >= 0);
+    if (p.indexOf('all') >= 0) return ['all'];
+    const rest = p.filter((x) => x !== 'own');
+    return rest.length ? rest : ['own'];
+  }
+  function setting(key, def) {
+    const s = (value('settings', {}) || {})[key];
+    const v = s && s.value;
+    return v === undefined || v === null || v === '' ? def : v;
+  }
+  function isOps(m) {
+    if (!m || m.role === 'Admin' || !m.branch) return false;
+    const sw = setting('access.opsBranchWide', true);
+    if (sw === false || sw === 'false') return false;
+    const all = ((value('config', {}) || {}).departments) || [];
+    const names = (Array.isArray(m.departments) ? m.departments : []).map((id) => (all.find((d) => d && d.id === id) || {}).name).filter(Boolean);
+    if (!names.length && m.department) names.push(m.department);
+    const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim().split(' ').map((w) => w.replace(/s$/, '')).join(' ');
+    const want = String(setting('access.opsDepartments', 'Operations')).split(',').map(norm).filter(Boolean);
+    return names.some((n) => { const d = norm(n); return want.some((w) => d === w || (' ' + d + ' ').indexOf(' ' + w + ' ') >= 0); });
+  }
+
   /* ---- who is asking ---- */
   function principal(user) {
     if (!user) return null;
@@ -128,17 +153,23 @@ function createAccess({ getStore, revision }) {
     const member = live.find((t) => t.id === user.member_id) || (byEmail.length === 1 ? byEmail[0] : null);
     const partnerSide = !!(member && (member.partnerPobId || member.partnerTeamOf));
     if (!partnerSide) {
-      const admin = user.role === 'admin' || (member && (member.role === 'Admin' || member.scope === 'all'));
+      const parts = scopeParts(member && member.scope);
+      const admin = user.role === 'admin' || (member && (member.role === 'Admin' || parts.indexOf('all') >= 0));
       if (admin) return { kind: 'admin', unrestricted: true, user, member, label: 'Company admin' };
       if (!member) return { kind: 'employee', unrestricted: false, user, member: null, ids: new Set(), pobs: new Set(), scope: 'own', label: 'Employee' };
-      const scope = member.scope || 'own';
-      const people = scope === 'team' ? [member].concat(descendants(team, member.id)) : [member];
+      /* A scope can be several at once ("team,branch"): own always, plus the
+         reporting line, plus the branch. Operations staff work their whole
+         branch (Setup settings access.opsBranchWide / access.opsDepartments). */
+      const scope = parts.join(',');
+      const team2 = parts.indexOf('team') >= 0;
+      const people = team2 ? [member].concat(descendants(team, member.id)) : [member];
       const ids = new Set(people.map((t) => t.id));
       // The partners an employee is the assigned RM of are their responsibility.
       const pobs = new Set(people.map((t) => t.partnerPobId).filter(Boolean));
       list('pjOnboarding').forEach((r) => { if (r && !r.deletedAt && ids.has(r.assignedTo)) pobs.add(r.id); });
-      return { kind: 'employee', unrestricted: false, user, member, ids, pobs, scope,
-        branch: scope === 'branch' ? member.branch || '' : null, label: 'Employee' };
+      const ops = isOps(member);
+      return { kind: 'employee', unrestricted: false, user, member, ids, pobs, scope, ops,
+        branch: (parts.indexOf('branch') >= 0 || ops) ? member.branch || '' : null, label: ops ? 'Operations' : 'Employee' };
     }
     const cfg = value('config', {}) || {};
     if (member.partnerTeamOf && !member.partnerPobId) {
@@ -399,7 +430,13 @@ function createAccess({ getStore, revision }) {
     if (platform === 'partner') return isPartnerSide(p);
     return !isPartnerSide(p);
   }
-  return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary,
+  /* The calls the faster store routes make (batch reads, the write route's
+     second check, deleting a whole store), answered by these same rules —
+     one policy, never two. Writes are already narrowed by authorize(). */
+  function filterRead(user, key, text) { const t = read(key, text, principal(user)); return t === null ? null : t; }
+  function guardWrite(user, key, before, patch, value2, removed) { return { patch, value: value2, removed, denied: [] }; }
+  function mayDeleteStore(user, key) { return deletable(key, principal(user)); }
+  return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary, filterRead, guardWrite, mayDeleteStore, scopeParts,
     mayUsePlatform, reach, rowVisible };
 }
 

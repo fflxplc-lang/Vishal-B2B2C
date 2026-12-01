@@ -1,7 +1,7 @@
 /* CLIENT-WISE IMPORT FROM THE CLIENT'S PORTFOLIO TAB (changes 14-11-2026).
 
    Beside + Add investment: choose the platform, upload the client's report
-   (Excel or PDF), check which client it is, preview and correct every row,
+   (Excel), check which client it is, preview and correct every row,
    confirm — and the client's AUM, platform lines and the rest follow. The
    same file twice is refused; a re-import updates, never duplicates; a hand
    entry is not overwritten unless somebody ticks it; a report for somebody
@@ -132,20 +132,26 @@ suite(async t => {
   await t.step('the same file again is refused', async () => {
     await open();
     const r = await pick('mf-finowise', F.march);
-    if(!r.dup || r.can.ok) throw new Error('the repeat was not refused: ' + JSON.stringify(r.can));
+    if(!r.dup || r.can.ok) throw new Error('the repeat was not refused: ' + JSON.stringify(r.can) + ' ' + r.statuses.join(' | ') + ' ' + JSON.stringify(await t.eval(()=>cwi.rows.map(x=>x.note))));
     await t.eval(()=>cwiClose());
     return r.can.why;
   });
 
-  await t.step('next month: the changed value updates, the unchanged one is left, a hand entry is not overwritten', async () => {
+  await t.step('next month: the changed value updates, the unchanged one is left; a hand entry and a scheme not in the report are kept when unticked', async () => {
     await t.eval(async (cid)=>{ await maSaveManual(cid, 'Finowise', 'MF', 'aum', [{security_name: 'ZZ Hand Fund - Direct Growth', identifier: 'F-109', quantity: 10, invested: 10000, current_value: 11000}], 'by hand'); }, ids.k);
     await open();
     const r = await pick('mf-finowise', F.april);
     const s = r.statuses.join(' | ');
     if(!/changed:ZZ Bluechip[^|]*\+/.test(s)) throw new Error('the changed value is not an update: ' + s);
     if(!/same:ZZ Short Debt[^|]*-/.test(s)) throw new Error('the unchanged row is not left out: ' + s);
-    if(!/manual:ZZ Hand Fund[^|]*-/.test(s)) throw new Error('the hand entry would be overwritten: ' + s);
+    /* The report updates a hand entry it differs from, and replaces what it
+       no longer lists — both offered, both can be declined (changes 16-11-2026;
+       cwi-updates-not-adds.js has the default). Declined here. */
+    if(!/manual:ZZ Hand Fund[^|]*\+/.test(s)) throw new Error('the hand entry is not offered for updating: ' + s);
     if(r.missing !== 1) throw new Error('the scheme not in the report was not noticed: ' + r.missing);
+    const offered = await t.eval(()=>({replace: cwi.replace.length, on: cwi.replaceOn}));
+    if(offered.replace !== 1 || !offered.on) throw new Error('replacing the scheme not in the report is not offered: ' + JSON.stringify(offered));
+    await t.eval(()=>{ cwi.replaceOn = false; const h = cwi.rows.find(x=>/Hand Fund/.test(x.v.security_name)); cwiToggle(h.i, false); });
     await confirm();
     const b = await book();
     const blue = b.rows.filter(x=>/Bluechip/.test(x.n));
@@ -185,15 +191,13 @@ suite(async t => {
     return 'asked, confirmed, imported';
   });
 
-  await t.step('a PDF statement is read and imported the same way', async () => {
+  await t.step('a PDF statement is refused: client-wise reports are Excel (changes 17-11-2026)', async () => {
     await open();
     const r = await pick('aif-piper-serica', F.pdf);
-    if(r.step !== 'preview') throw new Error('PDF not read: ' + r.err);
-    if(!/new:ZZ Growth AIF/.test(r.statuses.join('|'))) throw new Error('rows: ' + r.statuses.join('|'));
-    await confirm(); await t.eval(()=>cwiClose());
-    const b = await book();
-    if(!b.rows.some(x=>/Growth AIF/.test(x.n) && x.v === 1150000)) throw new Error('the AIF is not on the book: ' + JSON.stringify(b.rows));
-    return 'PDF read off its text layer; AIF 11,50,000 on the book';
+    const accept = await t.eval(()=>document.getElementById('cwiFile') ? document.getElementById('cwiFile').getAttribute('accept') : '');
+    await t.eval(()=>cwiClose());
+    if(r.step === 'preview' || !/Excel/.test(r.err || '')) throw new Error('a PDF was taken: ' + JSON.stringify(r));
+    return 'refused: "' + String(r.err).slice(0, 70) + '…"';
   });
 
   await t.step('nothing went wrong on the page', async () => {

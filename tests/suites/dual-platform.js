@@ -56,7 +56,11 @@ suite(async t => {
     const r = await req('GET', host || H.combined, '/api/storage/' + key, {cookie});
     return r.status === 200 ? JSON.parse(r.json.value) : {status: r.status};
   };
-  const put = (cookie, key, body, host, headers) => req('PUT', host || H.combined, '/api/storage/' + key, {cookie, json: body, headers});
+  /* A save says which build of the page made it (the server refuses an outdated page's saves). */
+  let gate = null;
+  const stamp = async () => gate || (gate = (await req('GET', H.combined, '/api/health', {})).json.gate);
+  const put = async (cookie, key, body, host, headers) => req('PUT', host || H.combined, '/api/storage/' + key,
+    {cookie, json: body, headers: Object.assign({'X-CRM-Build': await stamp(), 'X-CRM-Stamped': '1'}, headers || {})});
   const patch = (cookie, key, p, host) => put(cookie, key, {patch: Object.assign({kind: 'rows'}, p)}, host);
   // This suite's own records (L-…, C-…, T-…, A-…); the admin's page adds sample ones of its own.
   const ids = v => (Array.isArray(v) ? v.map(r => r.id).filter(id => /^[A-Z]-/.test(String(id))).sort().join(',') : JSON.stringify(v));

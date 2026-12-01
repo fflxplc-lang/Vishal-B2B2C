@@ -180,4 +180,134 @@ suite(async t => {
     if(after !== 'readyToQualify') throw new Error('it moved to ' + after);
     return 'Send the FQ Assessment · Qualify held as "Awaiting the FQ Result…"';
   });
+
+  t.section('the same mobile again');
+
+  /* The website now sends an attemptId per test and posts again on a network error. */
+  const postAs = (a) => t.eval(async a => {
+    const res = await fetch('/api/public/website-lead', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({consent: true, name: a.name, mobile: a.mobile, city: 'Varanasi', slots: [],
+        fq: {score: a.score, band: 'Smart Starter', points: a.score, max: 100, attemptId: a.attemptId, completedAt: a.at,
+        answers: [{pillar: 'Earn', question: 'How do you spend a bonus?', answer: 'Invest it', option: 'A', points: 8}]}})});
+    const body = await res.json();
+    DB.leads = await sget('leads', []);
+    const mine = DB.leads.filter(x => x.mobile === a.mobile && !x.deletedAt);
+    return {status: res.status, body, count: mine.length,
+      leads: mine.map(l => ({id: l.id, name: (l.firstName + ' ' + (l.lastName || '')).trim(), score: l.fqPercent,
+        history: (l.fqHistory || []).length, earlier: l.earlierLeadIds || [], desc: String(l.description || '').split('\n')[0]}))};
+  }, a);
+
+  await t.step('same name and same mobile updates the lead they already have', async () => {
+    const m = '9876500211';
+    const a = await postAs({mobile: m, name: 'ZZ Repeat Person', score: 40, attemptId: 'zzattempt-0001', at: new Date(Date.now() - 60000).toISOString()});
+    const b = await postAs({mobile: m, name: '  zz repeat   PERSON ', score: 66, attemptId: 'zzattempt-0002', at: new Date().toISOString()});
+    if(a.status !== 200 || !a.body.created) throw new Error('first post: ' + JSON.stringify(a));
+    if(b.status !== 200 || b.body.created !== false) throw new Error('second post: ' + JSON.stringify(b.body));
+    if(b.count !== 1 || b.leads[0].score !== 66 || b.leads[0].history !== 2) throw new Error('leads: ' + JSON.stringify(b.leads));
+    return 'one lead, score 40 → 66, two tests in its history (name matched ignoring case and spaces)';
+  });
+
+  await t.step('same mobile with a different name is a new lead that points at the earlier one', async () => {
+    const m = '9876500211';
+    const r = await postAs({mobile: m, name: 'ZZ Family Member', score: 52, attemptId: 'zzattempt-0003', at: new Date().toISOString()});
+    if(r.status !== 200 || !r.body.created) throw new Error(JSON.stringify(r.body));
+    const fresh = r.leads.find(l => l.id === r.body.leadId), first = r.leads.find(l => l.id !== r.body.leadId);
+    if(r.count !== 2 || !fresh || !first) throw new Error('leads: ' + JSON.stringify(r.leads));
+    if(!fresh.earlier.includes(first.id) || !/Earlier lead with this mobile/.test(fresh.desc)) throw new Error('no link to the earlier lead: ' + JSON.stringify(fresh));
+    return 'two leads on ' + m + ' · the new one names ' + first.id;
+  });
+
+  await t.step('the website retrying the same test adds nothing', async () => {
+    const m = '9876500211';
+    const r = await postAs({mobile: m, name: 'ZZ Family Member', score: 52, attemptId: 'zzattempt-0003', at: new Date().toISOString()});
+    if(r.status !== 200 || !r.body.ok || !r.body.repeat) throw new Error(JSON.stringify(r.body));
+    if(r.count !== 2 || r.leads.some(l => l.history !== (l.name === 'ZZ Family Member' ? 1 : 2))) throw new Error('changed: ' + JSON.stringify(r.leads));
+    return 'answered ok (repeat) · still two leads, no history added';
+  });
+
+  t.section('Select Preferred Time or Any Time');
+
+  /* One address may post only 6 leads a minute; the steps above used that up. */
+  await t.step('wait out the per-minute limit', async () => { await new Promise(r => setTimeout(r, 61000)); return 'waited 61s'; });
+
+  const postPref = (a) => t.eval(async a => {
+    const res = await fetch('/api/public/website-lead', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({consent: true, name: a.name, mobile: a.mobile, city: 'Varanasi', slots: a.slots, timePreference: a.pref, note: a.note,
+        fq: {score: 55, band: 'Smart Starter', points: 55, max: 100, attemptId: a.attemptId, completedAt: new Date().toISOString(),
+        answers: [{pillar: 'Earn', question: 'How do you spend a bonus?', answer: 'Invest it', option: 'A', points: 8}]}})});
+    const body = await res.json();
+    DB.leads = await sget('leads', []);
+    const l = DB.leads.find(x => x.mobile === a.mobile && !x.deletedAt);
+    return {status: res.status, body, lead: l && {id: l.id, pref: l.callTimePreference, req: l.meetingRequest, fqPref: l.fqTest && l.fqTest.timePreference,
+      desc: String(l.description || '')}};
+  }, a);
+
+  await t.step('Any Time is saved as Any Time, with no time made up, and the card says so', async () => {
+    const r = await postPref({mobile: '9876500221', name: 'ZZ Any Time', slots: [], pref: 'any', note: 'Retirement planning', attemptId: 'zzattempt-0101'});
+    if(r.status !== 200 || !r.lead) throw new Error(JSON.stringify(r));
+    if(r.lead.pref !== 'Any Time' || r.lead.req.preference !== 'Any Time' || r.lead.fqPref !== 'Any Time' || r.lead.req.slots.length) throw new Error(JSON.stringify(r.lead));
+    if(r.lead.req.note !== 'Retirement planning' || !/Call time: Any Time/.test(r.lead.desc)) throw new Error('note/description: ' + JSON.stringify(r.lead.req) + ' ' + r.lead.desc.slice(0, 200));
+    const card = await t.eval(async id => { navigate('lms', id); await new Promise(r => setTimeout(r, 250)); return (document.getElementById('callRequestCard') || {}).innerText || ''; }, r.lead.id);
+    if(!/Any Time/.test(card) || !/Retirement planning/.test(card)) throw new Error('card: ' + card);
+    return 'callTimePreference "Any Time", no slots, note kept · card: "Any Time — happy to be called whenever it suits"';
+  });
+
+  await t.step('Select Preferred Time keeps every time chosen and needs at least one', async () => {
+    const ist = d => new Date(Date.now() + d * 86400000 + 5.5 * 3600e3).toISOString().slice(0, 11);
+    const times = [ist(1) + '10:00', ist(2) + '12:30', ist(3) + '18:15'];
+    t.expectConsole(/status of 400 \(Bad Request\)/); // the refusal below is the point of this step
+    const none = await postPref({mobile: '9876500222', name: 'ZZ Pref None', slots: [], pref: 'preferred', attemptId: 'zzattempt-0102'});
+    if(none.status !== 400 || !/at least one preferred time/i.test(none.body.message)) throw new Error('no time accepted: ' + JSON.stringify(none.body));
+    const r = await postPref({mobile: '9876500222', name: 'ZZ Pref Three', slots: times, pref: 'preferred', attemptId: 'zzattempt-0103'});
+    if(r.status !== 200 || r.lead.pref !== 'Preferred Time' || r.lead.req.slots.join() !== times.join()) throw new Error(JSON.stringify(r.lead));
+    if(!/Preferred times: /.test(r.lead.desc)) throw new Error('description: ' + r.lead.desc.slice(0, 200));
+    return 'none → 400 "at least one preferred time" · three times kept in order, "Preferred Time"';
+  });
+
+  t.section('details first, call time later (one lead)');
+
+  await t.step('wait out the per-minute limit again', async () => { await new Promise(r => setTimeout(r, 61000)); return 'waited 61s'; });
+
+  const postStep = (a) => t.eval(async a => {
+    const body = {name: a.name, mobile: a.mobile, city: 'Varanasi', step: a.step,
+      fq: {score: 48, band: 'Conscious Spender', points: 77, max: 160, attemptId: a.attemptId, completedAt: a.at,
+        answers: [{pillar: 'Earn', question: 'How do you spend a bonus?', answer: 'Invest it', option: 'A', points: 8}]}};
+    if (a.step !== 'details') Object.assign(body, {consent: true, slots: a.slots || [], timePreference: a.pref, note: a.note || ''});
+    const res = await fetch('/api/public/website-lead', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const out = await res.json();
+    DB.leads = await sget('leads', []);
+    const mine = DB.leads.filter(x => x.mobile === a.mobile && !x.deletedAt);
+    const tasks = (await sget('tasks', [])).filter(x => mine.some(l => l.id === x.leadId));
+    return {status: res.status, body: out, count: mine.length, tasks: tasks.length,
+      lead: mine[0] && {id: mine[0].id, pref: mine[0].callTimePreference, consent: mine[0].consentToConnect, req: mine[0].meetingRequest || null}};
+  }, a);
+  const at = new Date().toISOString();
+
+  await t.step('details alone store the lead, with no call time and no call task', async () => {
+    const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'details', attemptId: 'zzattempt-0201', at});
+    if(r.status !== 200 || !r.body.created || r.count !== 1) throw new Error(JSON.stringify(r));
+    if(r.lead.pref !== 'Not chosen yet' || r.lead.consent !== false || r.lead.req || r.tasks) throw new Error('lead: ' + JSON.stringify(r.lead) + ' tasks ' + r.tasks);
+    return 'one lead · "Not chosen yet" · no meeting request · no task';
+  });
+
+  await t.step('the website retrying the details adds nothing', async () => {
+    const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'details', attemptId: 'zzattempt-0201', at});
+    if(r.status !== 200 || !r.body.repeat || r.count !== 1 || r.tasks) throw new Error(JSON.stringify(r));
+    return 'answered ok (repeat) · still one lead';
+  });
+
+  await t.step('"When suits you?" then updates that same lead and raises the call task', async () => {
+    const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'call', pref: 'any', note: 'Retirement', attemptId: 'zzattempt-0201', at});
+    if(r.status !== 200 || !r.body.updated || r.count !== 1) throw new Error(JSON.stringify(r));
+    if(r.lead.pref !== 'Any Time' || r.lead.consent !== true || !r.lead.req || r.lead.req.preference !== 'Any Time' || r.lead.req.note !== 'Retirement') throw new Error('lead: ' + JSON.stringify(r.lead));
+    const card = await t.eval(async id => { navigate('lms', id); await new Promise(r => setTimeout(r, 250)); return (document.getElementById('callRequestCard') || {}).innerText || ''; }, r.lead.id);
+    if(!/Any Time/.test(card)) throw new Error('card: ' + card);
+    return 'same lead ' + r.lead.id + ' · Any Time · note kept · call card shows Any Time · tasks: ' + r.tasks;
+  });
+
+  await t.step('a repeat of the call post adds nothing more', async () => {
+    const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'call', pref: 'any', note: 'Retirement', attemptId: 'zzattempt-0201', at});
+    if(r.status !== 200 || !r.body.repeat || r.count !== 1) throw new Error(JSON.stringify(r));
+    return 'answered ok (repeat) · still one lead, tasks: ' + r.tasks;
+  });
 });

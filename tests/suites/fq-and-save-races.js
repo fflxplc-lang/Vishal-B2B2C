@@ -83,6 +83,7 @@ suite(async t => {
   });
 
   await t.step('two saves in flight, then a third: the newest change is what the server keeps', async () => {
+    t.expectConsole(/409/);              // the server holding a save back to ask is the point
     const r = await t.eval(async (id)=>{
       /* A colleague's lead the tab has not seen, so the server merges. */
       const cur = JSON.parse((await (await fetch('/api/storage/leads', {headers: apiHeaders()})).json()).value || '[]');
@@ -115,8 +116,10 @@ suite(async t => {
         await aSent;
         l.zzStep = 'second';
         const b = save('leads');
-        await bSent;
+        /* Saves of one list go one after another (21-11-2026): the second leaves only once the
+           first has answered, so the first is let go before the second is waited for. */
         releaseA(); await a;
+        await bSent;
         releaseB(); await b;
       } finally { window.fetch = realFetch; }
       const local = (DB.leads.find(x=>x.id === id) || {}).zzStep;

@@ -31,14 +31,17 @@ suite(async t => {
     return {btns, text: document.getElementById('content').innerText};
   }, id);
 
-  await t.step('the bulk client has Skip; the LMS client does not, and its order still waits for the review', async () => {
+  /* Since 16-11-2026 every client may skip a step (Changes 16). What stays
+     the bulk client's alone is passing the checks INSIDE a step: the LMS
+     client's order still waits for the allocation review. */
+  await t.step('the bulk client has Skip; the LMS client may skip the step too, and its order still waits for the review', async () => {
     const b = await panel(ids.bulk), l = await panel(ids.lms);
     if(!b.btns.some(x=>/^Skip/.test(x.text))) throw new Error('no Skip for the bulk client');
     if(!/Bulk upload client/.test(b.text)) throw new Error('the bulk client is not labelled');
-    if(l.btns.some(x=>/^Skip/.test(x.text))) throw new Error('the LMS client was offered Skip');
+    if(!l.btns.some(x=>/^Skip/.test(x.text))) throw new Error('the LMS client was not offered Skip');
     const placed = l.btns.find(x=>/Review the Allocation First|Transaction Placed/.test(x.text));
     if(!placed || !placed.disabled) throw new Error('the LMS client\'s Transaction Placed is no longer held: ' + JSON.stringify(placed));
-    return 'Skip for bulk only; LMS order held as before';
+    return 'Skip for both; the LMS order is held for the review as before';
   });
 
   await t.step('Skip moves the bulk client on, writes nothing else, and records the skip', async () => {
@@ -120,7 +123,7 @@ suite(async t => {
       const skipped = [...document.querySelectorAll('.step.skipped .lbl')].map(x=>x.textContent.replace('(skipped)', '').trim());
       const skipBtn = [...document.querySelectorAll('#content button')].some(b=>/^Skip/.test(b.textContent.trim()));
       return {stage: DB.clients.find(x=>x.id === ids.bulk).cmsStage, skipped, skipBtn,
-        note: (document.getElementById('content').innerText.match(/Skipped \(bulk upload client\):[^\n]*/) || [''])[0]};
+        note: (document.getElementById('content').innerText.match(/Skipped( \(bulk upload client\))?:[^\n]*/) || [''])[0]};
     }, ids);
     if(r.stage !== 'readyForRMS') throw new Error('stage is ' + r.stage);
     for(const s of ['Place Order', 'Unit Allotted', 'Login Credentials & Platform Link'])

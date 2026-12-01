@@ -83,6 +83,8 @@ suite(async t => {
     const ctx = await t.page.context().browser().newContext({storageState: await t.page.context().storageState()});
     const p = await ctx.newPage();
     await p.route('**/api/storage/team', r => r.request().method() === 'GET' ? r.fulfill({status: 503, body: 'restarting'}) : r.continue());
+    /* The page reads every store in one request first; with that down too it reads them one by one. */
+    await p.route('**/api/storage-batch**', r => r.fulfill({status: 503, body: 'restarting'}));
     p.on('console', () => {});
     await p.goto(t.url('/'), {waitUntil: 'domcontentloaded'});
     await p.waitForFunction(() => /could not load everything/.test(document.body.innerText) || document.querySelector('.topnav-user-name'),

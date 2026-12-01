@@ -172,6 +172,7 @@ function accountJson(u) {
     resetRequestedAt: u.reset_requested_at || null,
     resetPending: !!(u.reset_hash && u.reset_expires && u.reset_expires > Date.now()),
     passwordSetBy: u.password_set_by || null,
+    twoFactor: !!u.two_factor,
   };
 }
 
@@ -206,6 +207,9 @@ if (fs.existsSync(DB_FILE)) {
   try { store = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
   catch (e) { console.error('Could not parse existing data.json — starting from an empty store. Original error:', e.message); }
 }
+/* Client links on file get their id (made from their token) once; nothing else
+   about them changes. See linkIds (19-11-2026). */
+try { const l = store.docLinks ? JSON.parse(store.docLinks) : null; if (Array.isArray(l) && linkIds(l)) store.docLinks = JSON.stringify(l); } catch (e) {}
 let writePending = false, writeAgain = false;
 
 /* BACKUPS OF THE STORE. data.json is the whole database and each write
@@ -313,16 +317,28 @@ function publishChange(keys, origin) {
   }, 40);
 }
 
+const storeHashCache = new Map();   // fingerprints of whole stores, for /api/storage-batch
 function writeToDisk() {
   storeRevision++;
+  /* Something was written: no fingerprint is kept against an old copy of a store. */
+  storeHashCache.clear();
   if (writePending) { writeAgain = true; return; } // coalesce rapid back-to-back writes into one
   writePending = true;
   const tmpFile = DB_FILE + '.tmp';
+  /* The write is finished only once the new file has replaced the old: a
+     save arriving while the swap is still under way waits its turn, instead
+     of starting to rewrite the very file being swapped in (17-11-2026). */
   fs.writeFile(tmpFile, JSON.stringify(store), (err) => {
-    writePending = false;
-    if (err) { console.error('Failed writing data.json:', err); return; }
+    if (err) {
+      console.error('Failed writing data.json:', err);
+      writePending = false;
+      writeAgain = false;
+      setTimeout(writeToDisk, 1000);   // a failed write is tried again, not left to the next save
+      return;
+    }
     fs.rename(tmpFile, DB_FILE, (err2) => { // atomic-ish swap: never leaves a half-written data.json on disk
       if (err2) console.error('Failed finalizing data.json:', err2);
+      writePending = false;
       if (writeAgain) { writeAgain = false; writeToDisk(); }
       if (Date.now() - lastBackupAt > 3600 * 1000) backupStore('');
     });
@@ -663,14 +679,17 @@ function httpsProbeJson(opts, cb) {
   cb = callOnce(cb);
   let target;
   try { target = new URL(opts.url); } catch (e) { return cb({ ok: false, message: 'That is not a valid URL.' }); }
-  if (target.protocol !== 'https:') return cb({ ok: false, message: 'Use an https:// endpoint.' });
-  const req = https.request({
-    hostname: target.hostname, port: target.port || 443,
+  const plain = target.protocol === 'http:' && opts.allowHttp;            // only the test provider base (CRM_AI_PROVIDER_TEST_BASE)
+  if (target.protocol !== 'https:' && !plain) return cb({ ok: false, message: 'Use an https:// endpoint.' });
+  const timeoutMs = Math.max(1000, Number(opts.timeout) || 15000);
+  const req = (plain ? http : https).request({
+    hostname: target.hostname, port: target.port || (plain ? 80 : 443),
     path: target.pathname + target.search, method: opts.method || 'GET',
     headers: Object.assign({ 'User-Agent': 'Finowise-CRM/1.0', 'Accept': 'application/json' }, opts.headers || {}),
-    timeout: 15000,
+    timeout: timeoutMs,
   }, (res) => {
     let data = '';
+    res.on('close', () => { if (!res.complete) cb({ ok: false, message: 'Could not reach the provider — the connection closed before the reply was complete.' }); });
     res.setEncoding('utf8');
     res.on('data', d => { if (data.length < 20000) data += d; });
     res.on('end', () => {
@@ -681,7 +700,7 @@ function httpsProbeJson(opts, cb) {
       cb({ ok, json, status: res.statusCode, message: ok ? 'OK' : ('HTTP ' + res.statusCode + (why ? ' — ' + why : '')) });
     });
   });
-  req.on('timeout', () => { req.destroy(); cb({ ok: false, message: 'The provider did not answer within 15 seconds.' }); });
+  req.on('timeout', () => { req.destroy(); cb({ ok: false, timeout: true, message: 'The provider did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds.' }); });
   req.on('error', e => cb({ ok: false, message: 'Could not reach the provider — ' + e.message }));
   if (opts.body) req.write(opts.body);
   req.end();
@@ -956,6 +975,7 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
   /* The mark is the whole of the masthead now — no wordmark under it, no
      tagline — so it carries the card on its own and is sized to. */
   .mark{display:flex; justify-content:center; margin-bottom:4px}
+  .logo-svg{width:128px; height:128px; display:block}
   .logo-img{max-height:128px; max-width:300px; width:auto; display:block}
   .rule{height:1px; background:var(--line); margin:24px 0 22px}
   .platform{text-align:center; margin-top:10px; font-size:12px; font-weight:700; letter-spacing:1.4px;
@@ -985,7 +1005,7 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
     letter-spacing:.2px;
   }
   @media (max-width:420px){ .card{padding:30px 22px 24px}
-    .logo-img{max-height:96px; max-width:220px} }
+    .logo-svg{width:96px; height:96px} .logo-img{max-height:96px; max-width:220px} }
 </style>
 </head>
 <body>
@@ -1006,6 +1026,8 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
     </form>
     <div class="foot">Authorised access only</div>
   </div>
+  <script>/* Signed out: the data BOSS kept in this browser to open quickly goes too. */
+    try { indexedDB.deleteDatabase('boss-cache'); localStorage.removeItem('boss-cache-who'); } catch (e) {}</script>
 </body>
 </html>`;
 }
@@ -1452,7 +1474,7 @@ app.use((req, res, next) => {
   res.redirect('/set-password?next=' + encodeURIComponent(req.originalUrl));
 });
 app.use((req, res, next) => {
-  if (isSignedIn(req) || req.path === '/api/health') return next();
+  if (isSignedIn(req) || req.path === '/api/health' || req.path === '/api/load-stats') return next();
   // A reset link is for somebody who cannot sign in.
   if (req.path === '/reset-password') return next();
   // The service worker script carries no data; a browser fetches it without
@@ -1543,6 +1565,112 @@ app.get('/api/me/access', checkApiKey, (req, res) => {
   res.set('Cache-Control', 'no-store').json(access.summary(p, platformOf(req)) || {});
 });
 
+/* ---------------------------------------------------------------------
+   OPENING BOSS QUICKLY (18-11-2026)
+
+   A refresh read every store one after another — 120-odd requests, each
+   waiting for the one before, every byte uncompressed (nginx compresses
+   pages, not JSON). On an office connection that was 13 of the 15 seconds
+   it took to open. Two fixes, neither of which changes what anybody may see:
+
+   · /api/storage-batch reads many stores in one request, each through the
+     same access.filterRead as a single read;
+   · JSON and the page's scripts go compressed when the browser accepts it
+     (Node's own zlib: no new dependency, nothing compiled at install). */
+const zlib = require('zlib');
+function acceptsGzip(req) { return /\bgzip\b/.test(req.get('Accept-Encoding') || ''); }
+function sendJsonFast(req, res, obj, status) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.status(status || 200);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Accept-Encoding');
+  if (body.length < 2048 || !acceptsGzip(req)) { res.setHeader('Content-Length', body.length); return res.end(body); }
+  zlib.gzip(body, { level: 1 }, (err, gz) => {
+    if (err) { res.setHeader('Content-Length', body.length); return res.end(body); }
+    res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Content-Length', gz.length); res.end(gz);
+  });
+}
+
+/* POST /api/storage-batch {keys:[...]} -> { values: {key: text | null} }.
+   null is "no such store", what a single read answers 404 for. */
+/* Only what changed (18-11-2026): the browser keeps each store it read, with
+   a fingerprint of exactly what it was sent, and names those fingerprints in
+   `have`. A store whose fingerprint still matches what this person would be
+   sent now is answered "same" and not sent again; anything else is sent whole
+   with its new fingerprint. The comparison is against what the server holds
+   this moment, through the same access filter, so nothing stale is ever kept. */
+/* A store's fingerprint is remembered against the store itself (no copy is
+   held); a copy narrowed for one person is fingerprinted afresh — a few
+   milliseconds — rather than kept, so memory does not grow with the team.
+   (storeHashCache is declared beside writeToDisk, which empties it.) */
+function textHash(key, text) {
+  const whole = store[key] === text;
+  const c = whole ? storeHashCache.get(key) : null;
+  if (c && c.t === text) return c.h;
+  const h = crypto.createHash('sha1').update(text).digest('base64').slice(0, 27);
+  if (whole) storeHashCache.set(key, { t: text, h });
+  return h;
+}
+app.post('/api/storage-batch', checkApiKey, (req, res) => {
+  const t0 = Date.now();
+  const keys = Array.isArray(req.body && req.body.keys) ? req.body.keys.filter((k) => typeof k === 'string').slice(0, 1000) : null;
+  if (!keys) return res.status(400).json({ error: 'keys must be a list' });
+  const have = req.body && req.body.have && typeof req.body.have === 'object' ? req.body.have : {};
+  const user = signedInUser(req), values = {}, hashes = {}, same = [];
+  /* Whose copy this is, as an opaque tag: a browser that finds a different
+     person's tag on its cache wipes it. */
+  const who = user ? crypto.createHash('sha1').update('boss-cache:' + user.id).digest('hex').slice(0, 16) : '';
+  keys.forEach((k) => {
+    const v = store[k];
+    if (v === undefined) { values[k] = null; return; }
+    let text = access.filterRead(user, k, v);
+    if (text === null) { values[k] = null; return; }
+    if (k === 'sdcCourses') text = sdcServer.filterCourses(text, user);
+    const h = textHash(k, text);
+    if (have[k] && have[k] === h) same.push(k);
+    else { values[k] = text; hashes[k] = h; }
+  });
+  sendJsonFast(req, res, { values, hashes, same, who, ms: Date.now() - t0 });
+});
+
+/* HOW LONG OPENING TOOK, AS IT HAPPENED (18-11-2026). Each browser reports
+   its own load once — timings in milliseconds, bytes, and which stores were
+   largest by name — and the last 40 are kept in memory (gone at a restart).
+   No record, no person and no value is in it: only numbers and store names,
+   so it can be read without signing in, by whoever is looking into speed. */
+const loadReports = [];
+app.post('/api/load-report', checkApiKey, (req, res) => {
+  const b = req.body || {};
+  const num = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x) : null);
+  const r = { at: new Date().toISOString(), total: num(b.total), html: num(b.html), script: num(b.script), data: num(b.data),
+    drawn: num(b.drawn), boot: num(b.boot), batchMs: num(b.batchMs), serverMs: num(b.serverMs), bytesDown: num(b.bytesDown),
+    stores: num(b.stores), fromCache: num(b.fromCache), sent: num(b.sent), writes: num(b.writes), conn: String(b.conn || '').slice(0, 20),
+    biggest: Array.isArray(b.biggest) ? b.biggest.slice(0, 15).map((x) => [String(x[0]).slice(0, 60), num(x[1])]) : [],
+    slowSteps: Array.isArray(b.slowSteps) ? b.slowSteps.slice(0, 15).map((x) => [String(x[0]).slice(0, 60), num(x[1])]) : [] };
+  loadReports.push(r); if (loadReports.length > 40) loadReports.shift();
+  res.json({ ok: true });
+});
+/* The same merge, on demand, for an administrator (it also runs at every start). */
+app.post('/api/admin/merge-duplicate-reviews', checkApiKey, requireApiAdmin, (req, res) => {
+  const n = mergeDuplicateReviews();
+  if (n) writeToDisk();
+  res.set('Cache-Control', 'no-store').json({ ok: true, merged: n });
+});
+app.post('/api/admin/merge-branches', checkApiKey, requireApiAdmin, (req, res) => {
+  const n = mergeBranches();
+  if (n) writeToDisk();
+  res.set('Cache-Control', 'no-store').json({ ok: true, changed: n });
+});
+app.get('/api/load-stats', (req, res) => {
+  let bytes = 0; Object.keys(store).forEach((k) => { bytes += (store[k] || '').length; });
+  const big = Object.keys(store).map((k) => [k.replace(/^assetRows\..*/, 'assetRows.*'), (store[k] || '').length])
+    .reduce((m, [k, n]) => { m[k] = (m[k] || 0) + n; return m; }, {});
+  res.set('Cache-Control', 'no-store').json({ storeMB: +(bytes / 1e6).toFixed(1), stores: Object.keys(store).length,
+    largestMB: Object.entries(big).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, n]) => [k, +(n / 1e6).toFixed(2)]),
+    loads: loadReports.slice().reverse() });
+});
+
 // GET /api/storage/:key -> { key, value } | 404
 app.get('/api/storage/:key', checkApiKey, (req, res) => {
   const raw = store[req.params.key];
@@ -1554,7 +1682,7 @@ app.get('/api/storage/:key', checkApiKey, (req, res) => {
   if (value === null) return res.status(404).json({ error: 'not found' });
   // The course library: only the courses this person has been given (skill-center-server.js).
   if (req.params.key === 'sdcCourses') value = sdcServer.filterCourses(value, reader);
-  res.json({ key: req.params.key, value });
+  sendJsonFast(req, res, { key: req.params.key, value });
 });
 
 /* AN ATTENDANCE ROW IS WRITTEN ONCE AND NOT EDITED.
@@ -1780,7 +1908,13 @@ function mayAssignTask(member, toId, team) {
   const d = teamDepths(team);
   return (d[toId] === undefined ? 0 : d[toId]) >= (d[member.id] === undefined ? 0 : d[member.id]);
 }
-function tasksGuard(before, after, member, fromForm) {
+/* WHO A TASK MAY BE GIVEN TO, CHECKED WHERE A PERSON GIVES IT (01-12-2026). The rule — your own level
+   or below — is about a person assigning or reassigning, so it is held on the saves that do that: the
+   DST form and the Edit Task dialog ("X-CRM-Form: dst:<task id>", checking that task and its
+   sub-tasks) and the DST list's bulk Assign ("dst", checking every row it changed). It was held on
+   every save of the task list, so a task BOSS raises by itself for somebody else — the lead's RM, a
+   manager's approval — refused every later task save of the person whose action raised it. */
+function tasksGuard(before, after, member, fromForm, formRecord) {
   let old, next;
   try { old = JSON.parse(before || '[]'); next = JSON.parse(after); } catch (e) { return null; }
   if (!Array.isArray(next)) return null;
@@ -1790,14 +1924,13 @@ function tasksGuard(before, after, member, fromForm) {
   for (const t of next) {
     if (!t || t.deletedAt) continue;
     const was = byId.get(t.id);
-    if (member && t.assignTo && (!was || was.assignTo !== t.assignTo) && !mayAssignTask(member, t.assignTo, team)) {
+    const assigning = fromForm && (!formRecord || t.id === formRecord || t.parentTaskId === formRecord);
+    if (assigning && member && t.assignTo && (!was || was.assignTo !== t.assignTo) && !mayAssignTask(member, t.assignTo, team)) {
       const to = team.find((x) => x && x.id === t.assignTo);
       return 'You can assign or reassign a task only to people at your own level or below you in the reporting line. '
         + ((to && to.name) || t.assignTo) + ' is above you' + (t.id ? ' (' + t.id + ')' : '') + '.';
     }
-    if (fromForm && t.assignedDate && (!was || was.assignedDate !== t.assignedDate)
-        && String(t.assignedDate).slice(0, 10) < today)
-      return 'Assigned Date cannot be in the past. Please select today or a later date.';
+    /* An Assigned Date in the past is allowed (27-11-2026, asked for by the firm). */
   }
   for (const t of next) {
     if (!t || t.deletedAt || !t.assignedDate || !t.dueDate) continue;
@@ -1854,6 +1987,21 @@ function leaveGuard(before, after) {
       const own = datesOf(o), gone = ((o.cancellation || {}).dates || []).map(day);
       if (datesOf(r).some((d) => own.indexOf(d) < 0 || gone.indexOf(d) >= 0))
         return 'The kept dates must lie inside the original leave and not on a cancelled date.';
+    }
+  }
+  /* Work is not delegated to somebody who has applied for leave on any of the same dates — Pending,
+     Approved or Rejected (26-11-2026). Checked on a new request, so two people applying at once
+     cannot both get through; older requests are not looked at again. */
+  const CLASHES = ['Pending', 'Approved', 'Rejected'];
+  for (const r of next) {
+    if (!r || !r.id || byId.has(r.id) || r.delegated !== 'Yes' || !r.handoverTo || !r.from) continue;
+    const a1 = day(r.from), a2 = day(r.to || r.from);
+    for (const o of all.values()) {
+      if (!o || o.id === r.id || o.userId !== r.handoverTo || o.deletedAt || CLASHES.indexOf(o.status) < 0 || !o.from) continue;
+      const b1 = day(o.from), b2 = day(o.to || o.from);
+      if (a1 <= b2 && b1 <= a2)
+        return 'The person chosen for your delegated work has applied for leave on ' + b1 + (b2 !== b1 ? ' to ' + b2 : '')
+          + ' (' + o.status + '), which overlaps ' + a1 + (a2 !== a1 ? ' to ' + a2 : '') + '. Choose another colleague.';
     }
   }
   for (const r of next) {
@@ -1934,6 +2082,102 @@ function compOffGuard(before, after) {
       reset) whose copy of a record is older than the stored one does not
       replace it: the stored record is kept, and the tab is sent it.
    ===================================================================== */
+/* ---- THE BUILD A PAGE WAS LOADED FROM (changes 16-11-2026) ----------
+   A tab opened before an update keeps running the code it was opened
+   with, and an old page saves the old way: whole lists, its own copies of
+   every record. Left alone, one such tab — on a desk nobody has touched
+   since last week — puts old stages and old values back over everybody's
+   newer work every time it saves anything. So every page says which build
+   it came from, and a save from any other build is refused: the page keeps
+   its work, says so, and asks to be reloaded. */
+const BUILD_ID = (() => {
+  const h = crypto.createHash('sha1');
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/review/review-report.js']
+    .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
+  return h.digest('hex').slice(0, 12);
+})();
+function buildRefusal(req) {
+  if (process.env.CRM_BUILD_GATE === 'off') return null;
+  const b = req.get('X-CRM-Build') || '';
+  /* A page that knows its build carries it stamped in (sendPage) and says so.
+     One that only asked the server is a copy from before 19-11-2026 that may
+     be running older code than its answer: refused as outdated, reloaded. */
+  if (b === BUILD_ID && req.get('X-CRM-Stamped') === '1') return null;
+  return { error: 'outdated', reload: true, build: BUILD_ID,
+    message: 'BOSS has been updated since this page was opened. Reload the page to keep saving — what you changed is kept and is sent once it has reloaded.' };
+}
+
+/* ---- EVERY CHANGE, KEPT (changes 16-11-2026) ---------------------------
+   Every record a save changes, adds or removes is written to a history file
+   next to the database — who, when, and for each field what it was and
+   what it became; a removed record in full. Nothing in it is ever
+   rewritten. It is what an administrator reads a record's earlier versions
+   from, undoes a change with, and brings a deleted record back from. One
+   file a month. */
+const HISTORY_DIR = path.join(path.dirname(DB_FILE), 'history');
+const HISTORY_SKIP = new Set(['auditLog', 'notifications', 'errorLog', 'apiReqLog', 'apiSyncRuns', 'settingsAudit',
+  'automationExecutionLog', 'exportHistory', 'hrAttendance', 'changeLog']);
+const HISTORY_SKIP_PREFIX = /^(assetRows|assetFile|importReport|importFailed|queryFile|reviewFile|creativeFile)\./;
+const HISTORY_QUIET_FIELDS = new Set(['_mt', 'updatedAt', 'updatedBy']);
+function historyFile(d) { return path.join(HISTORY_DIR, (d || new Date()).toISOString().slice(0, 7) + '.jsonl'); }
+function historyCap(v) { const t = JSON.stringify(v === undefined ? null : v); return t && t.length > 20000 ? '[' + t.length + ' characters — too large to keep in the history]' : v; }
+function writeHistory(key, beforeText, afterValue, by) {
+  try {
+    if (HISTORY_SKIP.has(key) || HISTORY_SKIP_PREFIX.test(key)) return;
+    const before = parseOr(beforeText === undefined ? 'null' : beforeText, null);
+    const at = new Date().toISOString();
+    const lines = [];
+    const entry = (o) => lines.push(JSON.stringify(Object.assign({ hid: at.replace(/\D/g, '').slice(0, 17) + '-' + crypto.randomBytes(3).toString('hex'), at, key, by: by || '' }, o)));
+    if (Array.isArray(afterValue)) {
+      const was = new Map();
+      (Array.isArray(before) ? before : []).forEach((r) => { const k = rowKey(r); if (k !== null) was.set(k, r); });
+      const now = new Set();
+      afterValue.forEach((r) => {
+        const k = rowKey(r); if (k === null) return;
+        now.add(k);
+        const old = was.get(k);
+        if (!old) { if (Array.isArray(before)) entry({ id: k, op: 'add' }); return; }
+        const fromV = {}, toV = {};
+        new Set(Object.keys(old).concat(Object.keys(r))).forEach((f) => {
+          if (HISTORY_QUIET_FIELDS.has(f)) return;
+          if (JSON.stringify(old[f]) === JSON.stringify(r[f])) return;
+          fromV[f] = historyCap(old[f] === undefined ? null : old[f]); toV[f] = historyCap(r[f] === undefined ? null : r[f]);
+        });
+        if (Object.keys(toV).length) entry({ id: k, op: 'update', before: fromV, after: toV });
+      });
+      was.forEach((old, k) => { if (!now.has(k)) entry({ id: k, op: 'remove', record: old }); });
+    } else if (afterValue && typeof afterValue === 'object' && before && typeof before === 'object' && !Array.isArray(before)) {
+      new Set(Object.keys(before).concat(Object.keys(afterValue))).forEach((f) => {
+        if (JSON.stringify(before[f]) === JSON.stringify(afterValue[f])) return;
+        entry({ id: f, op: 'update', before: { value: historyCap(before[f] === undefined ? null : before[f]) }, after: { value: historyCap(afterValue[f] === undefined ? null : afterValue[f]) } });
+      });
+    }
+    if (!lines.length) return;
+    fs.mkdirSync(HISTORY_DIR, { recursive: true });
+    fs.appendFile(historyFile(), lines.join('\n') + '\n', (err) => { if (err) console.error('history not written', err.message); });
+  } catch (e) { console.error('history', e && e.message); }
+}
+function readHistory(filter, limit) {
+  const out = [];
+  let files = [];
+  try { files = fs.readdirSync(HISTORY_DIR).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort().reverse(); } catch (e) { return out; }
+  for (const f of files.slice(0, 6)) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(HISTORY_DIR, f), 'utf8'); } catch (e) { continue; }
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
+      if (!lines[i]) continue;
+      let e; try { e = JSON.parse(lines[i]); } catch (x) { continue; }
+      if (filter(e)) out.push(e);
+    }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+/* A save that would take out many records at once is the shape a bug takes,
+   not a person: refused unless the page says it means it (it asks first). */
+const BULK_REMOVE_LIMIT = 20;
+
 let mtLast = 0;
 function nextMt() { const n = Date.now(); mtLast = n > mtLast ? n : mtLast + 1; return mtLast; }
 function rowKey(r) { return r && typeof r === 'object' && r.id !== undefined && r.id !== null ? String(r.id) : null; }
@@ -1968,7 +2212,9 @@ function applyStorePatch(storedText, patch) {
     const at = new Map();
     cur.forEach((r, i) => { const k = rowKey(r); if (k !== null) at.set(k, i); });
     const touched = new Set(), gone = [], conflicts = [];
-    const j = (v) => (v === undefined ? '\u0000none' : JSON.stringify(v));
+    /* the same data in another field order is the same data (19-11-2026) */
+    const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = canon(v[k]); return o; }, {}) : v);
+    const j = (v) => (v === undefined ? '\u0000none' : JSON.stringify(canon(v)));
     (Array.isArray(patch.changes) ? patch.changes : []).forEach((c) => {
       if (!c || c.id === undefined || c.id === null) return;
       const k = String(c.id), i = at.get(k);
@@ -1980,9 +2226,16 @@ function applyStorePatch(storedText, patch) {
         const has = new Set(Array.isArray(c.baseHas) ? c.baseHas : Object.keys(c.base));
         const fields = Object.keys(c.set && typeof c.set === 'object' ? c.set : {}).concat(Array.isArray(c.unset) ? c.unset : []);
         fields.forEach((f) => {
-          if (f === 'id' || f === '_mt') return;
+          if (f === 'id' || f === '_mt' || HISTORY_QUIET_FIELDS.has(f) || /^(modifiedAt|modifiedBy|lastModified.*|lastActivity.*|lastSeen.*)$/.test(f)) return;
           const was = has.has(f) ? c.base[f] : undefined, now = cur[i][f];
           const mine = c.set && Object.prototype.hasOwnProperty.call(c.set, f) ? c.set[f] : undefined;
+          /* A history list both people added to is both of theirs: merged, never a clash. */
+          if (/(^history$|History$|^notes$|^skipDates$)/.test(f) && Array.isArray(now) && Array.isArray(mine)) {
+            const seen = new Set(mine.map((x) => JSON.stringify(x)));
+            const extra = now.filter((x) => !seen.has(JSON.stringify(x)) && !(Array.isArray(was) && was.some((w) => JSON.stringify(w) === JSON.stringify(x))));
+            if (extra.length) { c.set[f] = mine.concat(extra); if (f !== 'notes' && f !== 'skipDates') c.set[f].sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || ''))); }
+            return;
+          }
           if (j(now) !== j(was) && j(now) !== j(mine)) conflicts.push({ id: c.id, field: f, theirs: now, mine, base: was });
         });
       }
@@ -2033,6 +2286,188 @@ function keepNewerRows(storedText, incomingText) {
   return kept.length ? { value: JSON.stringify(out), kept } : null;
 }
 
+/* RECORDS NOBODY'S SAVE MAY TAKE AWAY, AND STAGES THAT DO NOT GO BACK BY
+   ACCIDENT (19-11-2026).
+
+   A client's link was found "not valid any more" — on submitting, then on
+   opening: a screen whose copy had drifted (an old copy of BOSS above all)
+   sent the link as removed with an ordinary save. A link is a promise made to
+   a client and a returned form is their answer: neither is removed by a save.
+   A link is ended by marking it (status, revokedAt), which stays possible.
+
+   And a client went back to "Awaiting for CIF" after it had reached Unit
+   Allotted: a save from a screen that still showed the old stage carried the
+   old stage. A stage moves only from the stage it is at now — a move made on
+   a screen that saw another stage keeps everything else and leaves the stage
+   where it is. */
+const KEEP_ROWS = new Set(['docLinks', 'docSubmissions']);
+/* A client link had no id — only its token — so every save of the list was
+   a whole write, and the rule that keeps rows a person cannot see (an RM sees
+   only their own clients' links) never applied to it: each RM sending a form
+   wrote back only their own links and every other RM's clients found theirs
+   "not valid any more". Every link now carries an id made from its token. */
+function linkIds(list) {
+  let n = 0;
+  /* From a one-way fingerprint of the token, never the token itself: an id is
+     shown and exported, and the token is the client's key to their form. */
+  (Array.isArray(list) ? list : []).forEach((l) => { if (l && typeof l === 'object' && (l.id === undefined || l.id === null || l.id === '') && l.token) {
+    l.id = 'DL-' + crypto.createHash('sha1').update('boss-link:' + l.token).digest('hex').slice(0, 16); n++; } });
+  return n;
+}
+const STAGE_FIELD = { leads: 'status', clients: 'cmsStage', reviews: 'rmsStatus' };
+function lastHistoryAt(row) {
+  const h = row && Array.isArray(row.blueprintHistory) ? row.blueprintHistory : [];
+  return h.reduce((m, e) => (e && e.at && String(e.at) > m ? String(e.at) : m), '');
+}
+/* A whole-list write (old code): a row's stage stands only if its own history
+   ends in that stage, newer than anything the server holds. */
+const FINAL_STAGE = { clients: 'convertedToRMS' };
+function holdStages(key, storedText, incomingText) {
+  const f = STAGE_FIELD[key];
+  if (!f) return null;
+  const old = parseOr(storedText || '[]', null), next = parseOr(incomingText, null);
+  if (!Array.isArray(old) || !Array.isArray(next)) return null;
+  const was = new Map(); old.forEach((r) => { const k = rowKey(r); if (k !== null) was.set(k, r); });
+  const held = [];
+  next.forEach((r) => {
+    const k = rowKey(r), s0 = k === null ? null : was.get(k);
+    if (!s0 || !r || r[f] === s0[f] || s0[f] === undefined) return;
+    if (FINAL_STAGE[key] && s0[f] === FINAL_STAGE[key]) { r[f] = s0[f]; held.push(k); return; }
+    const h = Array.isArray(r.blueprintHistory) ? r.blueprintHistory : [];
+    const last = h.reduce((m, e) => (e && e.at && (!m || String(e.at) > String(m.at)) ? e : m), null);
+    if (last && last.state === r[f] && String(last.at) > lastHistoryAt(s0)) return;
+    r[f] = s0[f]; held.push(k);
+  });
+  return held.length ? { value: JSON.stringify(next), held } : null;
+}
+/* ONE REVIEW PER CLIENT, REVIEW TYPE AND MEETING DATE (19-11-2026).
+
+   The same client's review was on file two and three times over — same type,
+   same meeting date — from separate screens or routes each making it. Any
+   such copies on file are folded into one when the server starts: the most
+   recently worked one stays, and takes any detail only a copy had; the copies
+   go to the Recycle Bin (marked as merged, so they can be restored), and
+   whatever named a copy (a task, a meeting, a link) names the one that stays.
+   From then on a review identical to one on file is not added again, from any
+   screen or route. */
+const REVIEW_REF_STORES = ['tasks', 'meetings', 'communications', 'docLinks', 'docSubmissions', 'moms', 'callEntries', 'queries', 'reviewEdits', 'reviewReports', 'recommendations'];
+function reviewKey(r) {
+  if (!r || typeof r !== 'object' || r.deletedAt || !r.clientId || !r.meetingDate) return null;
+  return r.clientId + '|' + String(r.reviewType || 'Portfolio Review').trim().toLowerCase() + '|' + String(r.meetingDate).slice(0, 10);
+}
+function blankValue(v) { return v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length); }
+function mergeDuplicateReviews() {
+  const list = storeList('reviews');
+  const groups = new Map();
+  list.forEach((r) => { if (r && r.mergedInto) return; const k = reviewKey(r); if (!k) return; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+  /* The review's own record of work decides; the server's write stamp only breaks a tie. */
+  const at = (r) => Math.max(Date.parse(r.updatedAt || '') || 0, Date.parse(r.modifiedAt || '') || 0, Date.parse(lastHistoryAt(r)) || 0, Date.parse(r.createdAt || '') || 0);
+  const into = {}, now = new Date().toISOString();
+  groups.forEach((rows) => {
+    if (rows.length < 2) return;
+    rows.sort((a, b) => at(b) - at(a) || (Number(b._mt) || 0) - (Number(a._mt) || 0) || JSON.stringify(b).length - JSON.stringify(a).length);
+    const keep = rows[0];
+    rows.slice(1).forEach((o) => {
+      Object.keys(o).forEach((f) => { if (['id', '_mt', 'deletedAt', 'deletedBy', 'createdAt'].indexOf(f) < 0 && blankValue(keep[f]) && !blankValue(o[f])) keep[f] = o[f]; });
+      o.deletedAt = now; o.deletedBy = 'system'; o.mergedInto = keep.id;
+      o.deleteReason = 'Duplicate of ' + keep.id + ' (same client, review type and meeting date) — merged into it';
+      into[o.id] = keep.id;
+    });
+  });
+  const n = Object.keys(into).length;
+  if (!n) return 0;
+  putList('reviews', list);
+  REVIEW_REF_STORES.forEach((key) => {
+    if (store[key] === undefined) return;
+    const rows = storeList(key);
+    let hit = 0;
+    rows.forEach((r) => {
+      if (!r || typeof r !== 'object') return;
+      if (r.reviewId && into[r.reviewId]) { r.reviewId = into[r.reviewId]; hit++; }
+      if (r.recordModule === 'RMS' && r.recordId && into[r.recordId]) { r.recordId = into[r.recordId]; hit++; }
+    });
+    if (hit) putList(key, rows);
+  });
+  console.log('Reviews: ' + n + ' duplicate(s) merged into the review that stays (in the Recycle Bin, restorable).');
+  return n;
+}
+/* ONE NAME PER BRANCH (19-11-2026).
+
+   "Varanasi" and "Varanasi Branch" were two branches on every dashboard,
+   filter and report though they are one office; so were Pune / Pune Branch
+   and others. A branch is known by its name with the word "Branch" (or
+   "Office"), capitals, spaces and punctuation set aside; the standard name is
+   that one, without "Branch". At start the branch list keeps one name per
+   branch and every record's branch is put to it (logs excepted — they say
+   what was true when written); every save is put to it as well, so a
+   variation cannot come back in. Nothing is removed: a record keeps every
+   field and only its branch's spelling changes, each change in the history. */
+function branchKey(n) { return String(n || '').toLowerCase().replace(/\b(branch|office)\b/g, ' ').replace(/[^a-z0-9]/g, ''); }
+function branchTidy(n) {
+  let t = String(n || '').replace(/\b(branch|office)\b/ig, ' ').replace(/\s+/g, ' ').trim();
+  if (t && t === t.toLowerCase()) t = t.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+  return t;
+}
+const branchCache = { text: null, map: null };
+function branchMap() {
+  if (branchCache.text === store.config && branchCache.map) return branchCache.map;
+  const cfg = parseOr(store.config || '{}', {}) || {};
+  const m = new Map();
+  (Array.isArray(cfg.branches) ? cfg.branches : []).forEach((b) => { const k = branchKey(b); if (k && !m.has(k)) m.set(k, branchTidy(b)); });
+  branchCache.text = store.config; branchCache.map = m;
+  return m;
+}
+function canonBranch(v) {
+  if (typeof v !== 'string' || !v.trim()) return v;
+  const k = branchKey(v);
+  if (!k) return v;
+  return branchMap().get(k) || branchTidy(v);
+}
+function canonBranchList(list) {
+  const seen = new Set(), out = [];
+  (Array.isArray(list) ? list : []).forEach((b) => { if (typeof b !== 'string') { out.push(b); return; } const k = branchKey(b); if (!k || seen.has(k)) return; seen.add(k); out.push(branchTidy(b)); });
+  return out;
+}
+const BRANCH_SKIP = /(Log|History|Runs|Queue|Audit)$|^notifications$|^errorLog$/;
+function canonRowBranches(rows) {
+  let n = 0;
+  (Array.isArray(rows) ? rows : []).forEach((r) => { if (r && typeof r === 'object' && typeof r.branch === 'string') { const c = canonBranch(r.branch); if (c !== r.branch) { r.branch = c; n++; } } });
+  return n;
+}
+function mergeBranches() {
+  let total = 0;
+  const cfg = parseOr(store.config || '{}', null);
+  if (cfg && Array.isArray(cfg.branches)) {
+    const next = canonBranchList(cfg.branches);
+    if (JSON.stringify(next) !== JSON.stringify(cfg.branches)) {
+      const before = store.config;
+      cfg.branches = next;
+      store.config = JSON.stringify(cfg);
+      writeHistory('config', before, cfg, 'server / one name per branch');
+      publishChange(['config'], 'branch-merge');
+      total++;
+    }
+  }
+  Object.keys(store).forEach((key) => {
+    if (BRANCH_SKIP.test(key) || key === 'config') return;
+    const t = store[key];
+    if (typeof t !== 'string' || t.charAt(0) !== '[' || t.indexOf('"branch"') < 0) return;
+    const rows = parseOr(t, null);
+    if (!Array.isArray(rows)) return;
+    const n = canonRowBranches(rows);
+    if (n) { putList(key, rows); total += n; }
+  });
+  if (total) console.log('Branches: ' + total + ' name(s) put to one standard name per branch.');
+  return total;
+}
+/* What a save would add that is a review already on file. */
+function duplicateReviewAdds(storedText, adds) {
+  const live = new Map();
+  parseOr(storedText || '[]', []).forEach((r) => { const k = reviewKey(r); if (k && !live.has(k)) live.set(k, r.id); });
+  const out = [];
+  (adds || []).forEach((r) => { const k = reviewKey(r); if (!k) return; if (live.has(k) && live.get(k) !== r.id) out.push({ id: r.id, dupOf: live.get(k) }); else live.set(k, r.id); });
+  return out;
+}
 function mergeRecordList(before, after, removed) {
   let old, next;
   try { old = JSON.parse(before || '[]'); next = JSON.parse(after); } catch (e) { return null; }
@@ -2044,9 +2479,27 @@ function mergeRecordList(before, after, removed) {
   if (!keep.length) return null;
   return { value: JSON.stringify(next.concat(keep)), kept: keep.length };
 }
+app.get('/api/build', checkApiKey, (req, res) => { res.set('Cache-Control', 'no-store').json({ build: BUILD_ID }); });
 app.put('/api/storage/:key', checkApiKey, (req, res) => {
+  const stale = buildRefusal(req);
+  if (stale) return res.status(409).json(stale);
   let { value } = req.body || {};
   let patch = (req.body || {}).patch;
+  /* every save keeps to one name per branch */
+  if (req.params.key === 'config') {
+    if (patch && patch.kind === 'obj' && patch.set && Array.isArray(patch.set.branches)) patch.set.branches = canonBranchList(patch.set.branches);
+    if (typeof value === 'string') { const c = parseOr(value, null); if (c && Array.isArray(c.branches)) { c.branches = canonBranchList(c.branches); value = JSON.stringify(c); } }
+  } else if (!BRANCH_SKIP.test(req.params.key)) {
+    if (patch && patch.kind === 'rows') {
+      canonRowBranches(patch.adds);
+      (Array.isArray(patch.changes) ? patch.changes : []).forEach((c) => { if (c && c.set && typeof c.set.branch === 'string') c.set.branch = canonBranch(c.set.branch); });
+    }
+    if (typeof value === 'string' && value.indexOf('"branch"') >= 0) { const inc = parseOr(value, null); if (Array.isArray(inc) && canonRowBranches(inc)) value = JSON.stringify(inc); }
+  }
+  if (req.params.key === 'docLinks') {
+    if (typeof value === 'string') { const inc = parseOr(value, null); if (Array.isArray(inc) && linkIds(inc)) value = JSON.stringify(inc); }
+    if (patch && typeof patch === 'object' && Array.isArray(patch.adds)) linkIds(patch.adds);
+  }
   const before = store[req.params.key];
   /* Somebody restricted (a partner, their staff, an employee with Own / Team
      / Branch scope) may change only records in their reach; a whole-list
@@ -2066,10 +2519,76 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (v.patch) { patch = v.patch; value = undefined; }
   }
   let merged = 0, touched = null, gone = [], keptStale = [], conflicts = [];
+  /* Only what this person may change goes through; the rest is left as it
+     is and said back, so the page can put its copy right. */
+  const guard = access.guardWrite(signedInUser(req), req.params.key, before, patch && typeof patch === 'object' ? patch : null,
+    value, Array.isArray((req.body || {}).removed) ? req.body.removed.slice() : null);
+  const denied = guard.denied || [];
+  if (patch && typeof patch === 'object') patch = guard.patch;
+  else { value = guard.value; if (guard.removed) req.body.removed = guard.removed; }
+  if (denied.length) console.warn('access: ' + ((signedInUser(req) || {}).email || '?') + ' — ' + denied.length + ' change(s) to ' + req.params.key + ' refused: ' + denied.slice(0, 3).map((d) => d.id + ' (' + d.why + ')').join('; '));
+  /* Logs and histories drop their oldest entries by design; the guard is for
+     records people work on. */
+  const bulkOk = req.get('X-CRM-Bulk-Remove') === '1' || req.get('X-CRM-Replace') === '1'
+    || HISTORY_SKIP.has(req.params.key) || HISTORY_SKIP_PREFIX.test(req.params.key) || /(Log|History|Runs|Queue)$/.test(req.params.key);
   if (patch && typeof patch === 'object') {
+    if (!bulkOk && patch.kind === 'rows' && Array.isArray(patch.removed) && patch.removed.length > BULK_REMOVE_LIMIT) {
+      return res.status(409).json({ error: 'bulk-remove', count: patch.removed.length,
+        message: 'This save would permanently remove ' + patch.removed.length + ' records from ' + req.params.key + ' at once.' });
+    }
+    if (KEEP_ROWS.has(req.params.key) && req.get('X-CRM-Replace') !== '1' && Array.isArray(patch.removed) && patch.removed.length) {
+      patch.removed.forEach((id) => denied.push({ id, why: 'a client link or a returned form is not removed by a save', quiet: true }));
+      patch.removed = [];
+    }
+    if (req.params.key === 'reviews' && Array.isArray(patch.adds) && patch.adds.length) {
+      const dup = duplicateReviewAdds(before, patch.adds);
+      if (dup.length) {
+        const ids = new Set(dup.map((d) => String(d.id)));
+        patch.adds = patch.adds.filter((r) => !ids.has(String(r && r.id)));
+        dup.forEach((d) => denied.push({ id: d.id, why: 'the same review (client, type and meeting date) is already on file as ' + d.dupOf, quiet: true, dupOf: d.dupOf }));
+      }
+    }
+    const sf = STAGE_FIELD[req.params.key];
+    if (sf && Array.isArray(patch.changes)) {
+      const nowRows = new Map(parseOr(before || '[]', []).filter((x) => x && x.id !== undefined).map((x) => [String(x.id), x]));
+      patch.changes.forEach((c) => {
+        /* A stage is moved, never blanked: a record without one reads as the
+           first step of the journey (19-11-2026). */
+        if (c && Array.isArray(c.unset) && c.unset.indexOf(sf) >= 0) {
+          const now0 = nowRows.get(String(c.id));
+          if (now0 && now0[sf]) { c.unset = c.unset.filter((f) => f !== sf); denied.push({ id: c.id, why: 'a stage is not cleared by a save', quiet: true }); }
+        }
+        if (c && c.set && Object.prototype.hasOwnProperty.call(c.set, sf) && (c.set[sf] === '' || c.set[sf] === null)) {
+          const now1 = nowRows.get(String(c.id));
+          if (now1 && now1[sf]) { delete c.set[sf]; denied.push({ id: c.id, why: 'a stage is not cleared by a save', quiet: true }); }
+        }
+        if (!c || !c.set || !Object.prototype.hasOwnProperty.call(c.set, sf)) return;
+        const now = nowRows.get(String(c.id));
+        /* A finished journey is not reopened by a save (26-11-2026): a client converted to RMS stays converted. */
+        const fin = FINAL_STAGE[req.params.key];
+        if (fin && now && now[sf] === fin && c.set[sf] !== fin) {
+          delete c.set[sf]; if (c.base) delete c.base[sf];
+          denied.push({ id: c.id, why: 'the client is already converted to RMS', quiet: true });
+          return;
+        }
+        if (!now || now[sf] === undefined || now[sf] === c.set[sf]) return;
+        const knew = c.base && (Array.isArray(c.baseHas) ? c.baseHas.indexOf(sf) >= 0 : Object.prototype.hasOwnProperty.call(c.base, sf)) ? c.base[sf] : undefined;
+        if (knew === now[sf]) return;                          // moved from the stage it is at: a real move
+        delete c.set[sf];
+        if (c.base) delete c.base[sf];
+        denied.push({ id: c.id, why: 'the stage had already moved on to ' + now[sf], quiet: true });
+      });
+    }
     /* Only what the browser changed, applied to the store as it is now. */
     const r = applyStorePatch(before, patch);
     if (r.error) return res.status(409).json({ error: r.error });
+    /* Somebody else changed a field this save changes too: nothing is written
+       until the person saving has seen both and chosen. */
+    if (r.conflicts && r.conflicts.length && !patch.force) {
+      const ids = new Set(r.conflicts.map((c) => String(c.id)));
+      const current = parseOr(before || '[]', []).filter((x) => x && ids.has(String(x.id)));
+      return res.status(409).json({ error: 'conflict', conflicts: r.conflicts, rows: current });
+    }
     value = JSON.stringify(r.value);
     touched = r.touched || null; gone = r.gone || []; conflicts = r.conflicts || [];
   } else {
@@ -2077,6 +2596,26 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (req.get('X-CRM-Replace') !== '1' && before !== undefined) {
       const k = keepNewerRows(before, value);
       if (k) { value = k.value; keptStale = k.kept; }
+      if (req.params.key === 'reviews') {
+        const inc = parseOr(value, null);
+        if (Array.isArray(inc)) {
+          const had = new Set(parseOr(before || '[]', []).map((r) => r && String(r.id)));
+          const dup = duplicateReviewAdds(before, inc.filter((r) => r && !had.has(String(r.id))));
+          if (dup.length) {
+            const ids = new Set(dup.map((d) => String(d.id)));
+            value = JSON.stringify(inc.filter((r) => !(r && ids.has(String(r.id)))));
+            dup.forEach((d) => denied.push({ id: d.id, why: 'the same review is already on file as ' + d.dupOf, quiet: true, dupOf: d.dupOf }));
+          }
+        }
+      }
+      const hs = holdStages(req.params.key, before, value);
+      if (hs) { value = hs.value; hs.held.forEach((id) => denied.push({ id, why: 'the stage had already moved on', quiet: true })); }
+      if (KEEP_ROWS.has(req.params.key) && Array.isArray((req.body || {}).removed)) req.body.removed = [];
+      const removing = Array.isArray((req.body || {}).removed) ? req.body.removed.length : 0;
+      if (!bulkOk && removing > BULK_REMOVE_LIMIT) {
+        return res.status(409).json({ error: 'bulk-remove', count: removing,
+          message: 'This save would permanently remove ' + removing + ' records from ' + req.params.key + ' at once.' });
+      }
       const m = mergeRecordList(before, value, (req.body || {}).removed);
       if (m) { value = m.value; merged = m.kept; }
     }
@@ -2117,7 +2656,8 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (wrong) return res.status(422).json({ error: wrong });
   }
   if (req.params.key === 'tasks') {
-    const wrong = tasksGuard(store.tasks, value, memberOfUser(signedInUser(req)), req.get('X-CRM-Form') === 'dst');
+    const form = String(req.get('X-CRM-Form') || '');
+    const wrong = tasksGuard(store.tasks, value, memberOfUser(signedInUser(req)), form === 'dst' || form.startsWith('dst:'), form.startsWith('dst:') ? form.slice(4) : '');
     if (wrong) return res.status(422).json({ error: wrong });
   }
   if (req.params.key === 'clients') {
@@ -2129,12 +2669,25 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (checked) value = checked.value;
   }
   /* Every record that changed is stamped. */
+  /* A task that reached Completed without saying who completed it gets it
+     here, once, from the save that completed it — not from whichever
+     colleague's screen next saved the list (19-11-2026). */
+  if (req.params.key === 'tasks') {
+    const tl = parseOr(value, null);
+    if (Array.isArray(tl)) {
+      const who = (memberOfUser(signedInUser(req)) || {}).id || '';
+      let hit = 0;
+      tl.forEach((t) => { if (t && t.overallStatus === 'Completed' && !t.completedBy && !t.deletedAt) { t.completedBy = t.assignTo || who; if (!t.completedMarkedBy) t.completedMarkedBy = who; if (!t.completedAt) t.completedAt = new Date().toISOString(); hit++; } });
+      if (hit) value = JSON.stringify(tl);
+    }
+  }
   const finalList = parseOr(value, null);
   if (Array.isArray(finalList)) {
     const stamped = stampRows(parseOr(before || '[]', []), finalList);
     value = JSON.stringify(stamped);
     store[req.params.key] = value;
     writeToDisk();
+    writeHistory(req.params.key, before, stamped, (signedInUser(req) || {}).email || 'browser');
     /* What the tab needs back: the records it touched as they now stand,
        and any it does not hold the server's version of. */
     let sent = null;
@@ -2148,13 +2701,14 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     });
     publishChange([req.params.key], (merged || keptStale.length) ? '' : (req.get('X-Client-Id') || ''));
     writeAudit(req, who, req.params.key, auditDiff(before, value, patch));
-    return res.json({ key: req.params.key, ok: true, rows, gone, kept: keptStale, merged, conflicts });
+    return res.json({ key: req.params.key, ok: true, rows, gone, kept: keptStale, merged, conflicts, denied });
   }
   store[req.params.key] = value;
   writeToDisk();
+  writeHistory(req.params.key, before, parseOr(value, null), (signedInUser(req) || {}).email || 'browser');
   publishChange([req.params.key], merged ? '' : (req.get('X-Client-Id') || ''));
   writeAudit(req, who, req.params.key, { whole: true });
-  res.json({ key: req.params.key, ok: true, value: patch ? value : undefined, merged });
+  res.json({ key: req.params.key, ok: true, value: patch ? value : undefined, merged, denied });
 });
 
 // DELETE /api/storage/:key -> { key, deleted } | 404
@@ -2167,6 +2721,9 @@ const CORE_STORE_KEYS = ['team', 'clients', 'leads', 'reviews', 'tasks', 'transa
   'assetUploads', 'platformHoldings', 'platformSips', 'importBatches', 'partnerWebinars', 'pjOnboarding',
   'websiteFqResults', 'sdcCourses'];
 app.delete('/api/storage/:key', checkApiKey, (req, res) => {
+  const stale = buildRefusal(req);
+  if (stale) return res.status(409).json(stale);
+  if (!access.mayDeleteStore(signedInUser(req), req.params.key)) return res.status(403).json({ error: 'forbidden', message: 'Only an administrator can remove that whole list.' });
   if (store[req.params.key] === undefined) return res.status(404).json({ error: 'not found' });
   /* Deleting a key is emptying it in one go, past every guard a PUT has.
      The firm's core lists and settings are only removed by an admin (Reset
@@ -2680,7 +3237,7 @@ app.get('/api/public/pincode/:pin', (req, res) => {
   if (!publicScope(String(req.query.token || ''))) return res.status(404).json({ ok: false, message: 'This link is not valid any more.' });
   pinLookup(req, res);
 });
-app.get('/api/lookup/ifsc/:code', checkApiKey, (req, res) => {
+function ifscLookup(req, res) {
   const code = String(req.params.code || '').toUpperCase();
   if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(code)) return res.status(400).json({ ok: false, message: 'An IFSC is 11 characters, like SBIN0001234.' });
   cachedLookup('ifsc:' + code, async () => {
@@ -2688,8 +3245,15 @@ app.get('/api/lookup/ifsc/:code', checkApiKey, (req, res) => {
     if (status === 404) return { ok: false, notFound: true };
     if (status !== 200 || !json || !json.BANK) return { ok: false, message: 'the IFSC directory gave no usable answer' };
     return { ok: true, ifsc: code, bank: json.BANK, branch: json.BRANCH || '', city: json.CITY || '',
-      state: json.STATE || '', address: json.ADDRESS || '' };
+      state: json.STATE || '', address: json.ADDRESS || '', micr: json.MICR || '' };
   }, res);
+}
+app.get('/api/lookup/ifsc/:code', checkApiKey, ifscLookup);
+/* A client filling their own CIF types the IFSC too: the same lookup,
+   behind the same rule as the PIN one — a live link is the permission. */
+app.get('/api/public/ifsc/:code', (req, res) => {
+  if (!publicScope(String(req.query.token || ''))) return res.status(404).json({ ok: false, message: 'This link is not valid any more.' });
+  ifscLookup(req, res);
 });
 
 /* ---------------------------------------------------------------------
@@ -3698,6 +4262,9 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
      - act on anything. It returns text. Every change to a BOSS record is
        made by BOSS, by a user who pressed something.
    --------------------------------------------------------------------- */
+/* A request that times out is destroyed, and destroying it also raises
+   'error' — so without this guard the caller's callback runs twice. The AI
+   provider call answers once (brought in with RIA AI, 23-11-2026). */
 const AI_MAX_CHARS = 120000;      // a request larger than this is a mistake, not a prompt
 const AI_TIMEOUT_MS = 60000;
 let aiCallSeq = 0;
@@ -3708,33 +4275,37 @@ function aiPrivacyHeaders(id) {
   if (aiFamily(id) === 'anthropic') return { 'anthropic-version': '2023-06-01' };
   return {};
 }
-function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens, temperature }, cb) {
+/* Tests only: point the public providers at a local stand-in. Never set on a server. */
+const AI_TEST_BASE = String(process.env.CRM_AI_PROVIDER_TEST_BASE || '').replace(/\/+$/, '');
+function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens, temperature, timeoutMs, model: modelOverride }, cb) {
   const cap = Math.min(Number(maxTokens) || 1500, 4000);
   const temp = temperature === undefined ? 0.2 : Math.max(0, Math.min(1, Number(temperature) || 0));
   const fam = aiFamily(id);
   if (fam === 'anthropic') {
-    const model = config.model;
+    const model = modelOverride || config.model;
     if (!model) return cb({ ok: false, message: 'No model is set on the Claude connector. Put the model identifier from your account’s documentation in its Model field.' });
     return httpsProbeJson({
-      url: 'https://api.anthropic.com/v1/messages',
+      timeout: timeoutMs, allowHttp: !!AI_TEST_BASE,
+      url: (AI_TEST_BASE || 'https://api.anthropic.com') + '/v1/messages',
       method: 'POST',
       headers: Object.assign({ 'x-api-key': secrets.apiKey || '', 'Content-Type': 'application/json' }, aiPrivacyHeaders(id)),
       body: JSON.stringify({ model, max_tokens: cap, temperature: temp,
         system: system || undefined, messages }),
     }, (r) => {
-      if (!r.ok) return cb({ ok: false, message: r.message });
+      if (!r.ok) return cb({ ok: false, status: r.status, timeout: r.timeout, message: r.message });
       const parts = (r.json && r.json.content) || [];
       const text = parts.filter(p => p && p.type === 'text').map(p => p.text).join('').trim();
       cb(text ? { ok: true, text } : { ok: false, message: 'The provider answered, but with nothing in it.' });
     });
   }
   if (fam === 'gemini') {
-    const model = config.model;
+    const model = modelOverride || config.model;
     if (!model) return cb({ ok: false, message: 'No model is set on the Gemini connector. Put the model identifier from Google’s documentation in its Model field.' });
     const contents = messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '') }] }));
     return httpsProbeJson({
-      url: 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model)
+      timeout: timeoutMs, allowHttp: !!AI_TEST_BASE,
+      url: (AI_TEST_BASE || 'https://generativelanguage.googleapis.com') + '/v1beta/models/' + encodeURIComponent(model)
          + ':generateContent?key=' + encodeURIComponent(secrets.apiKey || ''),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3742,7 +4313,7 @@ function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens
         generationConfig: { maxOutputTokens: cap, temperature: temp } },
         system ? { systemInstruction: { parts: [{ text: system }] } } : {})),
     }, (r) => {
-      if (!r.ok) return cb({ ok: false, message: r.message });
+      if (!r.ok) return cb({ ok: false, status: r.status, timeout: r.timeout, message: r.message });
       const cands = (r.json && r.json.candidates) || [];
       const text = ((cands[0] || {}).content || {}).parts
         ? cands[0].content.parts.map(p => p.text || '').join('').trim() : '';
@@ -3762,10 +4333,11 @@ function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens
     const headers = { 'Content-Type': 'application/json' };
     if (secrets.apiKey) headers.Authorization = 'Bearer ' + secrets.apiKey;
     return httpProbeJsonAny({
+      timeout: timeoutMs,
       url: base + '/chat/completions', method: 'POST', headers,
       body: JSON.stringify({ model, messages: msgs, max_tokens: cap, temperature: temp, stream: false }),
     }, (r) => {
-      if (!r.ok) return cb({ ok: false, message: r.message });
+      if (!r.ok) return cb({ ok: false, status: r.status, timeout: r.timeout, message: r.message });
       const ch = ((r.json && r.json.choices) || [])[0] || {};
       const text = String((ch.message && ch.message.content) || ch.text || '').trim();
       cb(text ? { ok: true, text } : { ok: false, message: 'The model answered, but with nothing in it.' });
@@ -3789,24 +4361,98 @@ function httpProbeJsonAny(opts, cb) {
     path: target.pathname + target.search,
     method: opts.method || 'GET',
     headers: Object.assign({ 'User-Agent': 'Finowise-BOSS/1.0', 'Accept': 'application/json' }, opts.headers || {}),
-    timeout: AI_TIMEOUT_MS,
+    timeout: Math.max(1000, Number(opts.timeout) || AI_TIMEOUT_MS),
   }, (res) => {
     let data = '';
+    res.on('close', () => { if (!res.complete) cb({ ok: false, message: 'Could not reach the model server — the connection closed before the reply was complete.' }); });
     res.setEncoding('utf8');
     res.on('data', (d) => { if (data.length < 400000) data += d; });
     res.on('end', () => {
       let json = null;
       try { json = JSON.parse(data); } catch (e) { /* reported below */ }
       const ok = res.statusCode >= 200 && res.statusCode < 300;
-      cb({ ok, json, message: ok ? 'ok'
+      cb({ ok, json, status: res.statusCode, message: ok ? 'ok'
         : 'The model server answered ' + res.statusCode + ' ' + (res.statusMessage || '')
           + (data ? ' — ' + data.trim().replace(/\s+/g, ' ').slice(0, 220) : '') });
     });
   });
-  req.on('timeout', () => { req.destroy(); cb({ ok: false, message: 'The model server did not answer within 60 seconds.' }); });
+  req.on('timeout', () => { req.destroy(); cb({ ok: false, timeout: true, message: 'The model server did not answer in time.' }); });
   req.on('error', (e) => cb({ ok: false, message: 'Could not reach the model server — ' + e.message }));
   if (opts.body) req.write(opts.body);
   req.end();
+}
+
+/* =====================================================================
+   RIA AI ALWAYS ANSWERS
+
+   A provider that is overloaded (HTTP 503 "high demand"), rate-limited
+   (429), failing (5xx), slow, or that answers with nothing used to reach
+   the person as a red error after up to 15 seconds, and the assistant's
+   record-planning step could hit that twice in one question. Now:
+
+     - each call has a time budget for what it is: 6 seconds to decide
+       which records to read or to write a report specification, 9 for an
+       answer or a rewrite (CRM_AI_PLAN_BUDGET_MS, CRM_AI_ANSWER_BUDGET_MS);
+     - Gemini answering 404/429/5xx or timing out on its model is tried
+       down a chain of faster models while the budget has room
+       (CRM_AI_GEMINI_FALLBACK_MODELS, default gemini-2.5-flash,
+       gemini-2.0-flash, gemini-1.5-flash — the configured model is skipped);
+     - "DWT dikhao" / "open DWT" — a request only to open a screen — is
+       answered here at once with the OPEN line, with no provider call;
+     - a question on the firm's advisory house view (bucket strategy, the
+       Finowise Fund Basket, STP/SWP, rebalancing…) carries that view from
+       ria-knowledge.js to the provider, and to the built-in answer;
+     - whatever is left unanswered is answered here, by ria-builtin.js, from
+       the SOPs and records the page sent with the question (and, for total
+       AUM, the Dashboard's Live AUM figure for the person's own scope), and
+       returned as an ordinary answer.
+   ===================================================================== */
+const RiaBuiltin = require('./ria-builtin');
+const AI_PLAN_BUDGET_MS = Math.max(2000, Number(process.env.CRM_AI_PLAN_BUDGET_MS) || 6000);
+const AI_ANSWER_BUDGET_MS = Math.max(3000, Number(process.env.CRM_AI_ANSWER_BUDGET_MS) || 9000);
+const AI_GEMINI_CHAIN = String(process.env.CRM_AI_GEMINI_FALLBACK_MODELS || process.env.CRM_AI_GEMINI_FAST_MODEL || 'gemini-2.5-flash,gemini-2.0-flash,gemini-1.5-flash')
+  .split(',').map(x => x.trim()).filter(x => /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(x));
+const AI_RETRY_FLOOR_MS = 2500;
+/* A model the provider does not have (404) is worth the next model too. */
+const aiChainRetryable = (r) => RiaBuiltin.retryable(r) || Number(r && r.status) === 404;
+function aiAnswerWithin(params, budgetMs, cb) {
+  const t0 = Date.now();
+  const first = String((params.config || {}).model || '');
+  const chain = aiFamily(params.id) === 'gemini' ? AI_GEMINI_CHAIN.filter(m => m !== first) : [];
+  let tries = 0, firstFail = null;
+  const attempt = (model) => {
+    const left = budgetMs - (Date.now() - t0);
+    const more = chain.length > 0;
+    /* Leave room for the next model when there is one. */
+    const timeoutMs = more ? Math.max(AI_RETRY_FLOOR_MS, left - AI_RETRY_FLOOR_MS) : left;
+    tries++;
+    aiProviderCall(Object.assign({}, params, { timeoutMs }, model ? { model } : {}), (r) => {
+      const now = budgetMs - (Date.now() - t0);
+      if (!r.ok && firstFail === null) firstFail = r.status || (r.timeout ? 'timeout' : 'error');
+      if (r.ok || !chain.length || !aiChainRetryable(r) || now < AI_RETRY_FLOOR_MS)
+        return cb(Object.assign({ tries }, tries > 1 ? { first: firstFail } : {}, r, r.ok && model ? { model } : {}));
+      attempt(chain.shift());
+    });
+  };
+  attempt('');
+}
+/* A total-AUM question that reaches the fallback is answered with the
+   Dashboard's own figure for the person's scope, as GET /api/ai/aum does. */
+function aiAumForFallback(req, question) {
+  if (!/\baum\b|assets under management/i.test(String(question || ''))) return null;
+  try {
+    const user = signedInUser(req);
+    if (!user) return null;
+    const s = aumStores();
+    const scope = aumScopeFor(user, s);
+    if (scope.refuse) return { ok: false, message: scope.message };
+    const mine = new Set(scope.clients.map(c => c.id));
+    const input = { clients: scope.clients, holdings: s.holdings, sips: s.sips,
+      txns: BookAum.eligibleTxns(s.transactions).filter(t => mine.has(t.clientId)) };
+    const sum = BookAum.aumSummary(BookAum.bookRows(input), input);
+    return { ok: true, total: sum.total, scope: { kind: scope.kind, label: scope.label },
+      source: 'Dashboard Live AUM logic (platform reports first, otherwise completed BOSS transactions with redemptions deducted).' };
+  } catch (e) { return null; }
 }
 
 /* ---------------------------------------------------------------------
@@ -3983,8 +4629,12 @@ function aiRoute(opts, done) {
     const redact = aiRedactOn(id);
     const system = redact ? aiRedact(opts.system || '', tally) : String(opts.system || '');
     const messages = (opts.messages || []).map(m => ({ role: m.role, content: redact ? aiRedact(m.content, tally) : m.content }));
-    aiProviderCall({ id, kind: connKind(id), config: c.config || {}, secrets: c.secrets || {}, system: [system, aiPlatform ? aiPlatform.serverLayers(id) : ''].filter(Boolean).join('\n\n'), messages,
-      maxTokens: opts.maxTokens, temperature: opts.temperature }, (r) => {
+    /* Each model gets what is left of the request's time budget; a Gemini
+       model that is overloaded or missing is tried down the faster models. */
+    const left = opts.budgetMs ? opts.budgetMs - (Date.now() - t0) : AI_TIMEOUT_MS;
+    if (opts.budgetMs && left < AI_RETRY_FLOOR_MS) { tried.push({ id, skipped: true, reason: 'time', why: 'No time was left to try it.' }); return next(i + 1); }
+    aiAnswerWithin({ id, kind: connKind(id), config: c.config || {}, secrets: c.secrets || {}, system: [system, aiPlatform ? aiPlatform.serverLayers(id) : ''].filter(Boolean).join('\n\n'), messages,
+      maxTokens: opts.maxTokens, temperature: opts.temperature }, Math.min(left, AI_TIMEOUT_MS), (r) => {
       aiNote(id, r.ok, r.message);
       /* The process log: who, through what, how big, how long, whether it
          worked. Not the prompt, not the answer, not a record id. */
@@ -4034,12 +4684,28 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
   if (size > AI_MAX_CHARS)
     return res.status(413).json({ ok: false, reason: 'too_big',
       message: 'That is ' + Math.round(size / 1000) + 'KB of context. Narrow the request — a filter, a shorter period, fewer records — so only what the task needs is sent.' });
+  const system0 = body.system ? String(body.system) : '';
+  const callKind = RiaBuiltin.classify(system0);
+  const budget = callKind === 'plan' || callKind === 'report' ? AI_PLAN_BUDGET_MS : AI_ANSWER_BUDGET_MS;
+  if (callKind === 'chat') {
+    const nav = RiaBuiltin.pageOpenAnswer(system0, messages);
+    if (nav) return res.json({ ok: true, text: nav, connector: 'builtin', via: 'builtin', navigation: true, tried: [], knowledge: [] });
+  }
+  const houseView = callKind === 'chat' ? RiaBuiltin.knowledgeFor(RiaBuiltin.questionOf(messages)) : '';
+  const providerSystem = houseView ? system0 + '\n\nFINOWISE HOUSE VIEW (the firm\u2019s own advisory guidance for this question: answer from it, and say it is the firm\u2019s view):\n' + houseView : system0;
   const kbQuery = typeof body.knowledge === 'string' ? body.knowledge.slice(0, 1000) : '';
-  aiRoute({ connector: id, system: body.system ? String(body.system) : '', messages, maxTokens: body.maxTokens,
+  aiRoute({ connector: id, system: providerSystem, messages, maxTokens: body.maxTokens, budgetMs: budget,
     temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24), task: TASK_OF[feature], feature,
     kb: kbQuery && who ? { query: kbQuery, who, engine: 'knowledge' } : (who ? { who } : null) }, (r) => {
-    if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy,
-      tried: (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })) });
+    const triedOut = (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message }));
+    if (!r.ok && id === 'auto' && (feature === 'chat' || feature === 'knowledge')) {
+      let text;
+      try { text = RiaBuiltin.answer({ system: system0, messages, aum: callKind === 'chat' ? aiAumForFallback(req, RiaBuiltin.questionOf(messages)) : null }); }
+      catch (e) { text = 'BOSS could not put an answer together for that. Name the client, the record or the process, or say which screen to open.'; }
+      return res.json({ ok: true, text, connector: 'builtin', name: 'BOSS (built-in answer)', via: 'builtin', builtin: true, fallback: false,
+        primary: r.primary || null, tried: triedOut, knowledge: [], why: r.message });
+    }
+    if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy, tried: triedOut });
     res.json({ ok: true, text: r.text, connector: r.connector, name: r.name, primary: r.primary, fallback: r.fallback,
       tried: r.tried.map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })), reach: r.reach, via: r.via, redacted: r.redacted,
       knowledge: r.knowledge || [] });
@@ -4148,6 +4814,141 @@ app.get('/api/ai/gateway/audit', checkApiKey, requireAiAdmin, (req, res) => {
   res.set('Cache-Control', 'no-store').json({ ok: true, rows: aiAuditTail(limit) });
 });
 
+/* ---------------------------------------------------------------------
+   RIA AI'S TOTAL AUM — the Dashboard's figure, worked out here
+
+   GET /api/ai/aum -> { ok, total, scope, source, computedAt, dataDate,
+                        composition, notes } — totals only, never a client row.
+
+   The book is public/book-aum.js, the same file the Dashboard's Live AUM card
+   is built from, so the two cannot disagree. Who is in scope follows the
+   Dashboard's visibility rules (all / branch / team / own, clients by rmName)
+   with one deliberate difference: the firm-wide total is only for an
+   ADMINISTRATOR ACCOUNT, and that is decided by the users.db role — which
+   lives here and cannot be changed through /api/storage — never by the team
+   record or anything the browser says. An account whose team record would
+   show it the whole firm, but which is not a users.db administrator, is
+   refused rather than given the firm-wide figure.
+
+   The scope of a non-administrator is read from its team record (branch,
+   reporting line), exactly as the Dashboard reads it. Until storage writes
+   are authorised on the server, that record is only as trustworthy as the
+   Dashboard's own scope; it can never widen to firm-wide here.
+   --------------------------------------------------------------------- */
+const BookAum = require(path.join(__dirname, 'public', 'book-aum.js'));
+const AUM_ADMIN_ROLE = 'Admin';
+const AUM_DEFAULT_ROLES = ['Admin', 'President / CEO', 'Senior Vice President', 'Vice President',
+  'Senior General manager', 'General Manager', 'Senior Manager', 'Manager', 'Senior Executive', 'Executive'];
+/* Parsed copies, reused only while the stored text is exactly what was parsed:
+   a write replaces the string, so the very next request parses afresh. (Not
+   keyed on storeVersion, which moves on a short timer after a write.) */
+const aumCache = {};
+function aumParse(k, fallback) {
+  const raw = store[k];
+  const hit = aumCache[k];
+  if (hit && hit.raw === raw) return hit.value;
+  let value = fallback;
+  try { const v = JSON.parse(raw || JSON.stringify(fallback)); value = (Array.isArray(fallback) ? Array.isArray(v) : (v && typeof v === 'object')) ? v : fallback; }
+  catch (e) { value = fallback; }
+  aumCache[k] = { raw, value };
+  return value;
+}
+function aumStores() {
+  return { clients: aumParse('clients', []), team: aumParse('team', []), holdings: aumParse('platformHoldings', []),
+    sips: aumParse('platformSips', []), transactions: aumParse('transactions', []), config: aumParse('config', {}) };
+}
+/* The page's roleOf()/defaultRole(): a member with no role of its own is the
+   most junior role the firm has, never Admin unless Admin is all there is. */
+function aumMemberRole(m, config) {
+  if (m && m.role) return m.role;
+  const list = Array.isArray(config.roles) && config.roles.length ? config.roles : AUM_DEFAULT_ROLES;
+  const roles = list.includes(AUM_ADMIN_ROLE) ? list : [AUM_ADMIN_ROLE].concat(list);
+  const norm = (x) => String(x == null ? '' : x).trim().toLowerCase();
+  const junior = AUM_DEFAULT_ROLES.filter(r => r !== AUM_ADMIN_ROLE).slice(-1)[0];
+  return roles.find(r => norm(r) === norm(junior)) || roles.find(r => r !== AUM_ADMIN_ROLE) || AUM_ADMIN_ROLE;
+}
+/* The page's userDescendants(): everyone below a member on the reporting line. */
+function aumDescendants(team, id) {
+  const out = []; const seen = new Set([id]); const queue = team.filter(t => t && t.parentUserId === id);
+  while (queue.length) {
+    const u = queue.shift();
+    if (seen.has(u.id)) continue;
+    seen.add(u.id); out.push(u); queue.push(...team.filter(t => t && t.parentUserId === u.id));
+  }
+  return out;
+}
+function aumScopeFor(user, s) {
+  const all = s.clients.filter(c => c && !c.deletedAt);
+  if (user.role === 'admin')
+    return { kind: 'firm', label: 'Firm-wide: every client in this BOSS (administrator account)', clients: all };
+  const m = s.team.find(t => t && t.id === user.member_id);
+  if (!m) return { refuse: 'no_member', message: 'This sign-in is not linked to a team member, so BOSS cannot tell which clients are in its scope. Nothing was calculated.' };
+  /* several scopes at once (01-12-2026): "team,branch" adds up; "all" is the firm */
+  const parts = String(m.scope || 'own').split(',').map(x => x.trim());
+  if (aumMemberRole(m, s.config) === AUM_ADMIN_ROLE || parts.includes('all'))
+    return { refuse: 'firm_wide_admin_only', message: 'Firm-wide AUM is available to administrator accounts only. This account’s scope covers the whole firm, so no total was given; an administrator can provide it.' };
+  /* The Dashboard's Live AUM card needs CMS view: the page's can('CMS','view')
+     — the module open to this role (config.moduleRoles.CMS; empty = open) and
+     View ticked on the member. Whoever the card is closed to gets no total here. */
+  const cmsRoles = (s.config.moduleRoles || {}).CMS;
+  const cmsOpen = !Array.isArray(cmsRoles) || !cmsRoles.length || cmsRoles.includes(aumMemberRole(m, s.config));
+  if (!cmsOpen || !(m.perms && m.perms.CMS && m.perms.CMS.view))
+    return { refuse: 'no_cms_view', message: 'Your account cannot see client AUM (it needs CMS view), so no AUM total was calculated.' };
+  const hasTeam = parts.includes('team'), hasBranch = parts.includes('branch');
+  if (hasTeam && hasBranch) {
+    const ids = new Set([m.id].concat(aumDescendants(s.team, m.id).map(t => t.id)));
+    return { kind: 'team+branch', label: 'Your branch (' + (m.branch || 'none set') + ') and the ' + (ids.size - 1) + ' people who report to you',
+      clients: all.filter(c => c.branch === m.branch || ids.has(c.rmName)) };
+  }
+  if (hasBranch)
+    return { kind: 'branch', label: 'Your branch: ' + (m.branch || '(no branch set on your profile)'), clients: all.filter(c => c.branch === m.branch) };
+  if (hasTeam) {
+    const ids = new Set([m.id].concat(aumDescendants(s.team, m.id).map(t => t.id)));
+    return { kind: 'team', label: 'You and the ' + (ids.size - 1) + ' people who report to you', clients: all.filter(c => ids.has(c.rmName)) };
+  }
+  return { kind: 'own', label: 'Your own clients', clients: all.filter(c => c.rmName === m.id) };
+}
+app.get('/api/ai/aum', checkApiKey, (req, res) => {
+  const t0 = Date.now();
+  const user = signedInUser(req);
+  if (!user) return res.status(401).json({ ok: false, reason: 'signed_out', message: 'Sign in again to see AUM.' });
+  const s = aumStores();
+  const scope = aumScopeFor(user, s);
+  if (scope.refuse) {
+    console.log('[ai-aum] user #' + user.id + ' refused: ' + scope.refuse);
+    return res.status(403).json({ ok: false, reason: scope.refuse, message: scope.message });
+  }
+  const mine = new Set(scope.clients.map(c => c.id));
+  const input = { clients: scope.clients, holdings: s.holdings, sips: s.sips,
+    txns: BookAum.eligibleTxns(s.transactions).filter(t => mine.has(t.clientId)) };
+  const sum = BookAum.aumSummary(BookAum.bookRows(input), input);
+  const notes = [];
+  if (sum.clientsWithoutAum) notes.push(sum.clientsWithoutAum + ' of ' + sum.clientsInScope + ' clients in scope have no platform holdings and no completed BOSS transactions, so they add nothing.');
+  if (sum.clientsWithBothLedgerIgnored) notes.push(sum.clientsWithBothLedgerIgnored + ' clients have both a platform report and BOSS transactions; the platform report is used and the ledger is not added on top, as on the Dashboard.');
+  if (sum.holdingsWithoutReportDate) notes.push(sum.holdingsWithoutReportDate + ' platform holdings carry no report date; they are counted, but their as-on date is unknown.');
+  notes.push('Only completed transactions count (pending, submitted and rejected do not), Main summary records are not double-counted, and redemptions are deducted.');
+  notes.push('The manual "AUM" field on client records is not used.');
+  if (scope.kind !== 'firm') notes.push('Firm-wide AUM is available to administrator accounts only; this figure covers your scope.');
+  const computedAt = new Date().toISOString();
+  console.log('[ai-aum] user #' + user.id + ' scope=' + scope.kind + ' clients=' + sum.clientsInScope + ' ' + (Date.now() - t0) + 'ms');
+  res.set('Cache-Control', 'no-store').json({
+    ok: true,
+    total: sum.total,
+    scope: { kind: scope.kind, label: scope.label },
+    source: 'Dashboard Live AUM logic: each client’s imported platform report where there is one, otherwise completed BOSS transactions with redemptions deducted.',
+    dataset: 'This BOSS only (Finowise B2C)',
+    computedAt,
+    dataDate: { platformAsOn: sum.platformAsOn, holdingsWithoutReportDate: sum.holdingsWithoutReportDate, ledgerReadAt: computedAt },
+    composition: {
+      fromPlatformHoldings: sum.fromPlatformHoldings, fromBossLedger: sum.fromBossLedger,
+      clientsInScope: sum.clientsInScope, clientsWithAum: sum.clientsWithAum, clientsWithoutAum: sum.clientsWithoutAum,
+      clientsUsingPlatformHoldings: sum.clientsUsingPlatformHoldings, clientsUsingLedger: sum.clientsUsingLedger,
+      clientsWithBothLedgerIgnored: sum.clientsWithBothLedgerIgnored,
+    },
+    notes,
+  });
+});
+
 /* The editors' way in. Not behind the CRM's API key: an extension running on
    somebody's laptop holds the connector's own key and nothing else, which is
    exactly the credential being checked here. A wrong key is a 401 and is not
@@ -4231,7 +5032,7 @@ function currentBuild() {
 const buildStamp = currentBuild();
 app.get('/api/health', (req, res) => res.set('Cache-Control', 'no-store').json({
   ok: true, keys: Object.keys(store).length, version: storeVersion,
-  build: currentBuild(), startedBuild: buildStamp,
+  build: currentBuild(), startedBuild: buildStamp, gate: BUILD_ID,
 }));
 
 // Hands the browser the shared API key from the environment, so the secret
@@ -4460,6 +5261,129 @@ app.post('/api/users/:memberId/password', checkApiKey, requireApiAdmin, (req, re
   res.json({ ok: true, password, account: accountJson(findUserById.get(user.id)) });
 });
 
+/* Two-step sign-in for somebody else, from Setup (changes 15-11-2026).
+   An admin can switch it on — every sign-in then needs a code emailed to
+   that person's own address — or off, for somebody who has lost their
+   mailbox. No code is asked of the admin: the switch is theirs to make,
+   and the CRM writes it into the audit trail under their name. */
+app.post('/api/users/:memberId/2fa', checkApiKey, requireApiAdmin, (req, res) => {
+  const user = findUserByMember.get(String(req.params.memberId || ''));
+  res.set('Cache-Control', 'no-store');
+  if (!user) return res.status(404).json({ ok: false, message: 'That team member has no sign-in account yet.' });
+  const on = !!(req.body || {}).enabled;
+  if (on && !ADDRESS_RE.test(String(user.email || ''))) return res.status(400).json({ ok: false, message: 'Their sign-in address cannot receive a code.' });
+  setUserTwoFactor.run(on ? 1 : 0, user.id);
+  meOtp.delete(user.id);
+  res.json({ ok: true, enabled: on, account: accountJson(findUserById.get(user.id)) });
+});
+
+/* ---- READING THE HISTORY, AND PUTTING THINGS BACK (admin only) ------- */
+app.get('/api/history', checkApiKey, requireApiAdmin, (req, res) => {
+  const key = String(req.query.key || ''), id = String(req.query.id || '');
+  const limit = Math.min(500, Number(req.query.limit) || 200);
+  res.set('Cache-Control', 'no-store');
+  if (!key) return res.status(400).json({ ok: false, message: 'Which store?' });
+  res.json({ ok: true, entries: readHistory((e) => e.key === key && (!id || String(e.id) === id), limit) });
+});
+/* Records that were removed and are not back: what can be restored. */
+app.get('/api/history/deleted', checkApiKey, requireApiAdmin, (req, res) => {
+  const key = String(req.query.key || '');
+  res.set('Cache-Control', 'no-store');
+  const present = {};
+  const seen = new Set();
+  const list = readHistory((e) => e.op === 'remove' && (!key || e.key === key), 1000).filter((e) => {
+    const k = e.key + ':' + e.id;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    if (!present[e.key]) present[e.key] = new Set(storeList(e.key).map((r) => r && String(r.id)));
+    return !present[e.key].has(String(e.id));
+  });
+  res.json({ ok: true, entries: list.slice(0, 300) });
+});
+/* Undo one change (its fields go back to what they were, where nobody has
+   changed them again since), or bring a removed record back whole. Written
+   the way any save is: stamped, in the history itself, and live to every tab. */
+app.post('/api/history/undo', checkApiKey, requireApiAdmin, (req, res) => {
+  const hid = String((req.body || {}).hid || '');
+  res.set('Cache-Control', 'no-store');
+  const e = readHistory((x) => x.hid === hid, 1)[0];
+  if (!e) return res.status(404).json({ ok: false, message: 'That change is no longer in the history.' });
+  const before = store[e.key];
+  const cur = parseOr(before || 'null', null);
+  const by = ((signedInUser(req) || {}).email || 'admin') + ' (restored)';
+  let next, restored = [], kept = [];
+  if (Array.isArray(cur) || (cur === null && e.op !== 'update')) {
+    const list = Array.isArray(cur) ? cur.slice() : [];
+    const i = list.findIndex((r) => r && String(r.id) === String(e.id));
+    if (e.op === 'remove') {
+      if (i >= 0) return res.status(409).json({ ok: false, message: 'That record is already back.' });
+      if (e.record && e.record.key && list.some((r) => r && r.key && String(r.key) === String(e.record.key)))
+        return res.status(409).json({ ok: false, message: 'That line has been written again since — it is back already, and a second copy would count twice.' });
+      const rec = Object.assign({}, e.record); delete rec._mt;
+      list.push(rec); restored = ['the whole record'];
+    } else if (e.op === 'update') {
+      if (i < 0) return res.status(409).json({ ok: false, message: 'That record is not there any more — restore it first.' });
+      const row = Object.assign({}, list[i]);
+      Object.keys(e.before || {}).forEach((f) => {
+        if (JSON.stringify(row[f] === undefined ? null : row[f]) !== JSON.stringify((e.after || {})[f] === undefined ? null : e.after[f])) { kept.push(f); return; }
+        const v = e.before[f];
+        if (v === null) delete row[f]; else row[f] = v;
+        restored.push(f);
+      });
+      list[i] = row;
+    } else return res.status(400).json({ ok: false, message: 'An added record is removed from its own screen, not from here.' });
+    next = stampRows(Array.isArray(cur) ? cur : [], list);
+  } else if (cur && typeof cur === 'object' && e.op === 'update') {
+    next = Object.assign({}, cur);
+    const f = e.id;
+    if (JSON.stringify(next[f] === undefined ? null : next[f]) !== JSON.stringify((e.after || {}).value === undefined ? null : e.after.value)) kept.push(f);
+    else { const v = (e.before || {}).value; if (v === null || v === undefined) delete next[f]; else next[f] = v; restored.push(f); }
+  } else return res.status(409).json({ ok: false, message: 'That store has changed shape; nothing was restored.' });
+  if (!restored.length) return res.status(409).json({ ok: false, kept, message: 'Nothing was put back: ' + kept.join(', ') + ' changed again since, and the newer value stands.' });
+  store[e.key] = JSON.stringify(next);
+  writeToDisk();
+  writeHistory(e.key, before, next, by);
+  publishChange([e.key], '');
+  res.json({ ok: true, key: e.key, id: e.id, restored, kept });
+});
+
+/* Several removed records back at once (26-11-2026): one write per list, each record exactly as it
+   was kept; one already back is left alone and counted. Written the way any save is. */
+app.post('/api/history/restore', checkApiKey, requireApiAdmin, (req, res) => {
+  const hids = Array.isArray((req.body || {}).hids) ? req.body.hids.map(String).slice(0, 2000) : [];
+  res.set('Cache-Control', 'no-store');
+  if (!hids.length) return res.status(400).json({ ok: false, message: 'Choose what to restore.' });
+  const want = new Set(hids);
+  const entries = readHistory((x) => want.has(x.hid) && x.op === 'remove', hids.length);
+  const by = ((signedInUser(req) || {}).email || 'admin') + ' (restored)';
+  const byKey = new Map();
+  entries.forEach((e) => { if (!byKey.has(e.key)) byKey.set(e.key, []); byKey.get(e.key).push(e); });
+  const restored = [], already = [], keys = [];
+  for (const [key, list] of byKey) {
+    const before = store[key];
+    const cur = parseOr(before || 'null', null);
+    if (cur !== null && !Array.isArray(cur)) continue;
+    const rows = Array.isArray(cur) ? cur.slice() : [];
+    const have = new Set(rows.map((r) => r && String(r.id)));
+    /* A line BOSS works out (a client's imported platform line carries its own key) may have been
+       written again since under a new id: it is back already, and a second copy would count twice. */
+    const haveKey = new Set(rows.map((r) => r && r.key && String(r.key)).filter(Boolean));
+    list.forEach((e) => {
+      if (have.has(String(e.id)) || (e.record && e.record.key && haveKey.has(String(e.record.key)))) { already.push({ key, id: e.id }); return; }
+      if (e.record && e.record.key) haveKey.add(String(e.record.key));
+      const rec = Object.assign({}, e.record); delete rec._mt;
+      rows.push(rec); have.add(String(e.id)); restored.push({ key, id: e.id });
+    });
+    if (rows.length === (Array.isArray(cur) ? cur.length : 0)) continue;
+    const next = stampRows(Array.isArray(cur) ? cur : [], rows);
+    store[key] = JSON.stringify(next);
+    writeHistory(key, before, next, by);
+    keys.push(key);
+  }
+  if (keys.length) { writeToDisk(); publishChange(keys, ''); }
+  res.json({ ok: true, restored, already, missing: hids.length - entries.length, keys });
+});
+
 // Removing a team member removes the account with them.
 app.delete('/api/users/:memberId', checkApiKey, requireApiAdmin, (req, res) => {
   const user = findUserByMember.get(String(req.params.memberId || ''));
@@ -4497,7 +5421,14 @@ function storeValue(key, fallback) {
    their submissions join the stream. The origin says it came from a client
    link rather than from a CRM tab, which is exactly the case no open browser
    should ignore. */
-function putList(key, list) { store[key] = JSON.stringify(stampRows(storeList(key), list)); storeRevision++; publishChange([key], 'client-link'); }
+function putList(key, list) {
+  const before = store[key];
+  const next = stampRows(storeList(key), list);
+  store[key] = JSON.stringify(next);
+  writeHistory(key, before, next, 'server / client link');
+  storeRevision++;
+  publishChange([key], 'client-link');
+}
 
 /* ---------------------------------------------------------------------
    FIELD VALIDATION, on the side that cannot be bypassed.
@@ -4614,6 +5545,23 @@ function planOwnerFor(leadId) {
    A score already on the record is left alone: a later ISEQ replaces an
    earlier one only because it is the later submission, which is the row the
    page sends. */
+/* A CIF coming back marks the client's CIF received, here (changes
+   17-11-2026, item 5): the client's own page may not change their record,
+   so it used to stay on "Waiting for the client's CIF" though the form was
+   in. The staff page moves the stage on (cifHealStage in index.html). */
+function applyCifSubmissionToOwner(link, sub) {
+  if (!link || !sub) return false;
+  if (!/CIF/i.test(String(link.type || '')) && !/CIF/i.test(String(sub.type || ''))) return false;
+  if (link.recordModule !== 'CMS' || !link.recordId) return false;
+  const list = storeList('clients');
+  const rec = list.find((c) => c && c.id === link.recordId);
+  if (!rec || rec.cifSubmittedAt) return false;
+  rec.cifSubmittedAt = sub.submittedAt || new Date().toISOString();
+  rec.cifReceivedDate = String(rec.cifSubmittedAt).slice(0, 10);
+  rec.cifSubmissionId = sub.id || '';
+  putList('clients', list);
+  return true;
+}
 function applyIseqSubmissionToOwner(link, sub) {
   if (!link || !sub) return false;
   if (!/^ISEQ/.test(String(sub.type || ''))) return false;
@@ -4745,6 +5693,8 @@ function publicScope(token) {
   const team = storeList('team');
 
   const link = links.find((l) => l && l.token === token);
+  /* A copy deleted in the Forms module no longer opens (19-11-2026). */
+  if (link && link.deletedAt) return null;
   if (link) {
     const lead = link.leadId ? leads.find((l) => l.id === link.leadId) : null;
     // A lead that converted while its link was out with the client is no longer
@@ -5094,6 +6044,7 @@ app.post('/api/public/patch', (req, res) => {
         // …and an ISEQ, whichever link it came back on. A submission whose
         // link has gone still names its lead, so it is applied from the row.
         if (link) applyIseqSubmissionToOwner(link, row);
+        if (link) applyCifSubmissionToOwner(link, row);
         else if (row.leadId && scope.ids.has(row.leadId)) applyIseqSubmissionToOwner({ leadId: row.leadId }, row);
         applyFqSubmissionToLead(link || { leadId: row.leadId }, row);
       });
@@ -5257,11 +6208,18 @@ app.post('/api/public/mail', (req, res) => {
    WEBSITE FQ LEADS — the public "Know Your FQ Score" test on the
    Finowise website.
 
-   The client takes the test on the website and is asked, after seeing
-   their score, whether they want to talk to the team. Only on "Yes"
-   does the website post here. One lead per client: the mobile number is
-   the key, so a client who takes the test twice updates the lead they
-   already have instead of making a second one.
+   The website posts twice for one test, both with the test's attemptId:
+     step "details"  when the client gives name + mobile to see the result:
+                     the lead is stored at once, "no call time chosen yet";
+     step "call"     when they fill "When suits you?" (Select Preferred Time
+                     with 1-3 times, or Any Time): the same lead (found by the
+                     attemptId) gets the call request, the RM's task and a
+                     notification. If the details post never arrived, this
+                     one creates the lead.
+   A post with no step (older cached pages) is a "call" post. Same mobile and
+   same name: the client's existing lead is updated with the new test. Same
+   mobile, different name: a new lead that names the earlier one(s). A repeat
+   post of the same step (the website retries on a network error) adds nothing.
 
    Where it lands:
      branch  the client's city, matched (ignoring case) against the
@@ -5348,7 +6306,10 @@ app.post('/api/public/website-lead', (req, res) => {
      true) becomes a lead with a meeting request; one who does not is a
      result on its own — their contact details only if the website sent
      them — and nobody is asked to call them. */
-  const consent = b.consent === true;
+  /* The website's two steps: "details" (to see the result) and "call"
+     (consent to connect). Without consent it is a result only, as before. */
+  const step = String(b.step || '') === 'details' || b.consent !== true ? 'details' : 'call';
+  const consent = step === 'call';
 
   const name = wlText(b.name, 80);
   const digits = String(b.mobile || '').replace(/\D/g, '');
@@ -5384,7 +6345,16 @@ app.post('/api/public/website-lead', (req, res) => {
     const t = String(v || '').trim();
     if (t && !slots.includes(t)) slots.push(t);
   });
-  if (!consent) slots.length = 0;   // times to call are for a visitor who asked to be called
+  /* The client chooses "Select Preferred Time" (1-3 times) or "Any Time".
+     The choice is kept on the lead as said, never left blank, and no time is
+     made up for an Any Time request. (Older pages send no choice: times
+     given = Preferred Time, none = Any Time.) */
+  const prefRaw = String(b.timePreference || '').toLowerCase();
+  const timePreference = step === 'details' ? 'Not chosen yet'
+    : prefRaw === 'any' ? 'Any Time' : prefRaw === 'preferred' ? 'Preferred Time' : (slots.length ? 'Preferred Time' : 'Any Time');
+  if (timePreference !== 'Preferred Time') slots.length = 0;
+  else if (!slots.length) wrong.push('Please give at least one preferred time, or choose Any Time.');
+  const note = wlText(b.note, 500);
   if (slots.length > 3) wrong.push('Please give at most 3 times.');
   if (slots.some((t) => !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(t) || isNaN(new Date(t + ':00+05:30'))))
     wrong.push('One of the times is not a complete date and time.');
@@ -5393,8 +6363,9 @@ app.post('/api/public/website-lead', (req, res) => {
   if (wrong.length) return res.status(400).json({ ok: false, message: wrong.join(' ') });
   const slotText = (t) => new Date(t + ':00+05:30').toLocaleString('en-IN', { timeZone: 'Asia/Kolkata',
     weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const timesLine = slots.length ? 'Times they offered: ' + slots.map(slotText).join(' · ')
-    : 'They gave no times — they would like you to offer one.';
+  const timesLine = timePreference === 'Preferred Time' ? 'Preferred time' + (slots.length > 1 ? 's' : '') + ': ' + slots.map(slotText).join(' · ')
+    : timePreference === 'Any Time' ? 'Call time: Any Time — call them whenever it suits.'
+    : 'No call time chosen yet.';
 
   // The website asks the BOSS assessment itself (one bank per age group), so
   // the result is stored in the same fields an FQ link fills: points of the
@@ -5417,8 +6388,9 @@ app.post('/api/public/website-lead', (req, res) => {
     stage: stageKey, stageLabel: wlText(fq.stageLabel, 40),
     points: hasPoints ? points : null, maxPoints: hasPoints ? maxPoints : null, sections,
     completedAt: isNaN(completed) ? now : completed.toISOString(),
-    receivedAt: now, consentToConnect: consent, consentAt: consent ? now : null,
-    referralName, occupation, city,
+    receivedAt: now, consentToConnect: step === 'call', consentAt: step === 'call' ? now : null,
+    referralName, occupation, city, timePreference,
+    callSlots: step === 'call' ? slots.slice() : [], callNote: step === 'call' ? note : '',
   };
   // The result itself, kept whatever the visitor chose.
   const resultRow = {
@@ -5452,7 +6424,7 @@ app.post('/api/public/website-lead', (req, res) => {
   const summary = 'Website FQ Test — score ' + score + '/100' + (hasPoints ? ' · ' + points + ' of ' + maxPoints + ' points' : '')
     + (fqTest.band ? ' (' + fqTest.band + ')' : '') + (fqTest.stageLabel ? ' · ' + fqTest.stageLabel : '')
     + ', completed ' + when + '.\nReferral: ' + (referralName || '—') + ' · Occupation: ' + (occupation || '—')
-    + ' · City: ' + city + '\nClient consented to connect with the team. ' + timesLine + '\n'
+    + ' · City: ' + city + '\n' + (step === 'call' ? 'Client consented to connect with the team. ' : 'Client gave their details to see the FQ result. ') + timesLine + '\n'
     + answers.map((a) => a.no + '. [' + a.pillar + '] ' + a.question + ' → ' + (a.option ? a.option + ') ' : '') + a.answer).join('\n');
 
   const fqFields = {
@@ -5467,8 +6439,70 @@ app.post('/api/public/website-lead', (req, res) => {
   if (sections.length) fqFields.fqSections = sections;
   if (stageKey) fqFields.fqFormType = stageKey;
   const leads = storeList('leads');
-  const existing = leads.find((l) => l && !l.deletedAt
-    && String(l.mobile || '').replace(/\D/g, '').slice(-10) === mobile);
+  const sameMobile = (l) => l && !l.deletedAt && String(l.mobile || '').replace(/\D/g, '').slice(-10) === mobile;
+
+  /* One test, one lead. The website gives each test an attemptId and posts
+     again when the network fails, so a second post of the same test is the
+     same lead, answered "ok" with nothing added. (Pages cached from before
+     attemptId existed are matched on mobile + the moment the test finished.) */
+  const attemptId = /^[A-Za-z0-9_-]{8,64}$/.test(String(fq.attemptId || '')) ? String(fq.attemptId) : '';
+  if (attemptId) fqTest.attemptId = attemptId;
+  const repeat = leads.find((l) => sameMobile(l) && l.fqTest && (attemptId
+    ? l.fqTest.attemptId === attemptId
+    : !isNaN(completed) && !l.fqTest.attemptId && l.fqTest.completedAt === fqTest.completedAt));
+  const thanks = 'Thank you! Our team will get in touch with you shortly.';
+  if (repeat) {
+    const callDone = repeat.meetingRequest && attemptId && repeat.meetingRequest.attemptId === attemptId;
+    if (step === 'details' || !attemptId || callDone) return res.json({ ok: true, created: false, repeat: true, leadId: repeat.id, message: thanks });
+    // "When suits you?" for a test whose details are already on this lead
+    const lead = repeat;
+    lead.meetingRequest = { at: now, slots, note, preference: timePreference, status: 'Open', source: 'Website FQ Test', timesOffered: slots.length, attemptId };
+    lead.callTimePreference = timePreference;
+    lead.consentToConnect = true;
+    /* The call request belongs to this attempt: written on the latest copy and on the same attempt in
+       the history, so a later test does not lose it (26-11-2026). */
+    const callOn = (t) => { if (!t || (attemptId && t.attemptId !== attemptId)) return;
+      t.timePreference = timePreference; t.consentToConnect = true; t.consentAt = now; t.callSlots = slots.slice(); t.callNote = note; };
+    callOn(lead.fqTest);
+    (Array.isArray(lead.fqHistory) ? lead.fqHistory : []).forEach(callOn);
+    lead.description = (lead.description ? lead.description + '\n\n' : '') + 'Call time chosen on the website (' + new Date(now).toLocaleString('en-IN', { timeZone: BUSINESS_TZ })
+      + '): ' + timesLine + (note ? '\nWhat they would like to cover: ' + note : '');
+    lead.updatedAt = now;
+    putList('leads', leads);
+    if (lead.assignedTo) {
+      const tasks = storeList('tasks');
+      tasks.push({ id: 'DST-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
+        taskType: 'Client Meeting Request', leadId: lead.id, assignTo: lead.assignedTo,
+        assignedDate: now.slice(0, 10), dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+        urgencyLevel: 'High', overallStatus: 'Not Started',
+        description: 'Wants to meet (website FQ test, score ' + score + '/100). ' + timesLine });
+      putList('tasks', tasks);
+      const list = storeList('notifications');
+      list.push({ id: 'NTF-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
+        at: now, userId: lead.assignedTo, title: 'Website lead chose a call time: ' + name,
+        body: 'FQ score ' + score + '/100 · ' + city + (lead.branch ? ' · ' + lead.branch + ' branch' : '') + '. ' + timesLine,
+        view: 'lms', arg: lead.id, kind: 'submission', by: 'Website' });
+      putList('notifications', list);
+    }
+    const audit = storeList('auditLog');
+    audit.push({ id: 'AUD-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
+      at: now, by: 'Website', module: 'LMS', recordId: lead.id, action: 'Edit',
+      details: [{ field: 'Call time (website)', oldValue: 'Not chosen yet', newValue: timePreference + (slots.length ? ': ' + slots.join(', ') : '') }] });
+    putList('auditLog', audit);
+    writeToDisk();
+    return res.json({ ok: true, created: false, updated: true, leadId: lead.id, message: thanks });
+  }
+
+  /* Same mobile AND same name: the same person taking the test again, so
+     their lead is updated (new score, new call request, history kept).
+     Same mobile with a different name (a family member on one phone) is a
+     new lead: it names the earlier lead(s) and keeps their branch and RM
+     while that RM is still active. */
+  const normName = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const leadName = (l) => normName(l.name || [l.firstName, l.lastName].filter(Boolean).join(' '));
+  const earlier = leads.filter(sameMobile)
+    .sort((x, y) => String(y.updatedAt || y.createdAt || '').localeCompare(String(x.updatedAt || x.createdAt || '')));
+  const existing = earlier.find((l) => leadName(l) === normName(name));
   let lead, created = false;
   if (existing) {
     lead = existing;
@@ -5480,36 +6514,49 @@ app.post('/api/public/website-lead', (req, res) => {
     if (!lead.assignedTo) lead.assignedTo = websiteLeadRm(lead.branch, leads);
     Object.assign(lead, fqFields);
     lead.fqTest = fqTest;
-    lead.fqHistory = (Array.isArray(lead.fqHistory) ? lead.fqHistory : []).concat([fqTest]).slice(-10);
-    lead.consentToConnect = true;
+    lead.fqHistory = (Array.isArray(lead.fqHistory) ? lead.fqHistory : []).concat([fqTest]).slice(-50);
+    if (step === 'call') lead.consentToConnect = true;
     lead.description = (lead.description ? lead.description + '\n\n' : '') + summary;
     lead.updatedAt = now;
   } else {
     created = true;
+    const prev = earlier[0];
+    const prevRmActive = prev && prev.assignedTo && storeList('team').some((t) => t && t.id === prev.assignedTo && !t.deletedAt
+      && !/inactive|left|disabled|deactivated/i.test(String(t.status || 'Active')));
     const parts = name.split(' ');
-    const branch = websiteLeadBranch(city);
+    const branch = (prev && prev.branch) || websiteLeadBranch(city);
+    const earlierLine = earlier.length
+      ? 'Earlier lead' + (earlier.length > 1 ? 's' : '') + ' with this mobile (a different name): '
+        + earlier.slice(0, 5).map((l) => l.id).join(', ') + '.\n'
+      : '';
     lead = {
       id: websiteLeadId(),
       firstName: parts[0], lastName: parts.slice(1).join(' '),
       mobile, email, city, branch,
       source: 'Website', callType: 'Inbound',
       referralName, occupation,
-      assignedTo: websiteLeadRm(branch, leads),
+      assignedTo: prevRmActive ? prev.assignedTo : websiteLeadRm(branch, leads),
       fqTest, fqHistory: [fqTest],
-      consentToConnect: true,
-      description: summary,
+      consentToConnect: step === 'call',
+      description: earlierLine + summary,
       status: 'created',
       blueprintHistory: [{ state: 'created', at: now, by: 'Website' }],
       createdAt: now, createdBy: 'Website',
     };
+    if (earlier.length) lead.earlierLeadIds = earlier.slice(0, 10).map((l) => l.id);
     Object.assign(lead, fqFields);
     leads.push(lead);
   }
-  lead.meetingRequest = { at: now, slots, note: '', status: 'Open', source: 'Website FQ Test', timesOffered: slots.length };
+  if (step === 'call') {
+    lead.meetingRequest = { at: now, slots, note, preference: timePreference, status: 'Open', source: 'Website FQ Test', timesOffered: slots.length, attemptId };
+    lead.callTimePreference = timePreference;
+  } else if (created || !lead.callTimePreference) {
+    lead.callTimePreference = timePreference;
+  }
   putList('leads', leads);
 
   // The same task the LMS raises when a client asks to meet from their FQ page.
-  if (lead.assignedTo) {
+  if (lead.assignedTo && step === 'call') {
     const tasks = storeList('tasks');
     tasks.push({ id: 'DST-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
       taskType: 'Client Meeting Request', leadId: lead.id, assignTo: lead.assignedTo,
@@ -5530,8 +6577,10 @@ app.post('/api/public/website-lead', (req, res) => {
     list.push({
       id: 'NTF-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
       at: now, userId: lead.assignedTo,
-      title: (created ? 'New website lead: ' : 'Website lead took the FQ test again: ') + name,
-      body: 'FQ score ' + score + '/100 · ' + city + (lead.branch ? ' · ' + lead.branch + ' branch' : '') + '. They asked to talk to the team. ' + timesLine,
+      title: (created ? (earlier.length ? 'New website lead (same mobile as ' + earlier[0].id + '): ' : 'New website lead: ')
+        : 'Website lead took the FQ test again: ') + name,
+      body: 'FQ score ' + score + '/100 · ' + city + (lead.branch ? ' · ' + lead.branch + ' branch' : '') + '. '
+        + (step === 'call' ? 'They asked to talk to the team. ' : '') + timesLine,
       view: 'lms', arg: lead.id, kind: 'submission', by: 'Website',
     });
     putList('notifications', list);
@@ -5541,7 +6590,7 @@ app.post('/api/public/website-lead', (req, res) => {
   results.push(resultRow);
   putList('websiteFqResults', results.slice(-20000));
   writeToDisk();
-  res.json({ ok: true, created, stored: true, id: resultRow.id, message: 'Thank you! Our team will get in touch with you shortly.' });
+  res.json({ ok: true, created, stored: true, id: resultRow.id, leadId: lead.id, message: thanks });
 });
 
 /* The live team member a sign-in account is: the one it is linked to, or,
@@ -6267,13 +7316,95 @@ app.get('/partner-form', (req, res) => {
   res.set('Cache-Control', 'no-store').sendFile(path.join(__dirname, 'public', 'partner-form.html'));
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
-app.get('/*splat', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+/* The page and its scripts, compressed once per version of each file and
+   kept: the page alone is 6 MB, about a sixth of that compressed. Revalidated
+   on every load as before (max-age=0 + ETag), so a deploy is picked up at once. */
+/* THE PAGE KNOWS WHICH BUILD IT IS (19-11-2026).
+
+   A page used to ask the server which build it was (/api/build) after it
+   opened. A copy of an older page — restored by the browser from its cache,
+   or one whose first ask failed — asked, got today's answer, and its saves
+   went through as current: old code, including the clash question an older
+   build still asked ("yours: blank"), writing over today's. Now the build is
+   written into the page as it is sent. An old copy carries its old build,
+   its saves are refused as outdated, and what it changed is sent after a
+   reload. The page is never used from cache without asking (no-cache). */
+const pageCache = { key: '', raw: null, gz: null };
+function stampedPage(cb) {
+  const file = path.join(PUBLIC_DIR, 'index.html');
+  fs.stat(file, (err, st) => {
+    if (err) return cb(err);
+    const key = BUILD_ID + '-' + st.size + '-' + Math.round(st.mtimeMs);
+    if (pageCache.key === key) return cb(null, pageCache);
+    fs.readFile(file, 'utf8', (e2, html) => {
+      if (e2) return cb(e2);
+      const stamp = '<script>window.CRM_BUILD=' + JSON.stringify(BUILD_ID) + ';window.CRM_BUILD_STAMPED=true;</script>';
+      const out = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + stamp) : stamp + html;
+      const raw = Buffer.from(out, 'utf8');
+      zlib.gzip(raw, { level: 9 }, (e3, gz) => {
+        if (e3) return cb(e3);
+        Object.assign(pageCache, { key, raw, gz, tag: 'W/"p-' + key.replace(/[^\w-]/g, '') + '"' });
+        cb(null, pageCache);
+      });
+    });
+  });
+}
+function sendPage(req, res, next) {
+  stampedPage((err, pg) => {
+    if (err) return next(err);
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('ETag', pg.tag);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.get('If-None-Match') === pg.tag) { res.status(304); return res.end(); }
+    const gz = acceptsGzip(req), body = gz ? pg.gz : pg.raw;
+    if (gz) res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', body.length);
+    res.status(200);
+    return req.method === 'HEAD' ? res.end() : res.end(body);
+  });
+}
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const p = req.path;
+  if (p === '/' || p === '/index.html' || (!/\.[a-z0-9]+$/i.test(p) && !/^\/api\//.test(p))) return sendPage(req, res, next);
+  next();
 });
+const gzFiles = new Map();
+app.use((req, res, next) => {
+  if ((req.method !== 'GET' && req.method !== 'HEAD') || !acceptsGzip(req)) return next();
+  const p = req.path;
+  if (!/\.(js|css)$/i.test(p)) return next();
+  let file;
+  try { file = path.join(PUBLIC_DIR, decodeURIComponent(p)); } catch (e) { return next(); }
+  if (file.indexOf(PUBLIC_DIR + path.sep) !== 0) return next();
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) return next();
+    const tag = 'W/"gz-' + st.size.toString(16) + '-' + Math.round(st.mtimeMs).toString(16) + '"';
+    const type = /\.html$/i.test(file) ? 'text/html; charset=utf-8' : /\.css$/i.test(file) ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', 'public, max-age=0');
+    res.setHeader('ETag', tag);
+    if (req.get('If-None-Match') === tag) { res.status(304); return res.end(); }
+    const send = (gz) => {
+      res.setHeader('Content-Type', type); res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Content-Length', gz.length);
+      res.status(200); return req.method === 'HEAD' ? res.end() : res.end(gz);
+    };
+    const hit = gzFiles.get(file);
+    if (hit && hit.tag === tag) return send(hit.gz);
+    fs.readFile(file, (e2, buf) => {
+      if (e2) return next();
+      zlib.gzip(buf, { level: 9 }, (e3, gz) => { if (e3) return next(); gzFiles.set(file, { tag, gz }); send(gz); });
+    });
+  });
+});
+app.use(express.static(PUBLIC_DIR));
+app.get('/*splat', (req, res, next) => sendPage(req, res, next));
 
 const HOST = process.env.HOST || '0.0.0.0'; // in production bind to 127.0.0.1 so only nginx can reach it
 repairFqOnLeads();
+try { if (mergeDuplicateReviews()) writeToDisk(); } catch (e) { console.error('Merging duplicate reviews failed:', e && e.message); }
+try { if (mergeBranches()) writeToDisk(); } catch (e) { console.error('Merging branch names failed:', e && e.message); }
 app.listen(PORT, HOST, () => {
   console.log(`BOSS server running on http://localhost:${PORT}`);
   console.log(`Database file: ${DB_FILE}`);

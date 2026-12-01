@@ -42,12 +42,12 @@ suite(async t => {
                     < FSL_FORM.findIndex(x=>x.key === 'ladder')};
     });
     if(r.none) throw new Error('there is no Cashflow section on the form');
-    const want = ['Gross Family Income','Expense','Liabilities'];
+    const want = ['Gross Family Income','Expense + EMI','Liabilities'];   // Expense + EMI since 15-11-2026
     if(r.labels.join(' | ') !== want.join(' | '))
       throw new Error('it asks: ' + r.labels.join(', '));
     if(r.types.join(',') !== 'num') throw new Error('not every figure is a number: ' + r.types.join(', '));
     if(r.required) throw new Error(r.required + ' of them are mandatory; none was asked to be');
-    if(r.monthly.join(' | ') !== 'Gross Family Income | Expense')
+    if(r.monthly.join(' | ') !== 'Gross Family Income | Expense + EMI')
       throw new Error('the lines asked monthly are: ' + (r.monthly.join(', ') || 'none'));
     if(/Existing Investment|Monthly Investment/.test(r.labels.join(' ')))
       throw new Error('it still asks for holdings that Section C asks for');
@@ -202,7 +202,7 @@ suite(async t => {
       throw new Error('the columns are: ' + r.heads.join(', '));
     const want = [
       ['Gross Family Income', r.want[0], r.want[1]],
-      ['Expense',             r.want[2], r.want[3]],
+      ['Expense + EMI',       r.want[2], r.want[3]],
       ['Surplus',             r.want[4], r.want[5]],
     ];
     want.forEach((w, i)=>{

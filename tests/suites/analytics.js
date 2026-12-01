@@ -49,13 +49,40 @@ suite(async t => {
       return {total: a.total, kyc, nom, cards: document.querySelectorAll('#content svg[role=img], main svg[role=img]').length,
         heading: document.body.innerText.includes('KYC Status') && document.body.innerText.includes('Risk Profile')};
     });
+    /* RIA AI's groupings (RIA_SEGMENTS.kyc): a blank status is grouped by what the record shows, not "Not recorded". */
     const k = Object.fromEntries(r.kyc.map(x=>[x.label, x.count]));
-    if(k.Validated < 2 || k['On Hold'] < 1 || !k['Not recorded']) throw new Error(JSON.stringify(r.kyc));
-    if(r.kyc[r.kyc.length-1].label !== 'Not recorded') throw new Error('blank is not last: ' + JSON.stringify(r.kyc));
+    if(!(k['KYC validated'] >= 2) || !(k['On hold / rejected — physical KYC needed'] >= 1) || !k['PAN & KYC missing — fresh eKYC needed']) throw new Error(JSON.stringify(r.kyc));
+    if(r.kyc.some(x=>x.label === 'Not recorded')) throw new Error('a blank KYC status is shown as Not recorded: ' + JSON.stringify(r.kyc));
     if(!r.nom.find(x=>x.label==='Nominee registered')) throw new Error(JSON.stringify(r.nom));
     if(!r.heading || r.cards < 4) throw new Error('page: ' + r.cards + ' charts drawn');
     return r.total + ' clients, ' + r.cards + ' charts drawn';
   });
+  await t.step('clicking a bar opens that group\'s analysis: clients, total AUM, monthly SIP, AUM by category / platform / RM, the clients', async () => {
+    const r = await t.eval(async () => {
+      const now = new Date().toISOString();
+      const mk = (name, cur, prod, plat) => { const c = {id: uid('CMS'), cmsName: name, createdAt: now, assignedTo: me().id, rmName: me().id, branch: 'Pune', clientCategory: 'ZZCharlie'}; initState('CMS', c); DB.clients.push(c);
+        DB.platformHoldings.push({id: uid('PHD'), clientId: c.id, platform: plat, product: prod, report: 'AUM', invested: cur * 0.8, current: cur, source: 'zz'}); return c; };
+      const a = mk('ZZ Drill One', 100000, 'MF', 'NJ'), b = mk('ZZ Drill Two', 50000, 'Stocks', 'Motilal Oswal');
+      DB.platformSips.push({id: uid('PSP'), clientId: a.id, platform: 'NJ', product: 'MF', amount: 5000, monthlyAmount: 5000, status: 'Active', source: 'zz'});
+      setAnalyticsSource('clients'); navigate('analytics'); await new Promise(z=>setTimeout(z, 300));
+      const bar = document.querySelector('g.an-bar[data-bar="ZZCharlie"]');
+      if(!bar) return {bar: false};
+      bar.dispatchEvent(new MouseEvent('click', {bubbles: true})); await new Promise(z=>setTimeout(z, 150));
+      const box = document.getElementById('anDrill');
+      const txt = box ? box.textContent.replace(/\s+/g, ' ') : '';
+      const out = {bar: true, title: (document.querySelector('#modalBody .modal-head h3') || {}).textContent, txt, rows: box ? box.querySelectorAll('#anDrillTable tbody tr').length : 0,
+        firstRow: box ? (box.querySelector('#anDrillTable tbody tr') || {}).textContent : ''};
+      closeModal();
+      return out;
+    });
+    if(!r.bar) throw new Error('no clickable ZZCharlie bar');
+    if(!/Client Category — ZZCharlie/.test(r.title)) throw new Error('title ' + r.title);
+    for(const want of ['Total AUM', '₹1,50,000', 'Total monthly SIP', '₹5,000', 'AUM by category of investment', 'AUM by platform', 'NJ', 'Motilal Oswal', 'AUM by relationship manager'])
+      if(r.txt.indexOf(want) < 0) throw new Error('missing "' + want + '" in ' + r.txt.slice(0, 400));
+    if(r.rows !== 2 || !/ZZ Drill One/.test(r.firstRow)) throw new Error('clients ' + r.rows + ' ' + r.firstRow);
+    return '2 clients, AUM ₹1,50,000, SIP ₹5,000, split by category, platform and RM; biggest first';
+  });
+
   await t.step('the leads tab charts leads', async () => {
     const r = await t.eval(() => { setAnalyticsSource('leads'); return analyticsCharts('leads').charts.find(c=>c.id==='source').rows; });
     if(!r.find(x=>x.label==='Referral' && x.count>=2)) throw new Error(JSON.stringify(r));
@@ -64,13 +91,35 @@ suite(async t => {
   });
   await t.step('a pick-list with data gets a chart of its own', async () => {
     const r = await t.eval(() => {
-      const f = CMS_FIELDS_FLAT.find(f=>f.t==='select' && !['kycStatus','riskProfile','mandateStatus','taxStatus','clientCategory','branch','accountActivated','salutation','gender'].includes(f.k));
+      const f = CMS_FIELDS_FLAT.find(f=>f.t==='select' && !['kycStatus','riskProfile','mandateStatus','taxStatus','clientCategory','branch','accountActivated','salutation','gender','occupation','mailingState','mailingCity'].includes(f.k));
       DB.clients.filter(c=>/^An /.test(c.cmsName)).forEach((c,i)=>{ c[f.k] = f.opts ? f.opts[i % 2] : ('V'+(i%2)); });
       const a = analyticsCharts('clients');
       return {field: f.l, auto: a.charts.filter(c=>c.auto).map(c=>c.label)};
     });
     if(!r.auto.includes(r.field)) throw new Error(JSON.stringify(r));
     return '"' + r.field + '" charted automatically';
+  });
+
+  await t.step('the timeline narrows the charts, and the trend counts arrivals over time', async () => {
+    const r = await t.eval(() => {
+      const old = {id: uid('CMS'), cmsName:'An Old', kycStatus:'Validated', assignedTo: me().id, branch:'Pune', createdAt: new Date(Date.now() - 800*86400000).toISOString()};
+      initState('CMS', old); DB.clients.push(old);
+      navigate('analytics');
+      const all = analyticsCharts('clients', true).total;
+      const trendAll = analyticsTrend(applyTimeline('AN', analyticsRecords('clients')));
+      setTimelineRange('AN', 'month');
+      const month = analyticsCharts('clients', true).total;
+      const trendMonth = analyticsTrend(applyTimeline('AN', analyticsRecords('clients')));
+      const page = {bar: !!document.getElementById('tl_AN'), live: /Live · updated/.test(document.body.innerText), perDay: /New clients per day/.test(document.body.innerText)};
+      setTimelineRange('AN', 'all');
+      return {all, month, months: trendAll.rows.length, sumAll: trendAll.rows.reduce((a,x)=>a+x.count,0), byDay: trendMonth.byDay,
+        sumMonth: trendMonth.rows.reduce((a,x)=>a+x.count,0), page};
+    });
+    if(r.month !== r.all - 1) throw new Error('month ' + r.month + ' of ' + r.all);
+    if(r.months !== 12 || r.sumAll !== r.all - 1) throw new Error('trend ' + JSON.stringify(r));
+    if(!r.byDay || r.sumMonth !== r.month) throw new Error('daily trend ' + JSON.stringify(r));
+    if(!r.page.bar || !r.page.live || !r.page.perDay) throw new Error(JSON.stringify(r.page));
+    return r.all + ' clients in all, ' + r.month + ' this month, drawn per day';
   });
 
   t.section('task work by Assign To');
@@ -99,6 +148,19 @@ suite(async t => {
     for(const h of ["Today's Work", "Yesterday's Work", 'Total Incomplete Tasks', 'Completed Tasks (This Week)', 'Assign To', 'Record Count'])
       if(!r.text.toLowerCase().includes(h.toLowerCase())) throw new Error('page lacks ' + h);
     return 'today 3, yesterday 2, overdue 1, completed this week 1';
+  });
+
+  await t.step('a record somebody adds redraws the page by itself', async () => {
+    const r = await t.eval(() => {
+      navigate('analytics');
+      const before = document.querySelector('#anTasks').innerText;
+      DB.tasks.push({id: uid('DST'), taskType:'Live task', overallStatus:'Not Started', assignTo: me().id, dueDate: '2099-01-01'});
+      liveWriteUntil = 0; if(document.activeElement) document.activeElement.blur();   // nobody mid-edit
+      liveDraw();
+      return {changed: document.querySelector('#anTasks').innerText !== before};
+    });
+    if(!r.changed) throw new Error('task tables did not move');
+    return 'redrawn on the change';
   });
 
   t.section('Boss Bot draws charts');

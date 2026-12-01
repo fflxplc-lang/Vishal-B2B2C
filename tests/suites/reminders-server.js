@@ -34,7 +34,9 @@ suite({mail: true}, async t => {
   const ids = await t.eval(async () => {
     const mk = (name, email) => ({id: uid('USR'), name, email, role: 'Relationship Manager', status: 'Active',
       perms: fullPerms(true), adminFlags: fullAdminFlags(true), documents: [], notes: [], createdAt: new Date().toISOString()});
-    const me = mk('ZZ Me', 'test@finowise.test');
+    // Firm-wide scope: this suite reads everybody's notifications to check
+    // who was told, which a narrower scope may not (record-access-server.js).
+    const me = Object.assign(mk('ZZ Me', 'test@finowise.test'), {scope: 'all'});
     const late = mk('ZZ Late', 'zz.late@example.com');
     const open = mk('ZZ Open', 'zz.open@example.com');
     const away = mk('ZZ Away', 'zz.away@example.com');

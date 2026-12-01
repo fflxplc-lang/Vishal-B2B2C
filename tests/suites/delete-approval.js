@@ -61,7 +61,8 @@ suite(async t => {
         reqs: deleteRequests().filter(x => x.status === 'Pending').map(x => x.fn).sort()};
     }, ids);
     if(r.sub || r.bulk) throw new Error('deleted without approval: ' + JSON.stringify(r));
-    if(r.reqs.join() !== 'bulkDelete,deleteSubTaskRow,softDeleteRecord') throw new Error(JSON.stringify(r.reqs));
+    /* A bulk delete asks once per record (each its own row on the Approvals page). */
+    if(r.reqs.join() !== 'deleteSubTaskRow,softDeleteRecord,softDeleteRecord') throw new Error(JSON.stringify(r.reqs));
     return 'three requests waiting; nothing deleted';
   });
 
@@ -102,7 +103,7 @@ suite(async t => {
   await t.step('only the manager (or an administrator) decides', async () => {
     await as('TM-DEL-RM'); await stubs('');
     const r = await t.eval(async ids => {
-      const req = deleteRequests().find(x => x.fn === 'bulkDelete');
+      const req = deleteRequests().find(x => x.fn === 'softDeleteRecord' && x.args[1] === ids.task2 && x.status === 'Pending');
       await decideDeletion(req.id, true);
       return {status: req.status, deleted: !!DB.tasks.find(x => x.id === ids.task2).deletedAt, said: window._said[0] || ''};
     }, ids);

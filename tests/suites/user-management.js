@@ -413,7 +413,7 @@ suite(async t => {
       const scopeAtOpen = subDraft().scope;
       const pagesAtOpen = subDraft().pagePerms.slice();
       nameBox.value = 'ZZ One Screen Renamed';
-      subSetScope('branch');
+      subSetScope('branch'); subSetScope('team');   // several can be ticked (01-12-2026): branch added, team taken off
       subTogglePage('rms');
       document.getElementById('perm_LMS_delete').checked = true;
       permRefresh();

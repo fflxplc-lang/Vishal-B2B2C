@@ -304,11 +304,11 @@ suite(async t => {
        This is the case where it genuinely is — the application itself
        has moved on — and it should be said rather than guessed at. */
     const r = await t.eval(async ()=>{
-      window.CRM_BUILD = 'an-older-build';
+      window.CRM_SERVED_BUILD = 'an-older-build';
       await liveReportBuild();
       const bar = document.getElementById('crmNewBuild');
       const out = {shown: !!bar, text: bar ? bar.textContent.replace(/\s+/g,' ').trim() : '',
-                   build: window.CRM_BUILD};
+                   build: window.CRM_SERVED_BUILD};
       if(bar) bar.remove();
       return out;
     });

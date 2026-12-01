@@ -559,13 +559,15 @@ suite(async t => {
       await save('clients'); await save('transactions');
       const rows = mdBookRows().filter(x=>x.clientId===c.id);
       return {book: clientBookAum(c), rows: rows.reduce((s,x)=>s+x.aum, 0),
-              source: (rows[0]||{}).source, product: (rows[0]||{}).product};
+              source: (rows[0]||{}).source, product: (rows[0]||{}).product, asset: (rows[0]||{}).asset};
     });
     if(r.book !== 75000) throw new Error('the ledger-only client reads ' + r.book);
     if(r.rows !== 75000) throw new Error('the Dashboard rows total ' + r.rows + ' for them');
     if(r.source !== 'BOSS ledger') throw new Error('counted as ' + r.source);
-    if(r.product !== 'Equity') throw new Error('bucketed as ' + r.product);
-    return '\u20b975,000 from the ledger, under Equity';
+    /* 21-11-2026: Product is the product (an equity fund is a Mutual Fund);
+       Equity / Debt is the Asset class cut. */
+    if(r.product !== 'Mutual Fund' || r.asset !== 'Equity') throw new Error('bucketed as ' + r.product + ' / ' + r.asset);
+    return '\u20b975,000 from the ledger, under Mutual Fund · Equity';
   });
 
   await t.step('the AUM cut adds up to the figure on the card, whichever cut', async () => {
@@ -583,13 +585,15 @@ suite(async t => {
     return 'product, platform, branch, RM and source all sum to \u20b9' + Math.round(r.total);
   });
 
-  await t.step('an AR sleeve breakdown lands in the product cut, not in Others', async () => {
+  await t.step('an AR sleeve breakdown lands in the asset class cut, not in Others; its product is Mutual Fund', async () => {
     const r = await t.eval(()=>{
       const rows = mdBookRows().filter(x=>x.aum && /Anand Rathi/.test(x.source));
       const by = {};
-      rows.forEach(x=>{ by[x.product] = (by[x.product]||0) + x.aum; });
+      rows.forEach(x=>{ by[x.asset] = (by[x.asset]||0) + x.aum; });
+      by._products = Array.from(new Set(rows.map(x=>x.product)));
       return by;
     });
+    if(r._products.join() !== 'Mutual Fund') throw new Error('AR product reads ' + r._products);
     if(!r.Equity) throw new Error('no Equity from the AR sleeves: ' + JSON.stringify(r));
     if(!r.Debt) throw new Error('no Debt from the AR sleeves: ' + JSON.stringify(r));
     // Equity 24,00,000 + the non-AR equity holding 3,00,000
@@ -600,7 +604,7 @@ suite(async t => {
 
   await t.step('a report with one total and no breakdown says so rather than guessing', async () => {
     const r = await t.eval(()=>mdBookRows()
-      .filter(x=>x.aum && /Finowise/.test(x.source)).map(x=>x.product));
+      .filter(x=>x.aum && /Finowise/.test(x.source)).map(x=>x.asset));
     if(!r.length) throw new Error('no Finowise AUM rows at all');
     /* MD_NO_SPLIT is a top-level const, so it is not on window — the same
        gotcha as DB. The string is what the screen shows anyway. */

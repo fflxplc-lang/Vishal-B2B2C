@@ -59,7 +59,10 @@ suite(async t => {
       add('ZZ Junior Three', 'Operations', 'Technology Executive', '', tech);
       add('ZZ Empty Seat', 'Operations', '', '', tech);              // no designation written down
       add('ZZ Gone Away', 'Operations', 'Operations Executive', '', ops, 'Inactive');
-      await save('team');
+      /* Replacing the whole team on purpose: said so, as a person would answer
+         "yes" to the mass-removal question. */
+      ssetBulkNext = true;
+      try { await save('team'); } finally { ssetBulkNext = false; }
       return {raw: hierarchyPdfRaw(), people: DB.team.length, name: hierarchyPdfName()};
     });
     const said = words(r.raw);
@@ -135,7 +138,8 @@ suite(async t => {
         {id:'L2', name:'ZZ Loop Two', role:'Manager', parentUserId:'L1', status:'Active', email:'l2@example.in'},
         {id:'L3', name:'ZZ Loop Three', role:'Manager', parentUserId:'L2', status:'Active', email:'l3@example.in'},
       ];
-      await save('team');
+      ssetBulkNext = true;               // the whole team replaced, on purpose
+      try { await save('team'); } finally { ssetBulkNext = false; }
       const raw = hierarchyPdfRaw();
       const said = (raw.match(/\(((?:\\.|[^()\\])*)\) Tj/g)||[]).map(x=>x.slice(1,-4));
       return {said: said.filter(x=>/^ZZ Loop/.test(x))};
@@ -151,7 +155,8 @@ suite(async t => {
       DB.team = [{id: currentUser, name:'ZZ Admin', role:'Admin', designation:'Administrator',
         department:'Leadership', parentUserId:null, status:'Active',
         email:'zzadmin@example.in', scope:'all', perms: fullPerms(true), adminFlags: fullAdminFlags(true)}];
-      await save('team');
+      ssetBulkNext = true;               // the whole team replaced, on purpose
+      try { await save('team'); } finally { ssetBulkNext = false; }
       navigate('teammembers');
     });
     await t.wait(400);

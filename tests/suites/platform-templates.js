@@ -62,7 +62,7 @@ suite(async t => {
       const p = id => maPlatforms().find(x => x.id === id);
       const head = (id, k, n, layout) => maTemplateBook(p(id), k, {layout, asOn: '2026-10-30'}).sheets[0].rows.slice(0, n).map(x => x.filter(Boolean).join(' | '));
       return {fw: head('mf-finowise', 'aum', 4), njaum: head('mf-nj', 'aum', 3), njsip: head('mf-nj', 'sip', 1), ar: head('mf-anand-rathi', 'aum', 1),
-        omni: head('pms-omni-science', 'aum', 6), folio: head('mf-nj', 'aum', 1, 'nj_folio')};
+        omni: head('pms-omni-science', 'aum', 14), folio: head('mf-nj', 'aum', 1, 'nj_folio')};
     });
     const want = [
       [r.fw.slice(0, 3).join(' / '), 'Finowise Freedom LLP / Investor Wise AUM Report (Oct-2026) / Report Date: 30-10-2026'],

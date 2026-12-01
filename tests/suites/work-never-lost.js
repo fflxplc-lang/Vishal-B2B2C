@@ -134,7 +134,8 @@ suite(async t => {
     return 'delivered by the reopened page';
   });
 
-  await t.step('two people change the same field: the second is shown the first\'s value, and can put it back', async () => {
+  await t.step('two people change the same field: nobody is asked; the latest change is saved, and the earlier one is in the history (19-11-2026)', async () => {
+    t.expectConsole(/409/);              // the server holding the save back to settle it is part of how
     await t.eval(async ()=>{ await liveRefresh(['clients']); });
     await t.eval((id)=>{ window._zzBase = JSON.stringify(DB.clients); }, ids.a);
     await colleague('clients', ids.a, {annualIncome: '12 lakh'});            // the first person
@@ -142,7 +143,10 @@ suite(async t => {
       storeBaseSet('clients', window._zzBase);                                 // this tab read it before that
       const c = DB.clients.find(x=>x.id === id); c.annualIncome = '15 lakh';
       await save('clients');
-      return {n: sync.conflicts.length, c: sync.conflicts[0] || null, state: document.getElementById('syncStatus').getAttribute('data-state')};
+      syncPaint();
+      const corner = document.getElementById('syncStatus');
+      return {asked: !!document.getElementById('syncAsk'), local: DB.clients.find(x=>x.id === id).annualIncome, pill: sync.conflicts.length,
+        shown: corner && !corner.hidden ? corner.innerText : ''};
     }, ids.a);
     if(!r.n || r.c.field !== 'annualIncome' || r.c.theirs !== '12 lakh' || r.c.mine !== '15 lakh') throw new Error('no conflict reported: ' + JSON.stringify(r));
     if(r.state !== 'conflict') throw new Error('the corner did not offer a review: ' + r.state);
@@ -151,8 +155,13 @@ suite(async t => {
     if(!/12 lakh/.test(table) || !/15 lakh/.test(table)) throw new Error('the review does not show both: ' + table);
     await t.eval(async ()=>{ await syncResolve(0, true); });
     const s = await srv('clients', ids.a);
-    if(s.annualIncome !== '12 lakh') throw new Error('Use theirs did not put it back: ' + s.annualIncome);
-    return 'clash shown (15 lakh saved, they had 12 lakh); Use theirs restored 12 lakh';
+    const hist = await t.eval(async id=>JSON.stringify((await (await fetch('/api/history?key=clients&id=' + encodeURIComponent(id), {headers: apiHeaders()})).json()).entries || []), ids.a);
+    if(r.asked) throw new Error('somebody was asked: ' + JSON.stringify(r));
+    if(r.pill !== 1) throw new Error('the clash was not kept on record: ' + r.pill);
+    if(/clash/i.test(r.shown || '')) throw new Error('the corner still shows a clash notice: ' + r.shown);
+    if(s.annualIncome !== '15 lakh' || r.local !== '15 lakh') throw new Error('the latest change was not saved: server ' + s.annualIncome + ', screen ' + r.local);
+    if(hist.indexOf('12 lakh') < 0) throw new Error('the earlier value is not in the history');
+    return 'no question; 15 lakh (the latest) saved, no clash notice shown; 12 lakh kept in the history';
   });
 
   await t.step('nothing went wrong on the page', async () => {

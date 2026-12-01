@@ -164,20 +164,30 @@ suite(async t => {
       const ex = DB.team.find(t => t.id === 'ZT2'); ex.email = a.email;
       const mine = DB.team.find(t => t.email === a.email && t.id !== 'ZT2'); if(mine) mine.email = 'moved@example.in';
       await save('team');
-      const put = list => fetch('/api/storage/tasks', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
+      /* form: "dst:<task id>" from the DST form / Edit Task dialog; none for a task BOSS raises by itself */
+      const put = (list, form) => fetch('/api/storage/tasks', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders(), form ? {'X-CRM-Form': form} : {}),
         body: JSON.stringify({value: JSON.stringify(list)})});
       const today = hrDateKey(new Date());
-      const up = await put((DB.tasks || []).concat([{id: 'DST-ZZUP', taskType: 'ZZ', assignTo: 'ZT1', createdBy: 'ZT2', assignedDate: today, dueDate: today, overallStatus: 'Not Started'}]));
+      const stored = async () => JSON.parse((await (await fetch('/api/storage/tasks', {headers: apiHeaders()})).json()).value || '[]');
+      const up = await put((DB.tasks || []).concat([{id: 'DST-ZZUP', taskType: 'ZZ', assignTo: 'ZT1', createdBy: 'ZT2', assignedDate: today, dueDate: today, overallStatus: 'Not Started'}]), 'dst:DST-ZZUP');
       const upBody = await up.json().catch(() => ({}));
-      const down = await put((DB.tasks || []).concat([{id: 'DST-ZZDN', taskType: 'ZZ', assignTo: 'ZT3', createdBy: 'ZT2', assignedDate: today, dueDate: today, overallStatus: 'Not Started'}]));
+      const down = await put((DB.tasks || []).concat([{id: 'DST-ZZDN', taskType: 'ZZ', assignTo: 'ZT3', createdBy: 'ZT2', assignedDate: today, dueDate: today, overallStatus: 'Not Started'}]), 'dst:DST-ZZDN');
+      /* 01-12-2026: a task BOSS raises for the manager (an approval, the lead's RM) is not the person assigning upwards */
+      let cur = await stored();
+      const sys = await put(cur.concat([{id: 'DST-ZZSYS', taskType: 'FBP Manager Approval', assignTo: 'ZT1', assignedDate: today, dueDate: today, overallStatus: 'Not Started'}]));
+      /* …and with it in the list, the person's own task saved from the form goes through */
+      cur = await stored();
+      const mineTask = cur.find(x => x.id === 'DST-ZZDN'); if(mineTask) mineTask.description = 'ZZ edited from the form';
+      const after = await put(cur, 'dst:DST-ZZDN');
       ex.email = 'zt2@example.in'; if(mine) mine.email = a.email;
       await save('team');
-      return {offered, up: up.status, upErr: upBody.error || '', down: down.status};
+      return {offered, up: up.status, upErr: upBody.error || '', down: down.status, sys: sys.status, after: after.status};
     }, {TEAM, email: require('../lib/signin').EMAIL});
     const o = r.offered;
     if(o.up || o.boss || !o.peer || !o.down || !o.self) throw new Error('offered: ' + JSON.stringify(o));
     if(r.up !== 422 || !/level/.test(r.upErr) || r.down !== 200) throw new Error(JSON.stringify(r));
-    return 'manager and boss refused; peer, junior and self allowed; server 422 upwards, 200 downwards';
+    if(r.sys !== 200 || r.after !== 200) throw new Error('a task BOSS raised for the manager blocked saves: ' + JSON.stringify(r));
+    return 'manager and boss refused; peer, junior and self allowed; server 422 upwards from the form, 200 downwards; a task BOSS raises for the manager is accepted and blocks nothing';
   });
 
   await t.step('a reassigned task keeps who gave it, every hand-over, and the completer', async () => {
@@ -215,28 +225,30 @@ suite(async t => {
       /* Earlier steps' saves can still redraw the page; let them land
          before typing, as a person would. */
       await new Promise(r => setTimeout(r, 600));
-      const a = document.getElementById('f_assignedDate');
-      a.dispatchEvent(new Event('change', {bubbles: true}));
-      await new Promise(r => setTimeout(r, 20));
-      const min = a.min, today = dstToday();
-      const d = new Date(); d.setDate(d.getDate() - 2); const past = hrDateKey(d);
+      const a = document.getElementById('f_assignedDate'), dd = document.getElementById('f_dueDate');
+      const d = new Date(); d.setDate(d.getDate() - 9); const past = hrDateKey(d);
+      const e = new Date(); e.setDate(e.getDate() - 12); const earlier = hrDateKey(e);
       a.value = past; a.dispatchEvent(new Event('change', {bubbles: true}));
-      let note = '';
-      for(let i = 0; i < 25 && !note; i++){
-        await new Promise(r => setTimeout(r, 20));
-        note = ((a.closest('.field') || document).querySelector('.field-error') || {}).textContent || '';
-      }
-      ssetFormHeader = 'dst';
-      const res = await fetch('/api/storage/tasks', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json', 'X-CRM-Form': 'dst'}, apiHeaders()),
-        body: JSON.stringify({value: JSON.stringify((DB.tasks || []).concat([{id: 'DST-ZZPAST', taskType: 'ZZ', assignedDate: past, dueDate: past, overallStatus: 'Not Started'}]))})});
-      ssetFormHeader = '';
-      const body = await res.json().catch(() => ({}));
-      return {min, today, note, status: res.status, error: body.error || '', problem: dstAssignedDateProblem(past, '')};
+      await new Promise(r => setTimeout(r, 60));
+      const note = ((a.closest('.field') || document).querySelector('.field-error') || {}).textContent || '';
+      const min = a.min;
+      dd.value = earlier; dd.dispatchEvent(new Event('change', {bubbles: true}));
+      await new Promise(r => setTimeout(r, 60));
+      const dueNote = ((dd.closest('.field') || document).querySelector('.field-error') || {}).textContent || '';
+      const put = async (rows) => {
+        const res = await fetch('/api/storage/tasks', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json', 'X-CRM-Form': 'dst'}, apiHeaders()),
+          body: JSON.stringify({value: JSON.stringify((DB.tasks || []).concat(rows))})});
+        return {status: res.status, error: ((await res.json().catch(() => ({}))).error) || ''};
+      };
+      const ok = await put([{id: 'DST-ZZPAST', taskType: 'ZZ', assignTo: currentUser, assignedDate: past, dueDate: past, overallStatus: 'Not Started'}]);
+      const bad = await put([{id: 'DST-ZZPAST2', taskType: 'ZZ', assignTo: currentUser, assignedDate: past, dueDate: earlier, overallStatus: 'Not Started'}]);
+      return {past, min, note, dueNote, ok, bad, problem: dstAssignedDateProblem(past, '')};
     });
-    if(r.min !== r.today) throw new Error('calendar starts at ' + r.min);
-    if(!/cannot be in the past/.test(r.note) || !/cannot be in the past/.test(r.problem)) throw new Error(JSON.stringify(r));
-    if(r.status !== 422 || !/past/.test(r.error)) throw new Error('server: ' + JSON.stringify(r));
-    return 'calendar from today; past date flagged and refused (422)';
+    if(r.note || r.problem) throw new Error('a past date is still refused: ' + JSON.stringify(r));
+    if(r.min > r.past) throw new Error('the calendar starts at ' + r.min);
+    if(r.ok.status !== 200) throw new Error('server refused a past Assigned Date: ' + JSON.stringify(r.ok));
+    if(!/Due Date/.test(r.dueNote) || r.bad.status !== 422 || !/Due Date/.test(r.bad.error)) throw new Error('due before assigned: ' + JSON.stringify(r));
+    return 'past Assigned Date ' + r.past + ' accepted (form and server); Due Date before it still refused';
   });
 
   t.section('plans');

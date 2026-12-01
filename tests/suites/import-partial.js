@@ -41,11 +41,11 @@ const FEED = `async (srcId, rows) => {
    that is not a PAN, one with both, and one with no name at all. */
 const SHEET = [
   ['CMS Name (Client Name)', 'Mobile', 'PAN No.', 'Mailing City'],
-  ['ZZ Partial Good',    '9800000011', 'ABCDE1234F', 'Pune'],
-  ['ZZ Partial Mobile',  '98000',      'BBCDE1234F', 'Nashik'],
+  ['ZZ Partial Good',    '9800000011', 'ZZPAG1234F', 'Pune'],
+  ['ZZ Partial Mobile',  '98000',      'ZZPAM1234F', 'Nashik'],
   ['ZZ Partial Pan',     '9800000013', 'NOT-A-PAN',  'Nagpur'],
   ['ZZ Partial Both',    'phone?',     '123',        'Satara'],
-  ['',                   '9800000015', 'CBCDE1234F', 'Thane'],
+  ['',                   '9800000015', 'ZZPAN1234F', 'Thane'],
 ];
 
 suite(async t => {
@@ -67,7 +67,7 @@ suite(async t => {
     }, {FEED, sheet: SHEET});
     const good = r.by['ZZ Partial Good'], mob = r.by['ZZ Partial Mobile'],
           pan = r.by['ZZ Partial Pan'], both = r.by['ZZ Partial Both'], none = r.by['(no name)'];
-    if(!good || good.verdict !== 'add' || good.mobile !== '9800000011' || good.pan !== 'ABCDE1234F')
+    if(!good || good.verdict !== 'add' || good.mobile !== '9800000011' || good.pan !== 'ZZPAG1234F')
       throw new Error('the clean row did not come through intact');
     [['mobile', mob], ['PAN', pan], ['both', both]].forEach(([what, row])=>{
       if(!row) throw new Error('the ' + what + ' row vanished');
@@ -75,7 +75,7 @@ suite(async t => {
       if(!row.city) throw new Error('the ' + what + ' row lost the fields that were fine');
     });
     if(mob.mobile !== '') throw new Error('a five-digit mobile was imported as ' + mob.mobile);
-    if(mob.pan !== 'BBCDE1234F') throw new Error('a good PAN went down with a bad mobile');
+    if(mob.pan !== 'ZZPAM1234F') throw new Error('a good PAN went down with a bad mobile');
     if(pan.pan !== '') throw new Error('"NOT-A-PAN" was imported as ' + pan.pan);
     if(pan.mobile !== '9800000013') throw new Error('a good mobile went down with a bad PAN');
     if(both.mobile !== '' || both.pan !== '') throw new Error('both bad cells were not dropped');
@@ -136,7 +136,7 @@ suite(async t => {
     if(!r.good || r.good.mobile !== '9800000011') throw new Error('the clean client is wrong on the server');
     if(!r.mob) throw new Error('the client with the bad mobile is not on the server');
     if(r.mob.mobile) throw new Error('the bad mobile was written as "' + r.mob.mobile + '"');
-    if(r.mob.pan !== 'BBCDE1234F' || r.mob.mailingCity !== 'Nashik')
+    if(r.mob.pan !== 'ZZPAM1234F' || r.mob.mailingCity !== 'Nashik')
       throw new Error('the fields that were fine did not land with it');
     if(r.pan.pan) throw new Error('the bad PAN was written as "' + r.pan.pan + '"');
     if(r.both.mobile || r.both.pan) throw new Error('a row with two bad cells wrote one of them');
@@ -152,7 +152,7 @@ suite(async t => {
       navigate('cms', c.id);
       const html = document.getElementById('content').innerHTML;
       const list = (function(){ navigate('cms'); return document.getElementById('content').innerHTML; })();
-      return {id: c.id, onProfile: html.indexOf('BBCDE1234F') >= 0,
+      return {id: c.id, onProfile: html.indexOf('ZZPAM1234F') >= 0,
         noBadMobile: html.indexOf('98000<') < 0, inList: list.indexOf('ZZ Partial Mobile') >= 0};
     });
     if(!r.onProfile) throw new Error('the PAN that did import is not on the profile');

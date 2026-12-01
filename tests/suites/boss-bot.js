@@ -2,7 +2,7 @@
    assistant is actually sent when it answers a question.
 
    The model is a stand-in that speaks the OpenAI-compatible protocol the
-   "BOSS AI (your own model)" connector uses. It records every request, so
+   "LEXI AI (your own model)" connector uses. It records every request, so
    the steps below can read what BOSS put in front of it — which is the
    thing worth testing: the right client, the right SOPs, masked PAN, no
    Aadhaar, and nothing the user could not see. */
@@ -42,8 +42,41 @@ suite(async t => {
   await t.step('all 71 SOPs and the investment policy are in the page', async () => {
     const n = await t.eval(() => ({ops: BOSS_SOPS.filter(s=>!bossIsPolicy(s)).length, policy: BOSS_POLICY.length}));
     if(n.ops !== 71) throw new Error(n.ops + ' SOPs');
-    if(n.policy < 14) throw new Error(n.policy + ' policy entries');
+    if(n.policy < 20) throw new Error(n.policy + ' policy entries');
     return n.ops + ' SOPs + ' + n.policy + ' policy entries';
+  });
+  await t.step('a question about the fund-list SOP finds its stages, a records question does not', async () => {
+    const got = await t.eval(() => ({
+      stages: bossSopSearch('sop recommended mutual fund scheme ke stages kya hain').map(s=>s.id),
+      risk: bossSopSearch('sortino alpha capture ratio ka filter kya hai').map(s=>s.id),
+      eligible: bossSopSearch('fund eligibility ke liye minimum AUM aur fund age kya chahiye').map(s=>s.id),
+      sign: bossSopSearch('due diligence aur investment committee sign off kaise hota hai').map(s=>s.id),
+      src: bossSopSearch('NAV history aur TRI data kahan se lete hain').map(s=>s.id),
+      rec: bossSopSearch('Large cap mein kaunsa fund recommend hai').map(s=>s.id),
+      book: bossSopSearch('top 5 clients by AUM').map(s=>s.id),
+    }));
+    if(got.stages[0] !== 'policy-sop-funnel') throw new Error('stages → ' + got.stages);
+    if(got.risk[0] !== 'policy-sop-risk') throw new Error('risk → ' + got.risk);
+    if(got.eligible[0] !== 'policy-sop-eligibility') throw new Error('eligible → ' + got.eligible);
+    if(got.sign[0] !== 'policy-sop-signoff') throw new Error('sign → ' + got.sign);
+    if(got.src[0] !== 'policy-sop-data') throw new Error('src → ' + got.src);
+    if(got.rec.join() !== 'policy-reco-equity') throw new Error('the recommended list question now matches ' + got.rec);
+    if(got.book.length) throw new Error('book question matched ' + got.book);
+    return 'stages → ' + got.stages.join(', ');
+  });
+  await t.step('the SOP governs: no run on market data yet, and the older seven-step process is marked replaced', async () => {
+    const got = await t.eval(() => ({
+      funnel: bossSopById('policy-sop-funnel').f.join(' | '),
+      old: bossSopById('policy-fund-selection'),
+      debt: bossSopById('policy-debt-tenure').f.join(' | '),
+      ask: bossSopSearch('fund selection process kya hai').map(s=>s.id),
+    }));
+    if(!/no run of this funnel on market data/.test(got.funnel)) throw new Error('missing the no-run note');
+    if(!/this SOP governs/.test(got.funnel) || !/Rs 500 cr/.test(got.funnel)) throw new Error('funnel does not say the SOP governs: ' + got.funnel);
+    if(!/replaced by the SOP/.test(got.old.t) || !/Replaced from 23 Oct 2026/.test(got.old.f[0])) throw new Error('old process not marked replaced');
+    if(!/Rs 300 cr/.test(got.debt)) throw new Error('debt note still on the old threshold: ' + got.debt);
+    if(!got.ask.includes('policy-sop-funnel') || !got.ask.includes('policy-fund-selection')) throw new Error('a selection question must see the SOP and the replaced note: ' + got.ask);
+    return 'SOP governs; old process marked replaced';
   });
   await t.step('a policy question finds the policy, a book question does not', async () => {
     const got = await t.eval(() => ({

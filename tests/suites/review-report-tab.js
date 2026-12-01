@@ -33,16 +33,22 @@ suite(async t => {
         const card = document.getElementById('rrCard');
         const text = card ? card.textContent.replace(/\s+/g,' ') : '';
         if(card) card.click();
+        /* since 23-11-2026 the card first asks Family or Individual */
+        await new Promise(res=>setTimeout(res, 150));
+        const ind = document.getElementById('rrChooseIndividual');
+        const asked = !!ind;
+        if(ind) ind.click();
         let open = false;
         for(let i=0;i<40 && !open;i++){ await new Promise(res=>setTimeout(res, 250));
           const ov = document.getElementById('rrOverlay'); open = !!(ov && !ov.hidden && document.querySelector('#rrOverlay .xl-title b')); }
         if(typeof ReviewReport !== 'undefined') ReviewReport.close();
-        return {tab:true, card:!!card, text, open};
+        return {tab:true, card:!!card, text, open, asked};
       }, nav);
       if(!r.tab) throw new Error('no Review Report tab');
       if(!r.card) throw new Error('no report card on the tab');
       if(!/1 holding, data as on/.test(r.text)) throw new Error('the card reads: ' + r.text);
-      if(!r.open) throw new Error('clicking the card did not open the report');
+      if(!r.asked) throw new Error('the card did not ask Family or Individual');
+      if(!r.open) throw new Error('clicking the card and choosing Individual did not open the report');
       return r.text.slice(0, 90);
     });
   }

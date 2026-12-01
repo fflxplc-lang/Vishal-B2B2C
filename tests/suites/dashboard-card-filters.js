@@ -55,7 +55,9 @@ suite(async t => {
       await new Promise(r=>setTimeout(r, 200));
       const after = READ('#cmsKpis');
       const names = [...document.querySelectorAll('#cmsTable tbody tr')].map(tr=>tr.children[1].textContent.trim());
-      const kyc = [...document.querySelectorAll('#cmsTable tbody tr')].map(tr=>tr.children[7].textContent.trim());
+      /* columns found by their heading, not their place: a column added to the list (PAN, 24-11-2026) moves the rest */
+      const col = re => [...document.querySelectorAll('#cmsTable thead th')].findIndex(th=>re.test(th.textContent));
+      const kyc = [...document.querySelectorAll('#cmsTable tbody tr')].map(tr=>tr.children[col(/KYC/i)].textContent.trim());
       return {before, after, rowsAll, names, kyc, note: (document.querySelector('.stage-filter-note') || {}).textContent || ''};
     }, READ.toString());
     if(r.before.nums.join('|') !== r.after.nums.join('|')) throw new Error('counts moved: ' + r.before.nums.join(' ') + ' → ' + r.after.nums.join(' '));
@@ -78,7 +80,7 @@ suite(async t => {
       const chipText = chip.textContent.trim();
       chip.click(); await wait();
       const cat = {sel: READ('#cmsKpis').selected, rows: rows(), on: !!document.querySelector('#cmsKpis .cms-cat-chip.on'), nums: READ('#cmsKpis').nums,
-        cats: [...document.querySelectorAll('#cmsTable tbody tr')].map(tr=>tr.children[4].textContent.trim())};
+        cats: [...document.querySelectorAll('#cmsTable tbody tr')].map(tr=>tr.children[[...document.querySelectorAll('#cmsTable thead th')].findIndex(th=>/^\s*Category/i.test(th.textContent))].textContent.trim())};
       document.querySelectorAll('#cmsKpis .mkpi')[0].click(); await wait();
       const total = {sel: READ('#cmsKpis').selected, rows: rows()};
       return {before: before.nums, pending, chipText, cat, total};

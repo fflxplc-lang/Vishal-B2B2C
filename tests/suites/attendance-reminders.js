@@ -87,7 +87,11 @@ suite(async t => {
   });
 
   await t.step('a punch in stops it dead, and nothing punched for anybody', async () => {
-    const r = await t.eval(async ()=>{
+    /* the punch-out reminder is kept a few minutes ahead: run after its hour, a fresh punch-in is
+       rightly asked "you are still punched in", which is the next step's business, not this one's */
+    const soon = await nowPlus(5);
+    const r = await t.eval(async (soon)=>{
+      DB.hrConfig.reminders.outAfter = soon;
       const before = (hrNudgeDue() || {}).key;
       await hrPunchIn();
       hrNudgeTick();
@@ -95,7 +99,7 @@ suite(async t => {
       const rec = hrAttendanceOf(me().id, hrToday());
       return {before, after: hrNudgeDue(), on: el.classList.contains('on'),
               sessions: (rec.sessions || []).length, byMe: (rec.sessions || [])[0].inBy === me().id};
-    });
+    }, soon);
     if(r.before !== 'in') throw new Error('it was not asking before the punch');
     if(r.after || r.on) throw new Error('it is still asking after the punch');
     if(r.sessions !== 1) throw new Error('the punch produced ' + r.sessions + ' sessions');

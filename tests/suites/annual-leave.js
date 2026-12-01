@@ -144,15 +144,18 @@ suite(async t => {
 
   await t.step('a span across a Sunday charges only the working days, and a declined one charges nothing', async () => {
     const r = await t.eval(async (o)=>{
+      /* In December the span can fall in next year, with that year's own balance:
+         what is checked is that a declined request leaves its year's balance as it was. */
+      const y = o.fri.slice(0, 4), before = hrLeaveBalances(o.me, y).paidLeft;
       const x = await zzApply({who: o.me, from: o.fri, to: o.mon, cat: 'Paid'});   // Fri, Sat, Sun, Mon
       const row = DB.hrLeave.find(l=>l.id === x.id);
       const charge = hrLeaveChargeDays(row);
       const st = await zzDecide(x.id, false, 'ZZ busy week');
-      return {charge, st, left: hrLeaveBalances(o.me, o.fri.slice(0, 4)).paidLeft};
+      return {charge, st, before, left: hrLeaveBalances(o.me, y).paidLeft, y};
     }, Object.assign({}, ids, {fri: plus(ids.mon, 18), mon: plus(ids.mon, 21)}));
     if(r.charge !== 3) throw new Error('charged ' + r.charge + ' for Fri–Mon');
-    if(r.st !== 'Declined' || r.left !== 7) throw new Error(r.st + ', left ' + r.left);
-    return 'Fri to Mon charges 3, declined, still 7 left';
+    if(r.st !== 'Declined' || r.left !== r.before || (r.y === ids.year && r.left !== 7)) throw new Error(r.st + ', left ' + r.left + ' of ' + r.before + ' (' + r.y + ')');
+    return 'Fri to Mon charges 3, declined, still ' + r.left + ' left in ' + r.y;
   });
 
   await t.step('asking for more paid days than are free is refused, and says Unpaid is the way', async () => {
@@ -366,10 +369,13 @@ suite(async t => {
 
   await t.step('one click shows the person’s history: allocation, credits and deductions, with running balances', async () => {
     const r = await t.eval((me)=>{
-      hrOpenLeaveLedger(me);
-      const rows = [...document.querySelectorAll('#hrLedger tbody tr')].map(tr=>[...tr.children].map(x=>x.textContent.trim()));
+      const read = y => { hrOpenLeaveLedger(me, y); return [...document.querySelectorAll('#hrLedger tbody tr')].map(tr=>[...tr.children].map(x=>x.textContent.trim())); };
+      const rows = read(hrToday().slice(0, 4));
       const last = rows[rows.length - 1];
-      return {n: rows.length, first: rows[0] && rows[0][1], statuses: rows.map(x=>x[3]), paid: last && last[5], comp: last && last[6]};
+      /* the declined request is in the history of the year it falls in */
+      const dec = (DB.hrLeave || []).find(l=>l && l.userId === me && l.status === 'Declined');
+      const decRows = dec && String(dec.from).slice(0, 4) !== hrToday().slice(0, 4) ? read(String(dec.from).slice(0, 4)) : rows;
+      return {n: rows.length, first: rows[0] && rows[0][1], statuses: decRows.map(x=>x[3]), paid: last && last[5], comp: last && last[6]};
     }, ids.me);
     if(!/allocated/i.test(r.first)) throw new Error('starts with ' + r.first);
     if(r.statuses.indexOf('Declined') < 0) throw new Error('the declined request is not in the history');

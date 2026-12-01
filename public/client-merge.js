@@ -383,6 +383,20 @@ function cmPlan(masterId, ids, choices){
   out.mergedFrom = mergedFrom.filter((m, i, arr)=>m && m.id !== master.id && arr.findIndex(x=>x.id === m.id) === i);
   const created = all.map(c=>c.createdAt).filter(Boolean).sort()[0];
   if(created) out.createdAt = created;
+  /* The journey stays where it had got to (19-11-2026): a copy made by an
+     upload starts at the first step, and merging the real client into it
+     must not send them back there. The stage furthest along the CMS path
+     is kept, with the stage history of every record. */
+  const path = typeof CMS_PRIMARY_PATH !== 'undefined' ? CMS_PRIMARY_PATH : [];
+  const rank = c => path.indexOf(c[stateKey]);
+  const far = all.reduce((a, c)=>rank(c) > rank(a) ? c : a, master);
+  if(far !== master && rank(far) > rank(master)) out[stateKey] = far[stateKey];
+  if(far !== master && rank(far) > rank(master)){
+    const seen = new Set();
+    out.blueprintHistory = all.reduce((h, c)=>h.concat(Array.isArray(c.blueprintHistory) ? c.blueprintHistory : []), [])
+      .filter(e=>{ const k = e && (e.state + '|' + e.at); if(!e || seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b)=>String(a.at || '').localeCompare(String(b.at || '')));
+  }
   out.updatedAt = at; out.updatedBy = currentUser;
   return {master, others, all, out, conflicts, filled};
 }
@@ -558,7 +572,7 @@ function renderClientMerge(){
   const conflictRows = plan ? plan.conflicts.map(cf=>`<tr><td><b>${esc(cf.label)}</b></td><td>${cf.options.map(o=>{
       const rec = recs.find(r=>r.id === o.id);
       return `<label style="display:block;margin:2px 0"><input type="radio" name="cm_${esc(cf.k)}" ${cf.pick === o.id ? 'checked' : ''}
-        onchange="cmState.choices['${esc(cf.k)}']='${o.id}'; renderClientMerge()"> ${esc(typeof o.v === 'object' ? JSON.stringify(o.v) : String(o.v))}
+        onchange="cmState.choices['${jsq(cf.k)}']='${o.id}'; renderClientMerge()"> ${esc(typeof o.v === 'object' ? JSON.stringify(o.v) : String(o.v))}
         <span class="small-note" style="margin:0">— ${esc(rec ? rec.id : o.id)}${o.id === st.masterId ? ', master' : ''}</span></label>`;
     }).join('')}</td></tr>`) : [];
   const master = recs.find(c=>c.id === st.masterId);
