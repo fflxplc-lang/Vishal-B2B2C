@@ -70663,6 +70663,10 @@ async function aiPageOutdated(){
      health check calls the same build "gate" (23-11-2026). */
   const mine = window.CRM_PAGE_BUILD || window.CRM_BUILD;
   if(!mine) return false;
+  /* The server's build, asked at most once a minute: a question that only opens
+     a screen is answered at once rather than after a round trip. */
+  const c = aiPageOutdated.cache;
+  if(c && Date.now() - c.at < 60000) return !!(c.gate && c.gate !== mine);
   try{
     const ctl = typeof AbortController==='function' ? new AbortController() : null;
     const timer = ctl ? setTimeout(()=>ctl.abort(), 1500) : null;
@@ -70671,6 +70675,7 @@ async function aiPageOutdated(){
     if(!res.ok) return false;
     const d = await res.json();
     const theirs = d.gate || d.build;
+    aiPageOutdated.cache = {at: Date.now(), gate: theirs || ''};
     return !!(theirs && theirs !== mine);
   }catch(e){ return false; }
 }
@@ -70735,7 +70740,12 @@ async function aiSend(){
   /* A list of the person's own clients by a filter ("clients who have not SIP",
      "AUM at least 20 lakh") is answered here from the book, with no model call
      and before any engine, unless a routing rule says otherwise. */
-  if(!rule && !files && !ai.forceClient && typeof bossEvaluateClientListQuery === 'function' && bossEvaluateClientListQuery(q)){
+  /* …and so are the client-intelligence questions BOSS works out itself from the
+     book (bucket strategy, GAB, HUF, trust, projections, risk: riaIntelModules). */
+  const bossOwn = !rule && !files && ((!ai.forceClient && typeof bossEvaluateClientListQuery === 'function' && bossEvaluateClientListQuery(q))
+    || (typeof riaIntelModules === 'function' && riaIntelModules(q).some(m=>m === 'plan' || m === 'risk' || m === 'tax'
+         || (m === 'projection' && !/\b(business|revenue|sales|leads?|quarter|partners?|branch(es)?)\b/i.test(q)))));
+  if(bossOwn){
     userTurn.route = AI_ROUTE.general; ai.busy = true; aiDrawPanel();
     try { await bossRunChat(q); } catch(e){ aiIgnoreStale(e); return; }
     if(conv !== (ai.conv || 0)) return;

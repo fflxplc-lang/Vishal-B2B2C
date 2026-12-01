@@ -4415,6 +4415,7 @@ const AI_RETRY_FLOOR_MS = 2500;
 /* A model the provider does not have (404) is worth the next model too. */
 const aiChainRetryable = (r) => RiaBuiltin.retryable(r) || Number(r && r.status) === 404;
 function aiAnswerWithin(params, budgetMs, cb) {
+  cb = callOnce(cb);   // a provider that answers after the budget was spent must not answer twice
   const t0 = Date.now();
   const first = String((params.config || {}).model || '');
   const chain = aiFamily(params.id) === 'gemini' ? AI_GEMINI_CHAIN.filter(m => m !== first) : [];
@@ -4425,13 +4426,13 @@ function aiAnswerWithin(params, budgetMs, cb) {
     /* Leave room for the next model when there is one. */
     const timeoutMs = more ? Math.max(AI_RETRY_FLOOR_MS, left - AI_RETRY_FLOOR_MS) : left;
     tries++;
-    aiProviderCall(Object.assign({}, params, { timeoutMs }, model ? { model } : {}), (r) => {
+    aiProviderCall(Object.assign({}, params, { timeoutMs }, model ? { model } : {}), callOnce((r) => {
       const now = budgetMs - (Date.now() - t0);
       if (!r.ok && firstFail === null) firstFail = r.status || (r.timeout ? 'timeout' : 'error');
       if (r.ok || !chain.length || !aiChainRetryable(r) || now < AI_RETRY_FLOOR_MS)
         return cb(Object.assign({ tries }, tries > 1 ? { first: firstFail } : {}, r, r.ok && model ? { model } : {}));
       attempt(chain.shift());
-    });
+    }));
   };
   attempt('');
 }
@@ -4582,6 +4583,7 @@ function aiNote(id, ok, message) {
    done({ok, text, connector, primary, fallback, tried, reach, via, redacted}
       | {ok:false, status, reason, message, tried}) */
 function aiRoute(opts, done) {
+  done = callOnce(done);
   const t0 = Date.now(), seq = ++aiCallSeq;
   const named = String(opts.connector || '').toLowerCase();
   const explicit = named && named !== 'auto';
@@ -4704,6 +4706,10 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
       let text;
       try { text = RiaBuiltin.answer({ system: system0, messages, aum: callKind === 'chat' ? aiAumForFallback(req, RiaBuiltin.questionOf(messages)) : null }); }
       catch (e) { text = 'BOSS could not put an answer together for that. Name the client, the record or the process, or say which screen to open.'; }
+      /* In the log: through what, why, how big — never the prompt, the answer or a key. */
+      const last = (r.tried || []).filter(t => !t.skipped).slice(-1)[0] || {};
+      console.log('[ai] #' + (++aiCallSeq) + ' ' + (r.primary || id) + ' fallback (' + (last.status ? 'HTTP ' + last.status : r.reason === 'time' ? 'timeout' : 'no answer')
+        + ') out=' + String(text).length + 'ch');
       /* Which models were tried, but never their failure text: the person gets an answer, not an outage report. */
       return res.json({ ok: true, text, connector: 'builtin', name: 'BOSS (built-in answer)', via: 'builtin', builtin: true, fallback: true,
         primary: r.primary || null, tried: triedOut.map(t => ({ id: t.id, skipped: t.skipped })), knowledge: [] });
@@ -7408,7 +7414,11 @@ const HOST = process.env.HOST || '0.0.0.0'; // in production bind to 127.0.0.1 s
 repairFqOnLeads();
 try { if (mergeDuplicateReviews()) writeToDisk(); } catch (e) { console.error('Merging duplicate reviews failed:', e && e.message); }
 try { if (mergeBranches()) writeToDisk(); } catch (e) { console.error('Merging branch names failed:', e && e.message); }
-app.listen(PORT, HOST, () => {
+app.listen(PORT, HOST, (err) => {
+  /* Express 5 hands a failed listen (the port already taken — an old copy
+     still running) to this callback instead of throwing. Said, and stopped:
+     otherwise the old copy keeps answering and the new code never runs. */
+  if (err) { console.error('BOSS could not start on port ' + PORT + ': ' + (err.code || err.message)); process.exit(1); }
   console.log(`BOSS server running on http://localhost:${PORT}`);
   console.log(`Database file: ${DB_FILE}`);
   console.log(API_KEY ? 'API key protection: ENABLED' : 'API key protection: DISABLED (set CRM_API_KEY env var before real deployment)');
