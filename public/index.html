@@ -70658,15 +70658,20 @@ function aiLooksLikeReport(q){
 /* Whether the server now serves a newer BOSS than this page was loaded from.
    A tab left open across a deploy keeps running the old code until it is
    reloaded, and a fix tested in it looks as though it did not work. */
+const AI_PAGE_LOADED_AT = Date.now();
 async function aiPageOutdated(){
   /* This page's build is window.CRM_BUILD, stamped in by the server, and the
      health check calls the same build "gate" (23-11-2026). */
   const mine = window.CRM_PAGE_BUILD || window.CRM_BUILD;
   if(!mine) return false;
-  /* The server's build, asked at most once a minute: a question that only opens
-     a screen is answered at once rather than after a round trip. */
+  /* The server's build, asked at most once every five minutes: a question that
+     only opens a screen is answered at once rather than after a round trip. The
+     live layer still puts up its Upgrade! bar the moment a new build is seen. */
+  /* Until the first check, the server's build is the one this page was served
+     with (window.CRM_BUILD, stamped in at load). */
+  if(!aiPageOutdated.cache && window.CRM_BUILD) aiPageOutdated.cache = {at: AI_PAGE_LOADED_AT, gate: window.CRM_BUILD};
   const c = aiPageOutdated.cache;
-  if(c && Date.now() - c.at < 60000) return !!(c.gate && c.gate !== mine);
+  if(c && Date.now() - c.at < 300000) return !!(c.gate && c.gate !== mine);
   try{
     const ctl = typeof AbortController==='function' ? new AbortController() : null;
     const timer = ctl ? setTimeout(()=>ctl.abort(), 1500) : null;
@@ -70699,7 +70704,7 @@ async function aiSend(){
      only to open a screen, the guided desk itself, and the book's total AUM. */
   {
     let quick = null;
-    ai.busy = true; aiDrawPanel();
+    ai.busy = true;                              // drawn busy already, above
     try{
       const awaiting = !!(ai.flow && ai.flow.step==='await_value');
       const nav = awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
