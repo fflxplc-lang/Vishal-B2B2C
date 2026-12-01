@@ -38,9 +38,26 @@ Merged three-way against the shared base `3a77391` (14 Nov): every line FINOWISE
 - Logo and colours.
 - Website FQ: without consent the result is stored and shown, but **no lead is created**. FINOWISE creates the lead at the details step.
 
+**Server-side access rules taken from FINOWISE, written into this project's `access.js`**
+Before this update the browser enforced these and the server did not. Now the server holds them, so a hand-made request cannot get round them:
+- Your own account: you cannot change your role, scope, permissions, branch, reporting line or status. Somebody else's account can be changed only by a user manager (Manage Users / Manage Permissions) or HR. Only real administrators are exempt; "Everyone" scope widens what a person sees, not what they may grant.
+- A colleague's pay, bank, identity documents and home details are left out of the team list, except for the person themselves, HR, user managers and administrators.
+- A delete by somebody with a reporting manager goes through only once the manager has approved the request. The approval is saved before the delete runs.
+- Operations, on a client or lead they reach only through their branch, cannot change its RM, branch, or any commission or payout field. The rest of the same save goes through.
+- An employee's audit trail shows what they did and the history of records they can see.
+- A new record that points at a client or lead outside the person's reach is refused.
+- A whole-list save that tries to remove records the person was never shown: those removals are left out and the rest is saved.
+- A save of a changed password ends the sessions made with the old one (this project's rule, kept).
+
 **Small changes made while joining the two**
 - A dialog's main button still ignores a second press within 1.5 seconds (FINOWISE). Editing a field in the dialog now clears that, so a corrected retry, such as a password typed again after "not right", goes through.
 - A test that blocked one store now blocks the batch request too, since the page reads every store in one request first.
+- RIA always answers: when the AI provider fails or runs out of time, BOSS gives its built-in answer, whichever model was asked for. The reply names the models tried, but never their error text. A permission or privacy refusal is still a refusal.
+- A request for a list of clients by a filter ("clients who have not SIP") is answered from the book first, with no model call, unless a routing rule in the AI Control Center says otherwise.
+- Clear works while an answer is still coming (FINOWISE).
+- Website FQ: the two-step form works with this project's consent rule. The details step stores the result only; the lead and the call task come with "When suits you?".
+- `ria.js` and FINOWISE's page both defined `riaAct`, `riaFmt` and `riaTableHtml`. The `ria.js` ones are now `riaxAct`, `riaxFmt` and `riaxTableHtml`.
+- Storage writes made by test suites straight to the API carry the server's build stamp (tests/lib/harness.js), as the page's do.
 
 Not copied: FINOWISE's `CLAUDE.md`, its Hostinger / test-subdomain deploy files, `package.json` and the test harness (ours kept).
 

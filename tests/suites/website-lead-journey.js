@@ -283,22 +283,23 @@ suite(async t => {
   }, a);
   const at = new Date().toISOString();
 
-  await t.step('details alone store the lead, with no call time and no call task', async () => {
+  /* This firm's rule: details alone (no consent to a call) keep the FQ result,
+     and make no lead; the lead comes with "When suits you?" (Website FQ Results). */
+  await t.step('details alone store the result, and make no lead, call time or call task', async () => {
     const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'details', attemptId: 'zzattempt-0201', at});
-    if(r.status !== 200 || !r.body.created || r.count !== 1) throw new Error(JSON.stringify(r));
-    if(r.lead.pref !== 'Not chosen yet' || r.lead.consent !== false || r.lead.req || r.tasks) throw new Error('lead: ' + JSON.stringify(r.lead) + ' tasks ' + r.tasks);
-    return 'one lead · "Not chosen yet" · no meeting request · no task';
+    if(r.status !== 200 || !r.body.stored || r.count !== 0 || r.tasks) throw new Error(JSON.stringify(r));
+    return 'result stored · no lead · no task';
   });
 
   await t.step('the website retrying the details adds nothing', async () => {
     const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'details', attemptId: 'zzattempt-0201', at});
-    if(r.status !== 200 || !r.body.repeat || r.count !== 1 || r.tasks) throw new Error(JSON.stringify(r));
-    return 'answered ok (repeat) · still one lead';
+    if(r.status !== 200 || r.count !== 0 || r.tasks) throw new Error(JSON.stringify(r));
+    return 'answered ok · still no lead';
   });
 
-  await t.step('"When suits you?" then updates that same lead and raises the call task', async () => {
+  await t.step('"When suits you?" then makes the lead and raises the call task', async () => {
     const r = await postStep({mobile: '9876500231', name: 'ZZ Two Step', step: 'call', pref: 'any', note: 'Retirement', attemptId: 'zzattempt-0201', at});
-    if(r.status !== 200 || !r.body.updated || r.count !== 1) throw new Error(JSON.stringify(r));
+    if(r.status !== 200 || !(r.body.created || r.body.updated) || r.count !== 1) throw new Error(JSON.stringify(r));
     if(r.lead.pref !== 'Any Time' || r.lead.consent !== true || !r.lead.req || r.lead.req.preference !== 'Any Time' || r.lead.req.note !== 'Retirement') throw new Error('lead: ' + JSON.stringify(r.lead));
     const card = await t.eval(async id => { navigate('lms', id); await new Promise(r => setTimeout(r, 250)); return (document.getElementById('callRequestCard') || {}).innerText || ''; }, r.lead.id);
     if(!/Any Time/.test(card)) throw new Error('card: ' + card);

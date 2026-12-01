@@ -70,8 +70,8 @@ suite(async t => {
       [r.njaum.join(' / '), 'Investor Wise AUM Report ( As On 30-10-2026 ) / Sr. No. | Partner/Employee | Group | Investor | AUM(₹) / EQUITY | DEBT | HYBRID | PHYSICAL ASSETS | OTHERS | TOTAL'],
       [r.njsip[0], 'Live SIP Detail Report |  As on 30-10-2026'],
       [r.ar[0].split(' | ').slice(0, 3).join(' | '), 'Since inception to 30-10-2026 | Strategy Set by the client while onboarding | Equity MF'],
-      [r.omni[0] + ' / ' + r.omni[3], 'Fund Activity Report\nFor the period 30-10-2026 To 30-10-2026 / Capital IN | Capital Out | AUM'],
-      [r.omni[5].split(' | ').slice(0, 6).join(' | '), 'OFINCode | PMS | Cash | Stock | Total | Cash'],
+      [r.omni[0].split('\n').slice(0, 2).concat(r.omni[0].split('\n').slice(-2)).join(' / '), 'Omniscience Investment Adviser / Sample Client One / Detailed Portfolio Report / As on  30-Oct-2026'],
+      [r.omni[13].split(' | ').slice(0, 6).join(' | '), 'Asset Class | Item Description | ISIN | Quantity | Unit Cost | Total Cost'],
       [r.folio[0], 'Folio Detail Report( As on30-10-2026)'],
     ];
     const off = want.filter(([got, w]) => got !== w);

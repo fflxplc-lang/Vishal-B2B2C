@@ -1479,6 +1479,9 @@ async function maSyncCrm(opts){
      setting aside is re-applied on save, so it is not a change of the upload's. */
   const sigOf = list => JSON.stringify(list.map(x=>Object.assign({}, x, {firstSeenAt: '', id: ''},
     x.manualShadowed ? {deletedAt: undefined, manualShadowed: undefined} : {})).sort((a, b)=>a.key < b.key ? -1 : 1));
+  const finalH = keepOld(freshH, oldH), finalS = keepOld(freshS, oldS);
+  freshH.length = 0; finalH.forEach(x=>freshH.push(x));
+  freshS.length = 0; finalS.forEach(x=>freshS.push(x));
   const hChanged = shadowChanged || sigOf(Array.from(oldH.values())) !== sigOf(freshH);
   const sChanged = shadowChanged || sigOf(Array.from(oldS.values())) !== sigOf(freshS);
   if(hChanged){ DB.platformHoldings = legacyH.concat(freshH); await save('platformHoldings'); }

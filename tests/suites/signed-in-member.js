@@ -35,7 +35,7 @@ async function makeMember(t, name){
       joinedAt: now, createdAt: now, documents: [], notes: []};
     DB.team.push(m); await save('team');
     const r = await syncMemberAccount(m, {});
-    return {id: m.id, email: m.email, role, password: r.password, ok: r.ok, admin: me().name + ' — ' + roleOf(me())};
+    return {id: m.id, email: m.email, role, password: r.password, ok: r.ok, admin: me().name};
   }, name);
 }
 
@@ -50,8 +50,9 @@ async function signInAs(t, who){
   await p.fill('#email', who.email);
   await p.fill('#password', who.password);
   await Promise.all([p.waitForNavigation({waitUntil: 'domcontentloaded'}), p.click('button[type=submit]')]);
-  /* A new account's password was issued, so the first thing asked is to
-     choose their own (password-management covers that page). */
+  /* A new account signs in on a temporary password and is asked to choose
+     its own before BOSS opens; that is done here, then the app loads. */
+  /* The server may ask first, on its own page (password-management covers it). */
   if(new URL(p.url()).pathname === '/set-password'){
     await p.fill('#password', 'Chosen#Pass1'); await p.fill('#confirm', 'Chosen#Pass1');
     await Promise.all([p.waitForNavigation({waitUntil: 'domcontentloaded'}), p.click('button[type=submit]')]);

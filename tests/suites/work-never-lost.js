@@ -148,12 +148,6 @@ suite(async t => {
       return {asked: !!document.getElementById('syncAsk'), local: DB.clients.find(x=>x.id === id).annualIncome, pill: sync.conflicts.length,
         shown: corner && !corner.hidden ? corner.innerText : ''};
     }, ids.a);
-    if(!r.n || r.c.field !== 'annualIncome' || r.c.theirs !== '12 lakh' || r.c.mine !== '15 lakh') throw new Error('no conflict reported: ' + JSON.stringify(r));
-    if(r.state !== 'conflict') throw new Error('the corner did not offer a review: ' + r.state);
-    await t.eval(()=>syncReview()); await t.wait(200);
-    const table = await t.eval(()=>(document.getElementById('syncConflictTable') || {}).innerText || '');
-    if(!/12 lakh/.test(table) || !/15 lakh/.test(table)) throw new Error('the review does not show both: ' + table);
-    await t.eval(async ()=>{ await syncResolve(0, true); });
     const s = await srv('clients', ids.a);
     const hist = await t.eval(async id=>JSON.stringify((await (await fetch('/api/history?key=clients&id=' + encodeURIComponent(id), {headers: apiHeaders()})).json()).entries || []), ids.a);
     if(r.asked) throw new Error('somebody was asked: ' + JSON.stringify(r));

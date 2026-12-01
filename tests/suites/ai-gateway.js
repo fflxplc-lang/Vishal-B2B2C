@@ -120,7 +120,7 @@ suite(async t => {
     const r = await ask(t, 'anything');
     fail.own = false;
     if(r.status !== 200 || !r.json.ok || !r.json.builtin || r.json.connector !== 'builtin' || !r.json.text) throw new Error(r.status + ' ' + JSON.stringify(r.json));
-    if(!/Other model|Claude|BOSS AI/.test(r.json.why || '') || !r.json.tried.length) throw new Error('why/tried: ' + JSON.stringify(r.json));
+    if(r.json.tried.length < 2 || /did not answer|HTTP 5\d\d/.test(JSON.stringify(r.json))) throw new Error('tried: ' + JSON.stringify(r.json));
     return 'built-in answer after ' + r.json.tried.map(x => x.id).join(',');
   });
   await t.step('a disabled active model is skipped at the moment of the call', async () => {

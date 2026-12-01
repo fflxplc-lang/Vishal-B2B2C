@@ -34,6 +34,28 @@ const ready  = require('./ready');
 const signIn = require('./signin');
 const smtp   = require('./smtp');
 
+/* THE BUILD A SAVE COMES FROM (changes 16-11-2026). The server refuses a
+   storage write that does not carry the build of the page that made it, so
+   an outdated tab cannot write old data over new. A suite talking to the
+   API directly (http.request, not the page) is not a tab: its writes are
+   stamped here with the server's current build. A request that sets its own
+   X-CRM-Build — a suite testing the refusal — is left as it is. */
+const http = require('http');
+let GATE = '';
+const readGate = () => new Promise(res => {
+  http.get({host: '127.0.0.1', port: PORT, path: '/api/health'}, r => { let d = ''; r.on('data', c => d += c);
+    r.on('end', () => { try { res(JSON.parse(d).gate || ''); } catch(e){ res(''); } }); }).on('error', () => res(''));
+});
+const httpRequest = http.request;
+http.request = function(opts, cb){
+  if(GATE && opts && typeof opts === 'object' && Number(opts.port) === PORT && /^(PUT|DELETE)$/i.test(opts.method || '')
+     && /^\/api\/storage\//.test(String(opts.path || ''))){
+    const h = opts.headers || {};
+    if(!Object.keys(h).some(k => k.toLowerCase() === 'x-crm-build')) opts = Object.assign({}, opts, {headers: Object.assign({}, h, {'X-CRM-Build': GATE, 'X-CRM-Stamped': '1'})});
+  }
+  return httpRequest.apply(this, arguments.length > 1 ? [opts].concat([].slice.call(arguments, 1)) : [opts]);
+};
+
 async function suite(opts, body){
   if(typeof opts === 'function'){ body = opts; opts = {}; }
   opts = opts || {};
@@ -56,6 +78,7 @@ async function suite(opts, body){
   const IGNORE_PUSH = /Push API|push AbortError|Registration failed - permission denied/;
 
   try {
+    GATE = await readGate();
     if(opts.mail){
       mail = smtp.start(SMTP_PORT);
       await mail.ready;

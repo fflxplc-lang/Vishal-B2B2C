@@ -228,7 +228,7 @@ function riaClientPickerHtml(){
 
 /* ---------- recommendations ---------- */
 const RIA_ACT_TONE = {'BUY': 'ok', 'ADD': 'ok', 'HOLD': 'neutral', 'PARTIAL SELL': 'warn', 'SWITCH': 'warn', 'EXIT': 'danger', 'REVIEW': 'info'};
-function riaMoney(v){ return v === null || v === undefined ? '—' : riaFmt(v, 'money'); }
+function riaMoney(v){ return v === null || v === undefined ? '—' : riaxFmt(v, 'money'); }
 function riaRecsHtml(b, editable){
   const items = b.items || [];
   if(!items.length) return '';
@@ -290,7 +290,7 @@ function riaAdviceHtml(){
   const S = riaState(), x = S.advice;
   if(!x) return '<div class="ria-note">Open a recommendation from the advisor dashboard.</div>';
   const a = x.advice, p = a.payload || {}, st = a.status, may = x.mayApprove;
-  const btn = (act, label, cls) => `<button class="ria-btn sm ${cls || ''}" onclick="riaAct('${riaEsc(a.id)}','${act}')">${label}</button>`;
+  const btn = (act, label, cls) => `<button class="ria-btn sm ${cls || ''}" onclick="riaxAct('${riaEsc(a.id)}','${act}')">${label}</button>`;
   const acts = [];
   if(['Draft', 'Rejected'].includes(st)) acts.push(btn('submit', 'Send for internal approval', 'primary'));
   if(st === 'Pending Internal Approval' && may){ acts.push(btn('approve', 'Approve', 'primary'), btn('modify', 'Approve with my changes'), btn('reject', 'Reject', 'danger')); }
@@ -350,7 +350,7 @@ async function riaConsentSubmit(id){
   try{ await riaApi('POST', '/api/ria/advice/' + encodeURIComponent(id) + '/act', {action: act, consent, note, override: !!(noteEl && act === 'send' && note.trim())}); S.consentFor = null; riaToast('Recorded.'); riaOpenAdvice(id); }
   catch(e){ riaToast(e.message); }
 }
-async function riaAct(id, action){
+async function riaxAct(id, action){
   const S = riaState();
   let note = '';
   if(['reject', 'client_decline', 'modify', 'comment'].includes(action)){
@@ -584,7 +584,7 @@ function riaResultHtml(r, inChat){
     if(b.type === 'heading') return `<h3 class="ria-h">${riaEsc(b.text)}</h3>`;
     if(b.type === 'kpis') return riaKpisHtml(b);
     if(b.type === 'chart') return riaChartCard(b.chart, r.id + '-c' + (chartN++));
-    if(b.type === 'table') return riaTableHtml(b, tableN++, r.id);
+    if(b.type === 'table') return riaxTableHtml(b, tableN++, r.id);
     if(b.type === 'recs') return riaRecsHtml(b, false);
     return '';
   }).join('');
@@ -623,7 +623,7 @@ function riaKpisHtml(b){
     return `<div class="ria-kpi"><span>${riaEsc(i.label)}</span><b class="${d === null ? '' : d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d !== null && d !== 0 ? (d > 0 ? '▲ ' : '▼ ') : ''}${riaEsc(i.value)}</b></div>`;
   }).join('')}</div>`;
 }
-function riaTableHtml(b, n, rid){
+function riaxTableHtml(b, n, rid){
   const rows = b.rows || [];
   const max = 60;
   const num = (v)=>typeof v === 'number' || /^[-+₹▲▼]?[\d,.]+\s?(%|L|Cr)?$|^[-+]?₹/.test(String(v || '').trim());
@@ -669,7 +669,7 @@ function riaExplainHtml(x){
 }
 
 /* ---------- charts (SVG; hover for values; a table view for every chart) ---------- */
-function riaFmt(v, unit){
+function riaxFmt(v, unit){
   if(v === null || v === undefined || isNaN(v)) return '—';
   const a = Math.abs(v), s = v < 0 ? '-' : '';
   if(unit === 'money'){
@@ -707,7 +707,7 @@ function riaColor(i, c, name){
 function riaLegend(c){
   if(c.kind === 'donut'){
     const vals = (c.series[0] || {}).data || [], tot = vals.reduce((a, b)=>a + (b || 0), 0) || 1;
-    return `<div class="ria-legend">${(c.x || []).map((k, i)=>`<span><i style="background:${riaColor(i, c, k)}"></i>${riaEsc(k)} · ${riaFmt(vals[i], c.unit)} (${Math.round((vals[i] || 0) / tot * 100)}%)</span>`).join('')}</div>`;
+    return `<div class="ria-legend">${(c.x || []).map((k, i)=>`<span><i style="background:${riaColor(i, c, k)}"></i>${riaEsc(k)} · ${riaxFmt(vals[i], c.unit)} (${Math.round((vals[i] || 0) / tot * 100)}%)</span>`).join('')}</div>`;
   }
   return `<div class="ria-legend">${(c.series || []).map((s, i)=>s.band === 'high' ? '' : `<span><i class="${s.dashed ? 'dash' : ''}${s.band ? ' band' : ''}${s.points ? ' pt' : ''}" style="background:${s.points ? 'var(--ria-neg)' : s.band ? riaColor(1, c) : riaColor(riaSeriesIndex(c, i), c, s.name)}"></i>${riaEsc(s.band ? '80% likely range' : s.name)}</span>`).join('')}</div>`;
 }
@@ -729,10 +729,10 @@ function riaSvg(c){
       if(v === tot) a1 -= 0.0001;
       const lg = a1 - a0 > Math.PI ? 1 : 0, p = (a, rr)=>(cx + rr * Math.cos(a)).toFixed(1) + ',' + (cy + rr * Math.sin(a)).toFixed(1);
       out += `<path class="ria-hit" d="M${p(a0, r)} A${r},${r} 0 ${lg} 1 ${p(a1, r)} L${p(a1, r2)} A${r2},${r2} 0 ${lg} 0 ${p(a0, r2)}Z" fill="${riaColor(i, c, c.x[i])}"
-        stroke="var(--card)" stroke-width="2" data-tip="${riaEsc(c.x[i] + ': ' + riaFmt(v, c.unit) + ' (' + Math.round(v / tot * 100) + '%)')}"/>`;
+        stroke="var(--card)" stroke-width="2" data-tip="${riaEsc(c.x[i] + ': ' + riaxFmt(v, c.unit) + ' (' + Math.round(v / tot * 100) + '%)')}"/>`;
       a0 = a1;
     });
-    out += `<text x="${cx}" y="${cy - 4}" text-anchor="middle" class="ria-donut-n">${riaFmt(tot, c.unit)}</text><text x="${cx}" y="${cy + 16}" text-anchor="middle" class="ria-ax">total</text>`;
+    out += `<text x="${cx}" y="${cy - 4}" text-anchor="middle" class="ria-donut-n">${riaxFmt(tot, c.unit)}</text><text x="${cx}" y="${cy + 16}" text-anchor="middle" class="ria-ax">total</text>`;
     return `<svg viewBox="0 0 ${W} ${H}" class="ria-svg" role="img" aria-label="${riaEsc(c.title)}">${out}</svg>`;
   }
   if(c.kind === 'scatter'){
@@ -743,10 +743,10 @@ function riaSvg(c){
     const L = 70, R = 16, T = 12, B = 44;
     const sx = v=>L + (v - nx.lo) / (nx.hi - nx.lo) * (W - L - R), sy = v=>T + (ny.hi - v) / (ny.hi - ny.lo) * (H - T - B);
     let g = '';
-    for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" class="ria-grid"/><text x="${L - 8}" y="${sy(v) + 4}" text-anchor="end" class="ria-ax">${riaFmt(v)}</text>`;
-    for(let v = nx.lo; v <= nx.hi + 1e-9; v += nx.step) g += `<text x="${sx(v)}" y="${H - B + 18}" text-anchor="middle" class="ria-ax">${riaFmt(v)}</text>`;
+    for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" class="ria-grid"/><text x="${L - 8}" y="${sy(v) + 4}" text-anchor="end" class="ria-ax">${riaxFmt(v)}</text>`;
+    for(let v = nx.lo; v <= nx.hi + 1e-9; v += nx.step) g += `<text x="${sx(v)}" y="${H - B + 18}" text-anchor="middle" class="ria-ax">${riaxFmt(v)}</text>`;
     const dots = pts.map(p=>`<circle class="ria-hit" cx="${sx(p[0]).toFixed(1)}" cy="${sy(p[1]).toFixed(1)}" r="4" fill="var(--ria-s1)" fill-opacity=".65" stroke="var(--card)" stroke-width="1"
-      data-tip="${riaEsc((c.xLabel || 'x') + ' ' + riaFmt(p[0]) + ' · ' + (c.yLabel || 'y') + ' ' + riaFmt(p[1]))}"/>`).join('');
+      data-tip="${riaEsc((c.xLabel || 'x') + ' ' + riaxFmt(p[0]) + ' · ' + (c.yLabel || 'y') + ' ' + riaxFmt(p[1]))}"/>`).join('');
     return `<svg viewBox="0 0 ${W} ${H}" class="ria-svg" role="img" aria-label="${riaEsc(c.title)}">${g}${dots}
       <text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle" class="ria-ax b">${riaEsc(c.xLabel || '')}</text>
       <text x="14" y="${(T + H - B) / 2}" transform="rotate(-90 14 ${(T + H - B) / 2})" text-anchor="middle" class="ria-ax b">${riaEsc(c.yLabel || '')}</text></svg>`;
@@ -762,20 +762,20 @@ function riaSvg(c){
     const L = 170, R = 70, T = 8, B = 24, n = x.length, bh = (H - T - B) / n;
     const sx = v=>L + (v - ny.lo) / (ny.hi - ny.lo) * (W - L - R);
     let g = '';
-    for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H - B}" class="ria-grid"/><text x="${sx(v)}" y="${H - 6}" text-anchor="middle" class="ria-ax">${riaFmt(v, c.unit)}</text>`;
+    for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H - B}" class="ria-grid"/><text x="${sx(v)}" y="${H - 6}" text-anchor="middle" class="ria-ax">${riaxFmt(v, c.unit)}</text>`;
     const s = series[0] || {data: []};
     const bars = x.map((k, i)=>{
       const v = (s.data || [])[i] || 0, x0 = Math.min(sx(0), sx(v)), w = Math.max(1, Math.abs(sx(v) - sx(0))), y = T + i * bh + bh * 0.18;
       return `<text x="${L - 8}" y="${y + bh * 0.42}" text-anchor="end" class="ria-ax lab">${riaEsc(String(k).slice(0, 26))}</text>
-        <rect class="ria-hit" x="${x0}" y="${y}" width="${w}" height="${bh * 0.64}" rx="3" fill="${v < 0 ? 'var(--ria-neg)' : 'var(--ria-s1)'}" data-tip="${riaEsc(k + ': ' + riaFmt(v, c.unit))}"/>
-        <text x="${(v < 0 ? x0 - 6 : x0 + w + 6)}" y="${y + bh * 0.42}" text-anchor="${v < 0 ? 'end' : 'start'}" class="ria-ax val">${riaFmt(v, c.unit)}</text>`;
+        <rect class="ria-hit" x="${x0}" y="${y}" width="${w}" height="${bh * 0.64}" rx="3" fill="${v < 0 ? 'var(--ria-neg)' : 'var(--ria-s1)'}" data-tip="${riaEsc(k + ': ' + riaxFmt(v, c.unit))}"/>
+        <text x="${(v < 0 ? x0 - 6 : x0 + w + 6)}" y="${y + bh * 0.42}" text-anchor="${v < 0 ? 'end' : 'start'}" class="ria-ax val">${riaxFmt(v, c.unit)}</text>`;
     }).join('');
     return `<svg viewBox="0 0 ${W} ${H}" class="ria-svg" role="img" aria-label="${riaEsc(c.title)}">${g}<line x1="${sx(0)}" x2="${sx(0)}" y1="${T}" y2="${H - B}" class="ria-base"/>${bars}</svg>`;
   }
   const L = 74, R = 16, T = 12, B = x.length > 8 ? 64 : 40, n = x.length;
   const sy = v=>T + (ny.hi - v) / (ny.hi - ny.lo) * (H - T - B);
   let g = '';
-  for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${L}" x2="${W - R}" y1="${sy(v).toFixed(1)}" y2="${sy(v).toFixed(1)}" class="ria-grid"/><text x="${L - 8}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="ria-ax">${riaFmt(v, c.unit)}</text>`;
+  for(let v = ny.lo; v <= ny.hi + 1e-9; v += ny.step) g += `<line x1="${L}" x2="${W - R}" y1="${sy(v).toFixed(1)}" y2="${sy(v).toFixed(1)}" class="ria-grid"/><text x="${L - 8}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="ria-ax">${riaxFmt(v, c.unit)}</text>`;
   const every = Math.max(1, Math.ceil(n / 12));
   let body = '', labels = '';
   if(c.kind === 'bar'){
@@ -789,7 +789,7 @@ function riaSvg(c){
         if(stacked){ const base = v >= 0 ? pos : neg; x0 = L + i * bw + (bw - inner) / 2; y0 = sy(v >= 0 ? base + v : base); h = Math.abs(sy(base + v) - sy(base)); if(v >= 0) pos += v; else neg += v; }
         else { x0 = L + i * bw + (bw - inner) / 2 + si * inner / k; y0 = sy(Math.max(v, 0)); h = Math.abs(sy(v) - sy(0)); }
         body += `<rect class="ria-hit" x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${Math.max(1, inner / k - 2).toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="3"
-          fill="${riaColor(si, c, s.name)}" data-tip="${riaEsc(lab + ' · ' + (series.length > 1 ? s.name + ': ' : '') + riaFmt(v, c.unit))}"/>`;
+          fill="${riaColor(si, c, s.name)}" data-tip="${riaEsc(lab + ' · ' + (series.length > 1 ? s.name + ': ' : '') + riaxFmt(v, c.unit))}"/>`;
       });
       if(i % every === 0) labels += `<text x="${(L + (i + 0.5) * bw).toFixed(1)}" y="${H - B + 16}" text-anchor="${n > 8 ? 'end' : 'middle'}" class="ria-ax" ${n > 8 ? `transform="rotate(-35 ${(L + (i + 0.5) * bw).toFixed(1)} ${H - B + 16})"` : ''}>${riaEsc(String(lab).slice(0, 18))}</text>`;
     });
@@ -817,7 +817,7 @@ function riaSvg(c){
     // One invisible column per x for the crosshair tooltip.
     const colW = (W - L - R) / Math.max(1, n - 1);
     x.forEach((lab, i)=>{
-      const tip = series.filter(s=>!s.points).map(s=>{ const v = (s.data || [])[i]; return v === null || v === undefined ? null : (s.band === 'low' ? 'Likely low' : s.band === 'high' ? 'Likely high' : s.name) + ': ' + riaFmt(v, c.unit); }).filter(Boolean);
+      const tip = series.filter(s=>!s.points).map(s=>{ const v = (s.data || [])[i]; return v === null || v === undefined ? null : (s.band === 'low' ? 'Likely low' : s.band === 'high' ? 'Likely high' : s.name) + ': ' + riaxFmt(v, c.unit); }).filter(Boolean);
       if(tip.length) body += `<rect class="ria-hit ria-col" x="${(sx(i) - colW / 2).toFixed(1)}" y="${T}" width="${Math.max(4, colW).toFixed(1)}" height="${H - T - B}" fill="transparent" data-x="${sx(i).toFixed(1)}" data-tip="${riaEsc(lab + '\n' + tip.join('\n'))}"/>`;
     });
     body += `<line class="ria-cross" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>`;
@@ -830,9 +830,9 @@ function riaChartTable(id, btn){
   body.dataset.table = '1'; btn.textContent = 'Chart view';
   let html;
   if(c.kind === 'scatter'){
-    html = `<table class="ria-table"><thead><tr><th>${riaEsc(c.xLabel || 'x')}</th><th>${riaEsc(c.yLabel || 'y')}</th></tr></thead><tbody>${((c.series[0] || {}).points || []).slice(0, 200).map(p=>`<tr><td class="n">${riaFmt(p[0])}</td><td class="n">${riaFmt(p[1])}</td></tr>`).join('')}</tbody></table>`;
+    html = `<table class="ria-table"><thead><tr><th>${riaEsc(c.xLabel || 'x')}</th><th>${riaEsc(c.yLabel || 'y')}</th></tr></thead><tbody>${((c.series[0] || {}).points || []).slice(0, 200).map(p=>`<tr><td class="n">${riaxFmt(p[0])}</td><td class="n">${riaxFmt(p[1])}</td></tr>`).join('')}</tbody></table>`;
   } else {
-    html = `<table class="ria-table"><thead><tr><th></th>${c.series.map(s=>`<th>${riaEsc(s.name)}</th>`).join('')}</tr></thead><tbody>${(c.x || []).map((k, i)=>`<tr><td>${riaEsc(k)}</td>${c.series.map(s=>`<td class="n">${riaFmt((s.data || [])[i], c.unit)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    html = `<table class="ria-table"><thead><tr><th></th>${c.series.map(s=>`<th>${riaEsc(s.name)}</th>`).join('')}</tr></thead><tbody>${(c.x || []).map((k, i)=>`<tr><td>${riaEsc(k)}</td>${c.series.map(s=>`<td class="n">${riaxFmt((s.data || [])[i], c.unit)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   }
   body.innerHTML = `<div class="ria-tablewrap">${html}</div>`;
 }
@@ -908,7 +908,7 @@ function riaDatasetDetailHtml(){
       <select id="riaCmpA">${vs.map((v, i)=>`<option value="${v.id}" ${i === 0 ? 'selected' : ''}>v${v.n}</option>`).join('')}</select> with
       <select id="riaCmpB">${vs.map((v, i)=>`<option value="${v.id}" ${i === 1 ? 'selected' : ''}>v${v.n}</option>`).join('')}</select>
       <button class="ria-btn sm" onclick="riaCompareVersions('${ds.id}')">Compare</button></div>` : ''}
-    ${d.cmp ? `<div class="ria-cmp">${(d.cmp.blocks || []).map((b, i)=>b.type === 'kpis' ? riaKpisHtml(b) : b.type === 'table' ? riaTableHtml(b, i, '') : '').join('')}
+    ${d.cmp ? `<div class="ria-cmp">${(d.cmp.blocks || []).map((b, i)=>b.type === 'kpis' ? riaKpisHtml(b) : b.type === 'table' ? riaxTableHtml(b, i, '') : '').join('')}
       ${(d.cmp.insights || []).length ? `<ul class="ria-findings">${d.cmp.insights.map(i=>`<li>${riaEsc(i.text)}</li>`).join('')}</ul>` : ''}</div>` : ''}
     <h4>Preview (latest included version)</h4>
     ${(d.preview || []).map(p=>p.text ? `<pre class="ria-pre">${riaEsc(p.text)}</pre>` : `<div class="ria-note"><b>${riaEsc(p.title)}</b> — ${Object.entries(p.types || {}).map(([k, t])=>riaEsc(k) + ' <span class="ria-type">' + riaEsc(t) + '</span>').join(', ')}</div>
@@ -981,14 +981,14 @@ function riaModelsHtml(){
     ${ms === null ? '<div class="ria-note">Loading…</div>' : !rows.length ? '<div class="ria-empty-s">No models yet. Ask for a forecast to train one.</div>' : `
     <div class="ria-tablewrap"><table class="ria-table"><thead><tr><th>Model</th><th>Version</th><th>Method</th><th>Typical miss (MAE)</th><th>MAPE</th><th>Periods</th><th>Trained</th><th></th></tr></thead><tbody>
     ${rows.map(m=>{ const n = (ms || []).filter(x=>x.key === m.key).length; return `<tr><td><b>${riaEsc(m.label)}</b></td><td>v${m.version}${n > 1 ? ` <span class="ria-note">(${n} kept)</span>` : ''}</td><td>${riaEsc(m.method)}</td>
-      <td class="n">${riaFmt((m.metrics || {}).mae)}</td><td class="n">${(m.metrics || {}).mape !== null && (m.metrics || {}).mape !== undefined ? Math.round(m.metrics.mape) + '%' : '—'}</td>
+      <td class="n">${riaxFmt((m.metrics || {}).mae)}</td><td class="n">${(m.metrics || {}).mape !== null && (m.metrics || {}).mape !== undefined ? Math.round(m.metrics.mape) + '%' : '—'}</td>
       <td class="n">${m.periods}</td><td>${riaEsc(riaWhen(m.trained))}</td>
       <td>${String(m.key).indexOf('boss:') === 0 ? '' : `<button class="ria-btn sm" onclick="riaRetrain(${riaEsc(JSON.stringify(m.key))})">Retrain</button>`}</td></tr>`; }).join('')}</tbody></table></div>`}</div>`;
 }
 async function riaRetrain(key){
   try{
     const j = await riaApi('POST', '/api/ria/retrain', {key});
-    riaToast(j.ok ? `Retrained: ${j.method}, typical miss ${riaFmt(j.mae)}${j.previous ? ' (was ' + riaFmt(j.previous.mae) + ')' : ''}.` : (j.message || 'Could not retrain.'));
+    riaToast(j.ok ? `Retrained: ${j.method}, typical miss ${riaxFmt(j.mae)}${j.previous ? ' (was ' + riaxFmt(j.previous.mae) + ')' : ''}.` : (j.message || 'Could not retrain.'));
   }catch(e){ riaToast(e.message); }
   riaLoadModels();
 }

@@ -106,8 +106,11 @@ suite(async t => {
     const all = await adminList('clients');
     const b = all.find(c=>c.id === ids.cB), o = all.find(c=>c.id === ids.cO);
     if(b.city === 'ZZ Hacked' || o.rmName === ids.arjun) throw new Error('a write to another person\'s client went through');
-    if(!(r1.body.denied || []).length || !(r2.body.denied || []).length) throw new Error('nothing said it was refused: ' + JSON.stringify([r1.body, r2.body]));
-    return 'both refused ("' + r1.body.denied[0].why + '"); Bela\'s and Omar\'s clients untouched';
+    /* Said either way: the save refused outright ({refused, error}, this project's
+       access policy) or the change listed as denied (FINOWISE's). */
+    const said = b => b.refused ? b.error : ((b.denied || [])[0] || {}).why;
+    if(!said(r1.body) || !said(r2.body)) throw new Error('nothing said it was refused: ' + JSON.stringify([r1.body, r2.body]));
+    return 'both refused ("' + said(r1.body) + '"); Bela\'s and Omar\'s clients untouched';
   });
 
   await t.step('a whole-list write cannot drop or overwrite records the writer never saw', async () => {

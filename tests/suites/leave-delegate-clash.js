@@ -118,6 +118,7 @@ suite(async t => {
   });
 
   await t.step('the server refuses a request delegating to someone on leave, and accepts one to someone free', async () => {
+    t.expectConsole(/status of 422/);   // the refusal this step provokes
     const r = await t.eval(async (ids)=>{
       const now = new Date().toISOString();
       const base = await sget('hrLeave', []);

@@ -3853,6 +3853,15 @@ async function sset(key, value, shared){
         try { render(); } catch(e){}
         return again;
       }
+      /* The server's guard against a save that would empty the team (or any
+         list): nothing was written, and the person is told (FreedomLifex). */
+      if(key === 'team' || res.headers.get('X-CRM-Guard') === 'emptied'){
+        syncDone(key, null, true);   // in-flight already counted down above
+        if(ssetQuiet) console.warn('save refused (background):', key, r.error || res.status);
+        else alert(r.error || 'The server refused to save this.');
+        syncPaint();
+        return false;
+      }
       syncPaint();
       throw new Error('storage set refused: ' + (r.error || 409));
     }
@@ -31324,12 +31333,14 @@ async function decideDeletion(reqId, approve, pre){
   if(pre){ note = String(pre.note || ''); }     // asked on the Approvals page already
   else if(approve){ if(!confirm('Delete ' + req.label + '?\n\nRequested by ' + teamName(req.requestedBy) + '. It moves to the Recycle Bin, where it can still be restored.')) return; }
   else { note = prompt('Keep ' + req.label + '? Say why, for ' + teamName(req.requestedBy) + ' (optional).', ''); if(note === null) return; }
-  const act = DELETE_ACTIONS[req.fn];
-  if(approve && act) await act(req.args, {approvedRequest: req});
+  /* The decision is saved first: the server lets the delete through because
+     the request says this person approved it. */
   req.status = approve ? 'Approved' : 'Rejected';
   req.decidedBy = currentUser; req.decidedAt = new Date().toISOString();
   if(note) req.note = String(note).trim();
   await save('deleteRequests');
+  const act = DELETE_ACTIONS[req.fn];
+  if(approve && act) await act(req.args, {approvedRequest: req});
   await notifyUser(req.requestedBy, {title: (approve ? 'Deletion approved: ' : 'Deletion rejected: ') + req.label, view: 'dashboard', kind: 'delete-decided',
     body: teamName(currentUser) + (approve ? ' approved it; it is in the Recycle Bin.' : ' kept it' + (req.note ? ' — ' + req.note : '') + '.')});
   await logAudit(req.module || 'System', req.recordId || req.id, approve ? 'Deletion Approved' : 'Deletion Rejected', [{field:'What', oldValue:'', newValue: req.label},
@@ -70473,7 +70484,7 @@ function aiDrawPanel(){
           ${hasRia ? `<details class="ai-menu"><summary class="btn sm ghost" title="Your files, past analyses, models, sources">⋯</summary>
             <div class="ai-menu-list">${riaMenuItems().map(([k, l])=>`<button onclick="this.closest('details').open=false;riaTab('${k}')">${l}</button>`).join('')}</div></details>
             <button class="btn sm ghost" onclick="ai.wide=!ai.wide;aiDrawPanel()" title="${wide ? 'Narrower' : 'Wider — more room for charts'}">${wide ? '⇥' : '⇤'}</button>` : ''}
-          <button class="btn sm ghost" onclick="aiClearTurns()" ${ai.busy?'disabled':''} title="Start a fresh conversation">Clear</button>
+          <button class="btn sm ghost" onclick="aiClearTurns()" title="Start a fresh conversation">Clear</button>
           <button class="btn sm ghost" onclick="aiCloseP()" aria-label="Close RIA AI">✕</button>
         </div>
       </div>
@@ -70721,6 +70732,16 @@ async function aiSend(){
     ai.busy = false; ai.scrollToCard = true; aiDrawPanel();
   };
   const rule = aiRouteRule(q);
+  /* A list of the person's own clients by a filter ("clients who have not SIP",
+     "AUM at least 20 lakh") is answered here from the book, with no model call
+     and before any engine, unless a routing rule says otherwise. */
+  if(!rule && !files && !ai.forceClient && typeof bossEvaluateClientListQuery === 'function' && bossEvaluateClientListQuery(q)){
+    userTurn.route = AI_ROUTE.general; ai.busy = true; aiDrawPanel();
+    try { await bossRunChat(q); } catch(e){ aiIgnoreStale(e); return; }
+    if(conv !== (ai.conv || 0)) return;
+    ai.busy = false; ai.phase = ''; aiDrawPanel(); ai.scrollAnchor = null;
+    return;
+  }
   const hasRia = typeof riaChatAdvise === 'function';
   let target = rule ? rule.target : null;
   if(rule && ['financial','portfolio','market','recommendation'].includes(target) && hasRia) return viaAdvisor(AI_ROUTE_OF_TARGET[target] + ' · rule “' + rule.label + '”');

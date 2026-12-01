@@ -252,10 +252,36 @@ function createAccess({ getStore, revision }) {
     return PARTNER_FILE_PREFIXES.some((pre) => key.startsWith(pre));
   }
   /* The store as this person may see it, as text; null when it is not theirs to read. */
+  /* A colleague's pay, bank, identity documents and home details are theirs,
+     HR's and a user manager's to read — not everybody's who sees the team (FINOWISE). */
+  const TEAM_PRIVATE = /salary|ctc|bank|aadhaar|aadhar|^pan|pannumber|uan$|pfuan|esic|emergency|personalemail|address|pincode|^dob$|dateofbirth|documents|incentive|appraisal|payroll|grosspay|netpay/i;
+  function teamPrivacy(text, p) {
+    if (!p || !p.member || isPartnerSide(p)) return text;
+    if (p.kind === 'admin' && (p.user.role === 'admin' || p.member.role === 'Admin')) return text;
+    const flags = p.member.adminFlags || {}, hr = p.member.hrAccess || {};
+    if (flags.manageUsers || flags.managePermissions || hr.admin || hr.staff) return text;
+    const rows = parse(text, null);
+    if (!Array.isArray(rows)) return text;
+    return JSON.stringify(rows.map((t) => {
+      if (!t || typeof t !== 'object' || t.id === p.member.id) return t;
+      const o = {};
+      Object.keys(t).forEach((f) => { if (!TEAM_PRIVATE.test(f)) o[f] = t[f]; });
+      return o;
+    }));
+  }
   function read(key, text, p) {
+    if (key === 'team' && text !== undefined && p && !isPartnerSide(p)) text = teamPrivacy(text, p);
     if (!restricted(p) || text === undefined) return text;
     if (!readable(key, p)) return null;
     if (isPartnerSide(p) && key === 'team') return JSON.stringify(teamView(parse(text, []), p));
+    /* An employee's audit trail: what they did, and the history of the records
+       they can see — not the history of a colleague's client (FINOWISE). */
+    if (key === 'auditLog' && !isPartnerSide(p)) {
+      const rows = parse(text, null);
+      if (!Array.isArray(rows)) return text;
+      const seen = reach(p);
+      return JSON.stringify(rows.filter((r) => r && ((r.by && p.ids.has(r.by)) || !r.recordId || seen.has(String(r.recordId)))));
+    }
     const rowsHere = rowKeysFor(p).includes(key) || (isPartnerSide(p) && HR_ROWS.includes(key));
     if (!rowsHere) return text;
     const rows = parse(text, null);
@@ -296,7 +322,9 @@ function createAccess({ getStore, revision }) {
     const changes = [], adds = [];
     for (const r of asArr(incoming)) {
       const k = rowKey(r);
-      if (k === null) continue;
+      /* A new row the page made without an id (a link carries its token): it is
+         added, given an id, not silently dropped. */
+      if (k === null) { if (r && typeof r === 'object') adds.push(Object.assign({ id: 'R' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) }, r)); continue; }
       const was = servedBy.get(k);
       if (!was) {
         if (stored.has(k)) return { error: 'a record that is not yours to change (' + key + ' ' + k + ')' };
@@ -320,12 +348,17 @@ function createAccess({ getStore, revision }) {
     if (!patch) {
       const incoming = parse(body && body.value, null);
       if (!Array.isArray(incoming)) return { error: key + ' is a list' };
-      const t = toPatch(key, storedText, incoming, body.removed, p);
+      /* What they were never shown is not theirs to remove: left out of the
+         save, which goes through for the rest (it used to refuse it all). */
+      const shownIds = new Set(asArr(parse(read(key, storedText === undefined ? '[]' : storedText, p) || '[]', [])).map(rowKey));
+      const t = toPatch(key, storedText, incoming, asArr(body.removed).filter((id) => shownIds.has(String(id))), p);
       if (t.error) return t;
       patch = t.patch;
     }
     if (patch.kind !== 'rows') return { error: 'You cannot change ' + key + ' that way.' };
     const seen = reach(p);
+    let known = null;
+    const knownIds = () => known || (known = new Set([].concat(...rowKeysFor(p).map((k) => list(k).map(rowKey))).filter(Boolean)));
     const stored = new Map(list(key).map((r) => [rowKey(r), r]));
     const fresh = new Set(asArr(patch.adds).map(rowKey).filter(Boolean));
     const seenAfter = new Set([...seen, ...fresh]);
@@ -354,6 +387,10 @@ function createAccess({ getStore, revision }) {
       const why = key === 'team' ? teamAdd(r, p) : fieldProblem({}, r, p);
       if (why) return { error: why };
       if (key !== 'team' && !visibleAfter(r)) return { error: 'A new ' + key + ' record has to be yours, or hang off one of yours.' };
+      /* …and what it hangs off has to be in reach too: being its author does not
+         open a client, lead or review that is somebody else's. */
+      if (key !== 'team' && LINK_FIELDS.some((f) => r[f] && !seenAfter.has(String(r[f])) && knownIds().has(String(r[f]))))
+        return { error: 'A new ' + key + ' record cannot hang off a record that is not yours.' };
     }
     for (const id of asArr(patch.removed)) {
       const row = stored.get(String(id)); if (!row) continue;
@@ -434,7 +471,103 @@ function createAccess({ getStore, revision }) {
      second check, deleting a whole store), answered by these same rules —
      one policy, never two. Writes are already narrowed by authorize(). */
   function filterRead(user, key, text) { const t = read(key, text, principal(user)); return t === null ? null : t; }
-  function guardWrite(user, key, before, patch, value2, removed) { return { patch, value: value2, removed, denied: [] }; }
+  /* Operations on a record they reach only through its branch (not their own
+     or their team's): the RM, the branch and the commission / payout mapping
+     stay as they are, unless they hold "reassign" on the module. The rest of
+     the same save goes through; what was held back is said (FINOWISE). */
+  const OPS_KEEP = { clients: ['rmName', 'branch'], leads: ['assignedTo', 'branch'] };
+  const OPS_KEEP_RE = /commission|payout|brokerage|incentive/i;
+  const OPS_MOD = { clients: 'CMS', leads: 'LMS' };
+  function ownOrTeam(row, p) {
+    for (const f of OWNER_FIELDS) { const v = row[f]; if (v && p.ids.has(v)) return true; }
+    return asArr(row.mappedTo).some((id) => p.ids.has(id));
+  }
+  /* Accounts (FINOWISE, 17-11-2026): your own profile, but not your role,
+     scope, permissions, branch, reporting line or status, unless you manage
+     users; somebody else's account only as a user manager or HR. */
+  const SELF_LOCKED = ['role', 'scope', 'perms', 'permsOff', 'adminFlags', 'pagePerms', 'stagePerms', 'hrAccess', 'branch',
+    'departments', 'department', 'parentUserId', 'managerIds', 'status', 'deletedAt', 'partnerLevel', 'partnerPobId', 'partnerTeamOf'];
+  const GRANTS = ['role', 'scope', 'perms', 'permsOff', 'adminFlags', 'pagePerms', 'stagePerms', 'hrAccess', 'partnerLevel', 'partnerPobId'];
+  /* A delete by somebody with a reporting manager goes to that manager first:
+     the server holds it to that too, so a save cannot skip the request. */
+  const DELETE_GATED = ['leads', 'clients', 'reviews', 'tasks', 'queries', 'recommendations', 'meetings', 'callEntries', 'businessEntries', 'transactions', 'projects'];
+  const flatten = (a) => (Array.isArray(a) ? [].concat(...a.map(flatten)) : [a]);
+  function needsApproval(m) {
+    if (!m) return false;
+    const team = list('team');
+    const ids = (Array.isArray(m.managerIds) && m.managerIds.length ? m.managerIds : [m.parentUserId]).filter((id) => id && id !== m.id);
+    return ids.some((id) => team.some((t) => t && t.id === id && !t.deletedAt && !/inactive|left|disabled|deactivated/i.test(String(t.status || 'Active'))));
+  }
+  function deleteApproved(id, mid) {
+    return list('deleteRequests').some((q) => q && q.status === 'Approved'
+      && (q.decidedBy === mid || q.approverId === mid || asArr(q.approvers).indexOf(mid) >= 0)
+      && (String(q.recordId || '') === String(id) || flatten(q.args || []).map(String).indexOf(String(id)) >= 0));
+  }
+  function guardAccounts(p, before, patch, value2, removed, denied) {
+    const m = p.member, flags = m.adminFlags || {}, hr = m.hrAccess || {};
+    const manager = !!(flags.manageUsers || flags.managePermissions);
+    if (manager) return { patch, value: value2, removed, denied };
+    const hrOk = !!(hr.admin || hr.staff);
+    if (!patch) {                                   // a whole list from somebody who manages nobody: nothing changes
+      if (hrOk) return { patch, value: value2, removed, denied };
+      denied.push({ id: 'team', why: 'only user managers and HR change the team list' });
+      return { patch, value: before === undefined ? '[]' : before, removed: [], denied };
+    }
+    if (patch.kind !== 'rows') return { patch, value: value2, removed, denied };
+    const stored = new Map(list('team').map((r) => [rowKey(r), r]));
+    const changes = [];
+    asArr(patch.changes).forEach((c) => {
+      const cur = c && stored.get(rowKey(c));
+      if (!cur) { changes.push(c); return; }
+      const self = cur.id === m.id;
+      if (!self && !hrOk) { denied.push({ id: c.id, why: 'only user managers and HR change somebody else\'s account' }); return; }
+      const locked = self ? SELF_LOCKED : GRANTS;
+      const set = {}, dropped = [];
+      Object.keys(c.set || {}).forEach((f) => { if (locked.indexOf(f) >= 0 && !same(c.set[f], cur[f])) dropped.push(f); else set[f] = c.set[f]; });
+      const unset = asArr(c.unset).filter((f) => { if (locked.indexOf(f) >= 0 && cur[f] !== undefined) { dropped.push(f); return false; } return true; });
+      if (dropped.length) denied.push({ id: c.id, why: dropped.join(', ') + ' are set by a user manager' });
+      changes.push(Object.assign({}, c, { set, unset }));
+    });
+    const adds = asArr(patch.adds).filter((r) => { if (hrOk || stored.has(rowKey(r))) return true; denied.push({ id: r && r.id, why: 'only user managers and HR add people' }); return false; });
+    const rem = asArr(patch.removed).filter((id) => { denied.push({ id, why: 'only a user manager removes somebody' }); return false; });
+    return { patch: Object.assign({}, patch, { changes, adds, removed: rem }), value: value2, removed, denied };
+  }
+  function guardDeletes(p, key, patch, denied) {
+    if (!patch || patch.kind !== 'rows' || DELETE_GATED.indexOf(key) < 0 || !needsApproval(p.member)) return patch;
+    const stored = new Map(list(key).map((r) => [rowKey(r), r]));
+    const changes = asArr(patch.changes).map((c) => {
+      const cur = c && stored.get(rowKey(c));
+      if (!cur || cur.deletedAt || !c.set || !c.set.deletedAt || deleteApproved(cur.id, p.member.id)) return c;
+      const set = Object.assign({}, c.set); delete set.deletedAt; delete set.deletedBy; delete set.deleteApprovedBy;
+      denied.push({ id: c.id, why: 'a delete needs your reporting manager\'s approval — ask for it from the record' });
+      return Object.assign({}, c, { set });
+    });
+    return Object.assign({}, patch, { changes });
+  }
+  function guardWrite(user, key, before, patch, value2, removed) {
+    const p = principal(user);
+    const denied = [];
+    /* Only a real administrator is exempt; "everyone" scope widens what a person sees, not what they may grant. */
+    const realAdmin = !!p && p.kind === 'admin' && (p.user.role === 'admin' || (p.member && p.member.role === 'Admin'));
+    if (!p || realAdmin || !p.member || isPartnerSide(p)) return { patch, value: value2, removed, denied };
+    if (key === 'team') return guardAccounts(p, before, patch, value2, removed, denied);
+    patch = guardDeletes(p, key, patch, denied);
+    if (p.kind !== 'employee' || !p.ops || !OPS_KEEP[key] || !patch || patch.kind !== 'rows') return { patch, value: value2, removed, denied };
+    const perms = (p.member.perms || {})[OPS_MOD[key]] || {};
+    if (perms.reassign) return { patch, value: value2, removed, denied };
+    const stored = new Map(list(key).map((r) => [rowKey(r), r]));
+    const held = (f, cur) => (OPS_KEEP[key].indexOf(f) >= 0 || OPS_KEEP_RE.test(f)) && !(f !== 'branch' && OPS_KEEP[key].indexOf(f) >= 0 && !cur[f]);
+    const changes = asArr(patch.changes).map((c) => {
+      const cur = c && stored.get(rowKey(c));
+      if (!cur || ownOrTeam(cur, p)) return c;
+      const set = {}, dropped = [];
+      Object.keys(c.set || {}).forEach((f) => { if (held(f, cur) && !same(c.set[f], cur[f])) dropped.push(f); else set[f] = c.set[f]; });
+      const unset = asArr(c.unset).filter((f) => { if (held(f, cur) && cur[f] !== undefined) { dropped.push(f); return false; } return true; });
+      if (dropped.length) denied.push({ id: c.id, why: dropped.join(', ') + ' stay as they are: the record is in your branch, not yours to reassign' });
+      return Object.assign({}, c, { set, unset });
+    });
+    return { patch: Object.assign({}, patch, { changes }), value: value2, removed, denied };
+  }
   function mayDeleteStore(user, key) { return deletable(key, principal(user)); }
   return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary, filterRead, guardWrite, mayDeleteStore, scopeParts,
     mayUsePlatform, reach, rowVisible };

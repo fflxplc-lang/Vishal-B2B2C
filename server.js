@@ -975,7 +975,6 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
   /* The mark is the whole of the masthead now — no wordmark under it, no
      tagline — so it carries the card on its own and is sized to. */
   .mark{display:flex; justify-content:center; margin-bottom:4px}
-  .logo-svg{width:128px; height:128px; display:block}
   .logo-img{max-height:128px; max-width:300px; width:auto; display:block}
   .rule{height:1px; background:var(--line); margin:24px 0 22px}
   .platform{text-align:center; margin-top:10px; font-size:12px; font-weight:700; letter-spacing:1.4px;
@@ -1005,7 +1004,7 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
     letter-spacing:.2px;
   }
   @media (max-width:420px){ .card{padding:30px 22px 24px}
-    .logo-svg{width:96px; height:96px} .logo-img{max-height:96px; max-width:220px} }
+    .logo-img{max-height:96px; max-width:220px} }
 </style>
 </head>
 <body>
@@ -4698,12 +4697,16 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
     temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24), task: TASK_OF[feature], feature,
     kb: kbQuery && who ? { query: kbQuery, who, engine: 'knowledge' } : (who ? { who } : null) }, (r) => {
     const triedOut = (r.tried || []).map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message }));
-    if (!r.ok && id === 'auto' && (feature === 'chat' || feature === 'knowledge')) {
+    /* A provider that failed or ran out of time (not a refusal: privacy, a
+       switched-off model, a permission): BOSS answers from what it was given,
+       whichever model was asked for (FINOWISE, 23-11-2026). */
+    if (!r.ok && (r.reason === 'provider' || r.reason === 'time')) {
       let text;
       try { text = RiaBuiltin.answer({ system: system0, messages, aum: callKind === 'chat' ? aiAumForFallback(req, RiaBuiltin.questionOf(messages)) : null }); }
       catch (e) { text = 'BOSS could not put an answer together for that. Name the client, the record or the process, or say which screen to open.'; }
-      return res.json({ ok: true, text, connector: 'builtin', name: 'BOSS (built-in answer)', via: 'builtin', builtin: true, fallback: false,
-        primary: r.primary || null, tried: triedOut, knowledge: [], why: r.message });
+      /* Which models were tried, but never their failure text: the person gets an answer, not an outage report. */
+      return res.json({ ok: true, text, connector: 'builtin', name: 'BOSS (built-in answer)', via: 'builtin', builtin: true, fallback: true,
+        primary: r.primary || null, tried: triedOut.map(t => ({ id: t.id, skipped: t.skipped })), knowledge: [] });
     }
     if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy, tried: triedOut });
     res.json({ ok: true, text: r.text, connector: r.connector, name: r.name, primary: r.primary, fallback: r.fallback,
