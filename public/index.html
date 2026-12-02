@@ -70376,7 +70376,7 @@ async function aiAsk(messages, opts){
 function aiTogglePanel(){
   if(!aiAvailable()) return;
   ai.open = !ai.open;
-  if(ai.open){ ai.context = aiContextOf(); aiRefreshStatus(true).then(aiDrawPanel); }
+  if(ai.open){ ai.context = aiContextOf(); aiRefreshStatus(true).then(aiDrawPanel); if(window.Lexi) Lexi.status().catch(()=>{}); }   // the agents, ready before the first question
   aiDrawPanel();
   if(ai.open) setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
 }
@@ -70723,8 +70723,9 @@ async function aiSend(){
       /* A report template asked for by name ("Client Portfolio Report for Ramesh"), or "same report for …". */
       const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
       /* A LEXI agent: addressed by name ("@business …"), or one whose routing rules (Setup › AI Management) claim the request. */
-      const lxHit = !awaiting && !tplHit && window.Lexi ? await Lexi.intent(q) : null;
-      const nav = tplHit || lxHit || awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
+      const navAsk = tplHit || awaiting || /^\s*@/.test(q) || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
+      const lxHit = !awaiting && !tplHit && !navAsk && window.Lexi ? await Lexi.intent(q) : null;
+      const nav = lxHit ? null : navAsk;
       const desk = tplHit || lxHit || nav ? null : await riaDeskHandle(q);
       quick = tplHit ? await RptTemplates.chatRun(tplHit, q) : lxHit ? await Lexi.chatRun(lxHit, q, ai.forceClient && ai.forceClient.id ? {clientId: ai.forceClient.id} : {}) : desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
     }catch(e){ aiIgnoreStale(e); return; }
