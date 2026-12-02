@@ -4695,6 +4695,17 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
   const houseView = callKind === 'chat' ? RiaBuiltin.knowledgeFor(RiaBuiltin.questionOf(messages)) : '';
   const providerSystem = houseView ? system0 + '\n\nFINOWISE HOUSE VIEW (the firm\u2019s own advisory guidance for this question: answer from it, and say it is the firm\u2019s view):\n' + houseView : system0;
   const kbQuery = typeof body.knowledge === 'string' ? body.knowledge.slice(0, 1000) : '';
+  /* Saved references in use in this conversation (ria-knowledge.js): the passages that answer the
+     question, from the documents this person may use, in front of it — and named as sources. */
+  const refIds = Array.isArray(body.refs) ? body.refs.map(String).slice(0, 10) : [];
+  const refWho = refIds.length && typeof riaBridge !== 'undefined' && riaBridge && riaBridge.whoReq ? riaBridge.whoReq(req) : null;
+  const refsP = refWho && !refWho.error ? riaBridge.knowledge.passages(refWho, RiaBuiltin.questionOf(messages), refIds).catch(() => []) : Promise.resolve([]);
+  refsP.then((refHits) => {
+  const references = refHits.map((h) => ({ ref: h.ref, doc: h.doc, version: h.version, part: h.part, datasetId: h.datasetId, refId: h.refId }));
+  if (refHits.length) {
+    const last = messages[messages.length - 1];
+    messages[messages.length - 1] = { role: last.role, content: riaBridge.knowledge.block(refHits) + last.content };
+  }
   aiRoute({ connector: id, system: providerSystem, messages, maxTokens: body.maxTokens, budgetMs: budget,
     temperature: body.temperature, req, source: String(body.source || 'chat').slice(0, 24), task: TASK_OF[feature], feature,
     kb: kbQuery && who ? { query: kbQuery, who, engine: 'knowledge' } : (who ? { who } : null) }, (r) => {
@@ -4712,12 +4723,13 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
         + ') out=' + String(text).length + 'ch');
       /* Which models were tried, but never their failure text: the person gets an answer, not an outage report. */
       return res.json({ ok: true, text, connector: 'builtin', name: 'BOSS (built-in answer)', via: 'builtin', builtin: true, fallback: true,
-        primary: r.primary || null, tried: triedOut.map(t => ({ id: t.id, skipped: t.skipped })), knowledge: [] });
+        primary: r.primary || null, tried: triedOut.map(t => ({ id: t.id, skipped: t.skipped })), knowledge: [], references });
     }
-    if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy, tried: triedOut });
+    if (!r.ok) return res.status(r.status || 502).json({ ok: false, reason: r.reason, message: r.message, privacy: r.privacy, tried: triedOut, references });
     res.json({ ok: true, text: r.text, connector: r.connector, name: r.name, primary: r.primary, fallback: r.fallback,
       tried: r.tried.map(t => ({ id: t.id, skipped: !!t.skipped, why: t.why || t.message })), reach: r.reach, via: r.via, redacted: r.redacted,
-      knowledge: r.knowledge || [] });
+      knowledge: r.knowledge || [], references });
+  });
   });
 });
 /* The same gateway for a server-side caller (RIA's "Explain with AI").

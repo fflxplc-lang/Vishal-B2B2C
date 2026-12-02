@@ -78,6 +78,14 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     @property
+    def granted(self):
+        """Datasets the Node server has authorised for this request through a saved
+        reference the person may use (another person's upload about a client
+        they can see). Node checks the reference; this service trusts it as it
+        trusts X-RIA-User."""
+        return {x for x in self.headers.get('X-RIA-Grant', '').split(',') if x}
+
+    @property
     def user(self):
         return urllib.parse.unquote(self.headers.get('X-RIA-User', '')) or 'anonymous'
 
@@ -138,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         ds = ENGINE.store.dataset(did)
         if not ds or ds['owner'] == '__external__':
             raise PermissionError('No such dataset.')
-        if ds['owner'] != self.user and not self.admin and not ds.get('shared'):
+        if ds['owner'] != self.user and not self.admin and not ds.get('shared') and ds['id'] not in self.granted:
             raise PermissionError('That dataset is not yours.')
         return ds
 
@@ -205,6 +213,17 @@ class Handler(BaseHTTPRequestHandler):
             b = self._json()
             st.set_excluded(v['id'], bool(b.get('excluded')), str(b.get('note') or '')[:300])
             return self._send(200, {'ok': True, 'versions': st.versions(ds['id'])})
+        if len(parts) == 5 and parts[0] == 'datasets' and parts[2] == 'versions' and parts[4] == 'original' and m == 'GET':
+            # The file as it was uploaded (kept from this release on).
+            ds = self._own(parts[1])
+            v = st.version(parts[3])
+            if not v or v['dataset_id'] != ds['id']:
+                raise PermissionError('No such version.')
+            path = st.original_path(v['id'])
+            if not path:
+                return self._err(404, 'The original file of this version was not kept (it was uploaded before originals were stored).')
+            with open(path, 'rb') as f:
+                return self._send(200, f.read(), 'application/octet-stream')
         if len(parts) == 3 and parts[0] == 'datasets' and parts[2] == 'text' and m == 'GET':
             # The whole text and the tables of a kept document, for using it as a report format.
             ds = self._own(parts[1])
@@ -213,7 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             if not latest:
                 return self._send(200, {'name': ds['name'], 'text': '', 'tables': []})
             p = st.load_version(latest['id'])
-            return self._send(200, {'name': ds['name'], 'kind': latest.get('kind'), 'filename': latest.get('filename'), 'text': (p.get('text') or '')[:500000],
+            return self._send(200, {'name': ds['name'], 'owner': ds['owner'], 'versionId': latest['id'], 'n': latest['n'], 'created': latest['created'],
+                                    'kind': latest.get('kind'), 'filename': latest.get('filename'), 'text': (p.get('text') or '')[:500000],
                                     'tables': [{'title': t, 'headers': [str(c) for c in df.columns][:40], 'rows': df.head(40).astype(str).values.tolist()}
                                                for t, df, ty, rep in p['tables']][:30]})
         if len(parts) == 3 and parts[0] == 'datasets' and parts[2] == 'compare' and m == 'GET':
@@ -233,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, 'Ask a question.')
             for did in b.get('datasets') or []:
                 self._own(did)
-            res = ENGINE.analyze(self.user, question, b.get('datasets') or [], b.get('internal'), self.admin, b.get('options'))
+            res = ENGINE.analyze(self.user, question, b.get('datasets') or [], b.get('internal'), self.admin, dict(b.get('options') or {}, granted=sorted(self.granted)))
             return self._send(200, dict(res, ok=True))
         if parts == ['runs'] and m == 'GET':
             return self._send(200, {'runs': st.runs(None if (self.admin and q.get('all') == '1') else self.user, int(q.get('limit', 100)))})

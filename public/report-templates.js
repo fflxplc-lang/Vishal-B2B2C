@@ -1498,6 +1498,16 @@ async function templateFromDoc(d){
   if(d.file && /^pdf$/i.test(ext)) read = await pdfLines(await d.file.arrayBuffer(), 60);
   else if(d.file && /^docx$/i.test(ext)) read = await docxLines(await d.file.arrayBuffer());
   else if(d.file && /^(txt|text|md)$/i.test(ext)) read = {lines: (await d.file.text()).split(/\r?\n/).map(t => ({t}))};
+  else if(d.refId){
+    /* A document kept in a saved reference: read through the reference, which the server checks. */
+    const r = await fetch('/api/ria/refs/' + encodeURIComponent(d.refId) + '/text', {headers: apiHeaders()});
+    const j = await r.json().catch(() => ({}));
+    const doc = (j.docs || []).find(x => x.datasetId === d.id);
+    if(!r.ok || !doc || doc.missing) throw new Error(j.message || 'the saved document could not be read');
+    read = {lines: String(doc.text || '').split(/\r?\n/).map(t => ({t}))};
+    tables = doc.tables || [];
+    if(!doc.text && tables.length) tables.forEach(tb => { read.lines.push({t: tb.title, heading: true}); read.lines.push({t: tb.headers.join('   '), cells: tb.headers}); });
+  }
   else if(d.id){
     const r = await fetch('/api/ria/datasets/' + encodeURIComponent(d.id) + '/text', {headers: typeof riaHeaders === 'function' ? riaHeaders({}) : apiHeaders()});
     const j = await r.json().catch(() => ({}));
@@ -1543,6 +1553,6 @@ window.RptTemplates = Object.assign({
   SOURCES, STARTERS, KINDS, templates, byId, intent, chatRun, prepare, pick, rerun, buildReport, turnHtml, saveButtonHtml, canSave,
   saveAnswer, saveAnswerGo, download, openManager, tab(k){ ui.tab = k; redraw(); }, upload, readSample, gridSections, matchField,
   prepareFrom, remove, openEditor, saveDraft, preview, detectSubject, placeholder, findSubjects, periodOf, state, _ui: ui,
-  keepFile, docIntent, docInPlay, templateFromDoc, fromLines, finFacts, adviceOf, familyIds, planOf,
+  onTop, keepFile, docIntent, docInPlay, templateFromDoc, fromLines, finFacts, adviceOf, familyIds, planOf,
 }, ed);
 })();

@@ -484,11 +484,12 @@ function riaChatCard(t){
 /* ---------- 📎 files in the chat ---------- */
 function riaAttachedHtml(){
   const S = riaState(), ds = S.ds || [];
-  const chosen = S.sel.map(id=>ds.find(d=>d.id === id) || {id, name: 'file'});
-  if(!chosen.length) return '<div id="riaAttached"></div>';
-  return `<div id="riaAttached" class="ria-attached"><span>Analysing with:</span>${chosen.map(d=>`<span class="ria-chip on">📄 ${riaEsc(d.name)}
+  const chosen = S.sel.map(id=>ds.find(d=>d.id === id) || {id, name: (S.refNames || {})[id] || 'file'});
+  const refs = window.RiaKnow ? RiaKnow.chipHtml() : '';
+  if(!chosen.length) return '<div id="riaAttached">' + refs + '</div>';
+  return `<div id="riaAttached" class="ria-attached">${refs}<span>Analysing with:</span>${chosen.map(d=>`<span class="ria-chip on">📄 ${riaEsc(d.name)}
     <button title="Stop using this file" onclick="riaToggleSel('${riaEsc(d.id)}')">✕</button></span>`).join('')}
-    <span class="ria-note">and the BOSS data you can see</span></div>`;
+    <span class="ria-note">and the BOSS data you can see</span>${window.RiaKnow ? ' ' + RiaKnow.saveButtonHtml() : ''}</div>`;
 }
 function riaToggleSel(id){
   const S = riaState();
@@ -542,6 +543,7 @@ function riaUpload(file, datasetId, turn){
     }
     if(turn){ turn.result = j; turn.content = 'Read ' + file.name + '.'; } else S.upload = {name: file.name, done: true, result: j};
     if(turn && j.dataset && window.RptTemplates) RptTemplates.keepFile(file, j.dataset.id);
+    if(j.dataset){ S.recent = S.recent || {}; S.recent[j.dataset.id] = Date.now(); }
     if(j.dataset && !S.sel.includes(j.dataset.id)) S.sel = S.sel.concat([j.dataset.id]);
     if(datasetId && S.detail) riaOpenDataset(datasetId);
     riaLoadDatasets().then(done);
@@ -572,7 +574,8 @@ function riaIngestSummary(r, inChat){
   const tries = t ? ['Analyse this file and generate a report', 'Show the trend over time', 'Are there unusual values or data problems?'] : r.words ? ['Summarise this document and its sentiment'] : [];
   return `<div class="ria-ingest">${parts.map(p=>`<div>${p}</div>`).join('')}
     ${ch && ch.insights && ch.insights.length ? `<div class="ria-ingest-ch"><b>Compared with the previous version:</b><ul>${ch.insights.map(i=>`<li>${riaEsc(i.text)}</li>`).join('')}</ul></div>` : ''}
-    ${tries.length ? `<div class="ria-ingest-ask">${inChat ? 'Ask about it — or try: ' : 'Try: '}${tries.map(e=>`<button class="ria-chip" onclick="${ask}(${riaEsc(JSON.stringify(e))})">${riaEsc(e)}</button>`).join(' ')}</div>` : ''}</div>`;
+    ${tries.length ? `<div class="ria-ingest-ask">${inChat ? 'Ask about it — or try: ' : 'Try: '}${tries.map(e=>`<button class="ria-chip" onclick="${ask}(${riaEsc(JSON.stringify(e))})">${riaEsc(e)}</button>`).join(' ')}</div>` : ''}
+    ${inChat && window.RiaKnow ? `<div class="ria-ingest-ask">Keep it for later conversations: ${RiaKnow.saveButtonHtml()}</div>` : ''}</div>`;
 }
 
 /* ---------- the result ---------- */
@@ -862,7 +865,9 @@ function riaAfter(){ /* charts are static SVG; hover is delegated from #riaRoot 
 async function riaLoadDatasets(){
   const S = riaState();
   try{ S.ds = (await riaApi('GET', '/api/ria/datasets')).datasets || []; }catch(e){ S.ds = S.ds || []; S.dsErr = e.message; }
-  S.sel = S.sel.filter(id=>(S.ds || []).some(d=>d.id === id));
+  /* Only files gone from the list leave the selection — not a document of a saved reference
+     (somebody else's upload, never in this list) and not one uploaded while this list was on its way. */
+  S.sel = S.sel.filter(id=>(S.ds || []).some(d=>d.id === id) || (S.refNames || {})[id] || ((S.recent || {})[id] || 0) > Date.now() - 120000);
   riaDraw();
 }
 function riaDatasetsHtml(){

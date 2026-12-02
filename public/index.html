@@ -31,6 +31,8 @@
 <link rel="stylesheet" href="/report-templates.css">
 <!-- LEXI agents: the agent card in the RIA AI chat and Setup › AI Management (lexi-agents.js; the orchestrator is lexi/). -->
 <script src="/lexi-agents.js"></script>
+<!-- Saved references: upload once, use again (ria-knowledge.js; the server half is ria-knowledge.js at the root). -->
+<script src="/ria-knowledge.js"></script>
 <link rel="stylesheet" href="/lexi-agents.css">
 <link rel="stylesheet" href="/skill-center.css">
 <link rel="stylesheet" href="/ria.css">
@@ -70376,7 +70378,7 @@ async function aiAsk(messages, opts){
 function aiTogglePanel(){
   if(!aiAvailable()) return;
   ai.open = !ai.open;
-  if(ai.open){ ai.context = aiContextOf(); aiRefreshStatus(true).then(aiDrawPanel); if(window.Lexi) Lexi.status().catch(()=>{}); }   // the agents, ready before the first question
+  if(ai.open){ ai.context = aiContextOf(); aiRefreshStatus(true).then(aiDrawPanel); if(window.Lexi) Lexi.status().catch(()=>{}); if(window.RiaKnow) RiaKnow.load().catch(()=>{}); }   // the agents, ready before the first question
   aiDrawPanel();
   if(ai.open) setTimeout(()=>{ const el = document.getElementById('aiInput'); if(el) el.focus(); }, 30);
 }
@@ -70402,6 +70404,7 @@ function aiClearTurns(){
   ai.forceClient = null; ai.selection = null; ai.selectionEl = null;
   ai.scrollAnchor = null; ai.phase = ''; ai.busy = false; ai.draft = ''; ai.wide = false;
   if(typeof riaState === 'function') riaState().sel = [];
+  ai.refs = [];                                  // saved references stay saved; this conversation stops using them
   const el = document.getElementById('aiInput'); if(el) el.value = '';
   ai.context = aiContextOf();
   ai.droppedRecord = ai.context && ai.context.recordId || null;
@@ -70572,11 +70575,12 @@ function aiTurnHtml(t){
   const ti = ai.turns.indexOf(t);
   if((t.kind==='rpt' || t.kind==='rpt-pick') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
   if(t.kind==='lexi' && window.Lexi) return Lexi.turnHtml(t, ti);
+  if(t.kind==='rk-answer' && window.RiaKnow) return RiaKnow.turnHtml(t, ti);
   /* Any answer can be kept as a report template and asked for again for somebody else. */
   const rtSave = window.RptTemplates && !t.live ? RptTemplates.saveButtonHtml(t, ti) : '';
   if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t) + (rtSave ? `<div class="ai-turn ai-bot" data-ti="${ti}">${rtSave}</div>` : '');
   if(t.kind==='ria-upload' && typeof riaUploadCard === 'function') return riaUploadCard(t);
-  if(t.role==='user') return `<div class="ai-turn ai-me" data-ti="${ti}"><div class="ai-bubble">${esc(t.content)}</div>${t.route && /RIA/.test(t.route) ? `<div class="small-note ai-route" style="margin:2px 0 0;text-align:right">→ ${esc(t.route)}</div>` : ''}</div>`;
+  if(t.role==='user') return `<div class="ai-turn ai-me" data-ti="${ti}"><div class="ai-bubble">${esc(t.content)}</div>${t.route && /RIA/.test(t.route) ? `<div class="small-note ai-route" style="margin:2px 0 0;text-align:right">→ ${esc(t.route)}</div>` : ''}${t.refHint && window.RiaKnow ? RiaKnow.hintHtml(t, ti) : ''}</div>`;
   return `<div class="ai-turn ai-bot" data-ti="${ti}">${t.content || t.live || !t.ui ? `<div class="ai-bubble${t.live?' ai-caret':''}"${t.live?' id="aiLiveBubble"':''}>${aiFormat(t.content)}</div>` : ''}
     ${t.ui ? riaUiHtml(t, ti) : ''}${t.table && !t.live ? riaTableHtml(t.table) : ''}
     ${t.live? '' : bossTurnFoot(t)}${t.live? '' : riaActionsHtml(t, ti)}${rtSave}
@@ -70721,6 +70725,10 @@ async function aiSend(){
     try{
       const awaiting = !!(ai.flow && ai.flow.step==='await_value');
       /* A report template asked for by name ("Client Portfolio Report for Ramesh"), or "same report for …". */
+      /* Saved references: save the attached files as one, put one back in the conversation ("use Rahul's saved references …"), or open them. */
+      const rkHit = !awaiting && window.RiaKnow ? RiaKnow.intent(q) : null;
+      if(rkHit && !rkHit.ask){ quick = await RiaKnow.run(rkHit, q); throw {rkDone: true}; }
+      if(!rkHit && window.RiaKnow) userTurn.refHint = RiaKnow.hintFor(q);
       const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
       /* A LEXI agent: addressed by name ("@business …"), or one whose routing rules (Setup › AI Management) claim the request. */
       const navAsk = tplHit || awaiting || /^\s*@/.test(q) || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
@@ -70728,7 +70736,9 @@ async function aiSend(){
       const nav = lxHit ? null : navAsk;
       const desk = tplHit || lxHit || nav ? null : await riaDeskHandle(q);
       quick = tplHit ? await RptTemplates.chatRun(tplHit, q) : lxHit ? await Lexi.chatRun(lxHit, q, ai.forceClient && ai.forceClient.id ? {clientId: ai.forceClient.id} : {}) : desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
-    }catch(e){ aiIgnoreStale(e); return; }
+      /* With saved references in use, a question is answered from their documents (or falls through to RIA's analysis of them). */
+      if(!quick && rkHit && rkHit.ask) quick = await RiaKnow.run(rkHit, q);
+    }catch(e){ if(!(e && e.rkDone)){ aiIgnoreStale(e); return; } quick = quick || {}; }
     if(conv !== (ai.conv || 0)) return;
     ai.busy = false;
     /* A template made from a saved answer: its question, asked again for the one named. */
@@ -74250,6 +74260,8 @@ const RIA_MENU = [
    subs:[['holdings', 'Portfolio Valuation & PDF'], ['dob', 'Branch-wise Client / DOB Report'], ['sip', 'SIP Book Report'],
      ['q:tax harvesting capital gain report', 'Capital Gain / Tax Harvesting Report'], ['q:complete risk analysis and future projection with pdf', 'Risk & Projection PDF'],
      ['rtlist', 'My Report Templates'], ['rtupload', 'Upload a Sample Report as Template'], ['rtdata', 'Data RIA AI Uses']]},
+  {id:'knowledge', icon:'📚', title:'Knowledge Base', blurb:'Saved references, report templates and history, market intelligence',
+   subs:[['kbrefs', 'Saved References'], ['kbsave', 'Save Attached Files as a Reference'], ['rtlist', 'Report Templates'], ['rthistory', 'Report History'], ['kbmarket', 'Market Intelligence']]},
   {id:'advisory', icon:'📈', title:'Portfolio & Advisory', blurb:'Analysis, switches, risk, buckets, projections',
    subs:[['q:complete portfolio analysis', 'Complete Portfolio Analysis'], ['q:buy sell hold switch portfolio analysis', 'Buy / Sell / Hold / Switch'],
      ['q:risky to safe switch', 'Risky-to-Safe Switch'], ['q:complete risk analysis sharpe beta standard deviation', 'Sharpe / Beta / SD Risk Analysis'],
@@ -74340,8 +74352,11 @@ async function riaSubPick(ti, catId, k){
   else if(key==='escalation') riaEscalation();
   else if(key==='tat') riaTats();
   else if(key==='qms') riaQms();
-  else if(/^rt(list|upload|data)$/.test(key) && window.RptTemplates){
-    RptTemplates.openManager(key==='rtupload' ? 'upload' : key==='rtdata' ? 'data' : 'list');
+  else if(key==='kbrefs' && window.RiaKnow){ RiaKnow.openRefs(); riaPushBot({content:'Your saved references are open — search them, see each document and its versions, or press **Use in chat**.'}); }
+  else if(key==='kbsave' && window.RiaKnow){ RiaKnow.openSave(); riaPushBot({content:'The files attached in this chat can be kept as a named reference — used again later without uploading.'}); }
+  else if(key==='kbmarket'){ riaPushBot({content:'Opening **Market Intelligence** — indices, your watchlist, alerts and research.'}); navigate('market'); }
+  else if(/^rt(list|upload|data|history)$/.test(key) && window.RptTemplates){
+    RptTemplates.openManager(key==='rtupload' ? 'upload' : key==='rtdata' ? 'data' : key==='rthistory' ? 'history' : 'list');
     riaPushBot({content: key==='rtdata' ? 'Every source and field RIA AI can use is listed on the **Data RIA AI uses** tab.'
       : key==='rtupload' ? 'Upload a report you already use. RIA AI matches its columns to BOSS data and keeps it as a template — then ask "<name> for <client>" and it is prepared for anybody.'
       : 'Pick a template and press **Prepare**, or ask for it by name: "<template> for <client / branch / RM / partner>".'});

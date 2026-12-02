@@ -365,7 +365,9 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
         if (intents.indexOf('forecast') >= 0 && !allow(req, res, 'predictive')) return;
         const keys = useInternal ? (plan.internal || []).filter((k) => allowed.indexOf(k) >= 0) : [];
         const got = internalData(w, keys);
-        return call('POST', '/analyze', { who: w, json: { question, datasets, internal: keys.length ? got.data : (useInternal && !datasets.length ? {} : null),
+        // Another person's upload in a reference this person may use: authorised here, read as theirs.
+        const grant = knowledge.grantsFor(w, datasets);
+        return call('POST', '/analyze', { who: w, headers: grant.length ? { 'X-RIA-Grant': grant.join(',') } : undefined, json: { question, datasets, internal: keys.length ? got.data : (useInternal && !datasets.length ? {} : null),
           options: b.options || {} }, timeout: 300000 }).then((r2) => {
           const j = jsonOf(r2);
           audit(w, 'analyze', { question: question.slice(0, 300), datasets, internal: got.counts, external: !!(plan.parsed && plan.parsed.external),
@@ -547,6 +549,9 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const size = clients.filter((x) => x.id === head || x.familyHeadLookup === head).length;
     return { familyHead: head, familySize: size };
   }
+
+  /* Saved references: named sets of kept documents, used again without uploading (ria-knowledge.js). */
+  const knowledge = require('./ria-knowledge').install({ app, checkApiKey, gate, call, jsonOf, visibleClients, clientName, audit, dataDir: DATA, platform, storeList });
 
   app.get('/api/ria/clients', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;
@@ -764,7 +769,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
      sees exactly what this person sees in RIA and in BOSS. */
   const scoped = { whoOfUser, visibleRows, visibleClients, bundleFor, policyData, mayReadModule, clientName, storeValueSafe,
     market: () => call('GET', '/market/status', { timeout: 20000 }).then((r) => (r.status === 200 ? jsonOf(r) : Promise.reject(new Error(jsonOf(r).error || 'HTTP ' + r.status)))) };
-  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start, extract, scoped };
+  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start, extract, scoped, knowledge, whoReq: who };
 }
 
 module.exports = { install, MODULE_OF };

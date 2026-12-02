@@ -58,7 +58,7 @@ class Store:
             self.db.commit()
 
     # ---- datasets -----------------------------------------------------------
-    def add_version(self, owner, name, family, payload, meta, dataset_id=None):
+    def add_version(self, owner, name, family, payload, meta, dataset_id=None, original=None, ext='bin'):
         """payload: {'tables': [(title, df, types, report)], 'text': str}; meta: kind, filename, size, rows, cols, profile."""
         with self.lock:
             blob = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
@@ -84,11 +84,24 @@ class Store:
             vid = new_id('RDV')
             with open(self._table_path(vid), 'wb') as f:
                 f.write(blob)
+            if original is not None:
+                # The file as uploaded, kept beside what was read from it.
+                os.makedirs(os.path.join(self.root, 'originals'), exist_ok=True)
+                with open(os.path.join(self.root, 'originals', vid + '.' + str(ext or 'bin').lower()[:8]), 'wb') as f:
+                    f.write(original)
             self.db.execute('INSERT INTO versions (id, dataset_id, n, created, sha, kind, filename, size, rows, cols, profile, by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                             (vid, did, n, t, sha, meta.get('kind'), meta.get('filename'), meta.get('size'), meta.get('rows'), meta.get('cols'),
                              json.dumps(meta.get('profile') or {}), owner))
             self.db.commit()
             return did, vid, False
+
+    def original_path(self, vid):
+        folder = os.path.join(self.root, 'originals')
+        try:
+            hit = next((n for n in os.listdir(folder) if n.split('.')[0] == vid), None)
+        except OSError:
+            return None
+        return os.path.join(folder, hit) if hit else None
 
     def _table_path(self, vid):
         return os.path.join(self.root, 'tables', vid + '.pkl')

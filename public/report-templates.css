@@ -23,3 +23,11 @@
 .rpt-cols{display:flex;flex-wrap:wrap;gap:4px 10px}
 .rpt-colpick{display:flex;align-items:center;gap:4px;font-size:12px}
 .overlay.rpt-top{z-index:950}
+/* Saved references (ria-knowledge.js) */
+.rk-using{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 4px}
+.rk-hint{margin:4px 0 0;text-align:right;font-size:12px;color:var(--muted)}
+.rk-hint .btn{margin-left:6px}
+.rk-pass{border-left:3px solid var(--accent, #0F766E);padding:4px 8px;margin:6px 0;font-size:12.5px;background:var(--soft, #f6f7f9);border-radius:0 6px 6px 0}
+.rk-pass-h{font-weight:600;font-size:12px;margin-bottom:2px}
+.rk-src{margin-top:8px;font-size:11.5px;color:var(--muted)}
+.rk-chk{display:block;font-size:13px;margin:2px 0}

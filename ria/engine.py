@@ -63,7 +63,7 @@ class Engine:
                 'profile': {'tables': [{k: v for k, v in s.items() if k != 'preview'} for s in summaries], 'notes': raw.get('notes') or [],
                             'words': len(text.split()) if text else 0}}
         dname = (name or re.sub(r'\.[a-z0-9]+$', '', filename, flags=re.I)).strip()[:120] or 'Upload'
-        did, vid, same = self.store.add_version(owner, dname, family, payload, meta, dataset_id)
+        did, vid, same = self.store.add_version(owner, dname, family, payload, meta, dataset_id, original=data, ext=(re.search(r'\.([a-z0-9]{1,8})$', filename, re.I) or [None, 'bin'])[1])
         ds = self.store.dataset(did)
         out = {'dataset': ds, 'versionId': vid, 'unchanged': same, 'kind': raw['kind'], 'notes': raw.get('notes') or [],
                'tables': summaries, 'words': meta['profile']['words'], 'family': family}
@@ -101,11 +101,11 @@ class Engine:
         keys = internal.route(p, allowed or list(internal.CATALOG), bool(dataset_ids))
         return {'internal': keys, 'parsed': {k: p[k] for k in ('intents', 'window', 'external', 'history')}}
 
-    def _upload_tables(self, owner, dataset_ids, history=False, is_admin=False):
+    def _upload_tables(self, owner, dataset_ids, history=False, is_admin=False, granted=()):
         out, docs = [], []
         for did in dataset_ids or []:
             ds = self.store.dataset(did)
-            if not ds or (ds['owner'] != owner and not is_admin and not ds.get('shared')):
+            if not ds or (ds['owner'] != owner and not is_admin and not ds.get('shared') and did not in granted):
                 continue
             v = self.store.latest_version(did, include_excluded=False)
             if not v:
@@ -178,7 +178,7 @@ class Engine:
             p['intents'] = [opts['intent']]
         res = {'id': new_id('RUN'), 'created': now(), 'question': question, 'intents': list(p['intents']), 'blocks': [], 'insights': [],
                'calculations': [], 'warnings': [], 'insufficient': [], 'sources': [], 'followups': [], 'recommendations': []}
-        uploads, docs = self._upload_tables(owner, dataset_ids, history=p['history'], is_admin=is_admin)
+        uploads, docs = self._upload_tables(owner, dataset_ids, history=p['history'], is_admin=is_admin, granted=set(opts.get('granted') or ()))
         inner = internal.tables(internal_data or {})
         ext = self._external_tables(owner) if p['external'] else []
         cands = uploads + inner
