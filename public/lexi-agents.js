@@ -151,7 +151,7 @@ async function openRun(id){
 }
 
 /* ------------------------------------------------- Setup › AI Management -- */
-const TABS = [['lxagents', 'Agent Configuration'], ['lxtools', 'Agent Tools'], ['lxapprovals', 'Approvals'], ['lxmonitor', 'Agent Monitoring']];
+const TABS = [['lxagents', 'Agent Configuration'], ['lxtools', 'Agent Tools'], ['lxapprovals', 'Approvals'], ['lxmonitor', 'Agent Monitoring'], ['lxmarket', 'Knowledge, Market & Predictions']];
 function head(title, intro){
   return `<div class="card"><div class="section-title" style="margin-top:0">${e(title)}</div><div class="small-note" style="margin:0">${intro}</div>
     <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${TABS.map(([k, l]) => `<button class="btn sm ${settingsTab === k ? 'primary' : 'ghost'}" onclick="openSetupScreen('${k}')">${e(l)}</button>`).join('')}</div></div>`;
@@ -417,7 +417,58 @@ async function viewRun(id){
     `<button class="btn primary" onclick="closeModal()">Close</button>`, {wide: true});
 }
 
-window.Lexi = {state: LX, status, score, intent, chatRun, turnHtml, decide, pick, openRun,
+
+/* ---- knowledge, market and predictions -- */
+const symLines = list => (list || []).map(x => x.symbol + ' | ' + x.label).join('\n');
+const symParse = t => String(t || '').split('\n').map(l => l.split('|')).filter(p => p[0] && p[0].trim()).map(p => ({symbol: p[0].trim(), label: (p[1] || '').trim()}));
+function renderMarket(){
+  const wait = aicNeed(); if(wait) return head('Knowledge, Market & Predictions', '') + wait;
+  const S = AIC.data.sections, b = S.marketBoard || {}, pr = S.predict || {}, rf = S.refs || {};
+  if(!LX.mtrack){ LX.mtrack = {}; call('GET', '/api/market/predictions?all=1').then(j => { LX.mtrack = j.ok ? j : {}; redraw(); }); }
+  if(!LX.msrc){ LX.msrc = {}; call('GET', '/api/market/sources').then(j => { LX.msrc = j.ok ? j : {}; redraw(); }); }
+  const t = LX.mtrack || {}, src = (LX.msrc || {}).price || {};
+  return head('Knowledge, Market & Predictions', 'What the Market Intelligence board shows and how often it refreshes, the rates an administrator enters, how forecasts are made and checked, and how saved references are organised and kept. Every change is versioned with the rest of the AI configuration.')
+    + `<div class="card"><div class="section-title" style="margin-top:0">Market data source</div>
+      <div class="small-note" style="margin:0">Prices: <b>${e(src.name || '—')}</b> (${e(src.kind || '')}${src.url ? ', ' + e(src.url) : ''}) — last answered ${src.lastOk ? e(new Date(src.lastOk).toLocaleString('en-IN')) : 'not yet'}${src.lastError ? ' · last problem: ' + e(src.lastError) : ''} · ${e(src.calls || 0)} calls, ${e(src.fails || 0)} failed.
+      ${e(src.note || '')} Real-time NSE / BSE prices need a licensed vendor; until one is connected every price is labelled live, delayed or last price by its own time.</div>
+      <div class="field" style="margin-top:8px"><label>Note shown with the source (licence, vendor, delay)</label><input id="lxMkNote" value="${e(b.sourceNote || '')}"></div></div>`
+    + `<div class="card"><div class="section-title" style="margin-top:0">The board</div>
+      <div class="small-note" style="margin:0 0 6px">One per line: <code>SYMBOL | Label</code>, the symbol as the price feed knows it (^NSEI, RELIANCE.NS, GOLDBEES.NS, GC=F…).</div>
+      <div class="field-grid"><div class="field"><label>Indian indices</label><textarea id="lxMkInd" rows="6">${e(symLines(b.indices))}</textarea></div>
+        <div class="field"><label>Global markets</label><textarea id="lxMkGlob" rows="6">${e(symLines(b.global))}</textarea></div>
+        <div class="field"><label>Gold, commodities, currency, yields</label><textarea id="lxMkCom" rows="6">${e(symLines(b.commodities))}</textarea></div></div>
+      <div class="field-grid"><div class="field"><label>Refresh the open board every (seconds)</label><input id="lxMkRef" type="number" value="${e(b.refreshSeconds || 60)}"></div>
+        <div class="field"><label>Check watchlist alerts every (minutes)</label><input id="lxMkAl" type="number" value="${e(b.alertMinutes || 10)}"></div></div>
+      <div class="section-title">Rates and inflation (entered here — the feed does not carry them)</div>
+      <table class="tbl" id="lxMkIndTable"><thead><tr><th>Name</th><th>Value</th><th>Unit</th><th>As of</th><th>Source</th></tr></thead><tbody>
+      ${(b.indicators || []).concat([{}, {}]).map((x, i) => `<tr><td><input class="lxMkIn" value="${e(x.name || '')}" placeholder="RBI repo rate"></td><td><input class="lxMkIv" type="number" step="any" value="${e(x.value == null ? '' : x.value)}" style="width:90px"></td>
+        <td><input class="lxMkIu" value="${e(x.unit || '')}" placeholder="%" style="width:60px"></td><td><input class="lxMkIa" type="date" value="${e(x.asOf || '')}"></td><td><input class="lxMkIs" value="${e(x.source || '')}" placeholder="RBI"></td></tr>`).join('')}
+      </tbody></table>
+      <button class="btn primary sm" ${AIC.busy ? 'disabled' : ''} onclick="Lexi.saveBoard()">Save the board</button>${note('marketBoard')}</div>`
+    + `<div class="card"><div class="section-title" style="margin-top:0">Forecasts</div>
+      <div class="small-note" style="margin:0 0 6px">Scenario ranges come from each stock’s own past daily moves. Forecasts are logged and checked on their dates: ${t.evaluated ? `<b>${e(t.coverage)}%</b> of ${e(t.evaluated)} checked outcomes landed inside the 10–90% range (about 80% should).` : e(t.logged || 0) + ' logged, none due yet.'}
+        ${t.suggestedBandFactor ? ` Suggested band factor: <b>${e(t.suggestedBandFactor)}</b> <button class="btn sm" onclick="document.getElementById('lxPrBf').value='${e(t.suggestedBandFactor)}'">Use it</button>` : ''}</div>
+      <div class="field-grid"><div class="field"><label>Scenario paths</label><input id="lxPrPaths" type="number" value="${e(pr.paths || 2000)}"></div>
+        <div class="field"><label>Band factor (1 = the stock’s own past moves)</label><input id="lxPrBf" type="number" step="0.05" value="${e(pr.bandFactor || 1)}"></div>
+        <div class="field"><label>Horizons (trading days, comma separated)</label><input id="lxPrHz" value="${e((pr.horizons || []).join(', '))}"></div>
+        <div class="field"><label>Risk-free rate for Sharpe (%)</label><input id="lxPrRf" type="number" step="0.1" value="${e(pr.riskFree == null ? 6.5 : pr.riskFree)}"></div></div>
+      <button class="btn primary sm" ${AIC.busy ? 'disabled' : ''} onclick="Lexi.savePredict()">Save forecasts</button>${note('predict')}</div>`
+    + `<div class="card"><div class="section-title" style="margin-top:0">Saved references</div>
+      <div class="field"><label>Categories (comma separated)</label><textarea id="lxRfCat" rows="2">${e((rf.categories || []).join(', '))}</textarea></div>
+      <div class="field-grid"><div class="field"><label>Delete archived references after (days, 0 = keep)</label><input id="lxRfRet" type="number" value="${e(rf.retentionDays || 0)}"></div>
+        <div class="field"><label>Documents per reference, at most</label><input id="lxRfMax" type="number" value="${e(rf.maxDocs || 40)}"></div></div>
+      <button class="btn primary sm" ${AIC.busy ? 'disabled' : ''} onclick="Lexi.saveRefs()">Save references</button>${note('refs')}</div>`;
+}
+function saveBoard(){
+  const g = c => Array.from(document.querySelectorAll('.' + c)).map(x => x.value);
+  const n = g('lxMkIn'), v = g('lxMkIv'), u = g('lxMkIu'), a = g('lxMkIa'), sr = g('lxMkIs');
+  aicSave('marketBoard', {indices: symParse(val('lxMkInd')), global: symParse(val('lxMkGlob')), commodities: symParse(val('lxMkCom')), refreshSeconds: Number(val('lxMkRef')), alertMinutes: Number(val('lxMkAl')),
+    sourceNote: val('lxMkNote'), indicators: n.map((x, i) => ({name: x, value: v[i] === '' ? NaN : Number(v[i]), unit: u[i], asOf: a[i], source: sr[i]})).filter(x => x.name.trim())});
+}
+function savePredict(){ aicSave('predict', {paths: Number(val('lxPrPaths')), bandFactor: Number(val('lxPrBf')), horizons: val('lxPrHz'), riskFree: Number(val('lxPrRf'))}); LX.mtrack = null; }
+function saveRefs(){ aicSave('refs', {categories: val('lxRfCat'), retentionDays: Number(val('lxRfRet')), maxDocs: Number(val('lxRfMax'))}); if(window.RiaKnow) RiaKnow.state.meta = null; }
+
+window.Lexi = {state: LX, renderMarket, saveBoard, savePredict, saveRefs, status, score, intent, chatRun, turnHtml, decide, pick, openRun,
   renderAgents, renderTools, renderApprovals, renderMonitor, edit, moveTool, dropTool, addTool, cancel, duplicate, saveAgent, removeAgent, toggleAgent,
   resetAgents, saveOrchestrator, tryRoute, saveTools, saveApprovals, loadQueue, queueDecide, loadMetrics, viewRun, capture};
 })();

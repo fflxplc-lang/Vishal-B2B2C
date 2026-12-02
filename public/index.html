@@ -33,6 +33,9 @@
 <script src="/lexi-agents.js"></script>
 <!-- Saved references: upload once, use again (ria-knowledge.js; the server half is ria-knowledge.js at the root). -->
 <script src="/ria-knowledge.js"></script>
+<!-- Market Intelligence: the board, watchlists, alerts, research and forecasts (market-intel.js; server half market-intel.js). -->
+<script src="/market-intel.js"></script>
+<link rel="stylesheet" href="/market-intel.css">
 <link rel="stylesheet" href="/lexi-agents.css">
 <link rel="stylesheet" href="/skill-center.css">
 <link rel="stylesheet" href="/ria.css">
@@ -40617,7 +40620,7 @@ function render(){
       </div>
     </div>
   `;
-  const titles = {dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
+  const titles = {dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],market:['Market Intelligence','Indices, global markets, gold and your watchlist — with source and freshness on every price — alerts, research and forecasts'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
     hrdashboard:['HR','Attendance, incentives and appraisals — HR’s own records, read from the accounts the firm already has'],
     inslife:['Life Insurance','Life policies after delivery — premiums, renewals and the end of the paying term'],
     inshealth:['Health Insurance','Health policies after delivery — renewals and their history'],
@@ -40701,6 +40704,7 @@ function render(){
   else if(currentView==='projects') c.innerHTML = viewProjects();
   else if(currentView==='reports') c.innerHTML = viewReports();
   else if(currentView==='mis') c.innerHTML = viewMIS();
+  else if(currentView==='market') c.innerHTML = window.MarketIntel ? MarketIntel.view() : '<div class="card">Market Intelligence did not load.</div>';
   else if(currentView==='analytics') c.innerHTML = viewAnalytics();
   else if(currentView==='import') c.innerHTML = viewImport();
   else if(currentView==='teammembers') c.innerHTML = viewTeamMembers();
@@ -40868,7 +40872,7 @@ const NAV_ICONS = {
   dashboard:'📊', approvals:'✅', lms:'🎯', cms:'👥', rms:'📈', dst:'✅', calls:'📞',
   recommendations:'💡', meetings:'📅', calendar:'🗓️',
   business:'💰', transactions:'💳', partners:'🤝', campaigns:'📣', projects:'📁',
-  reports:'📊', mis:'📈', analytics:'📉', import:'⬆️', amctracker:'🏦', schememaster:'📦', multiproduct:'🧩',
+  reports:'📊', mis:'📈', market:'💹', analytics:'📉', import:'⬆️', amctracker:'🏦', schememaster:'📦', multiproduct:'🧩',
   commissionrates:'💹', recyclebin:'♻️', team:'👤', compliancecenter:'⚖️',
   datarecovery:'💾', versionhistory:'🕘', systemdashboard:'🖥️', slaengine:'⏱️', automationengine:'⚙️',
   automationcenter:'🤖', errorcenter:'⚠️', integrations:'🔌', webhooks:'🪝', queries:'🎫',
@@ -40885,7 +40889,7 @@ const NAV_LABELS = {
   dst:'DST · Service Tasks',
   recommendations:'Execution Tracker', allocpdf:'Execution Tracker', planoutput:'Plan Output', sevenevents:SE_FULL, fsl:'FSL', gab:'GAB', meetings:'Meetings', calls:'Call Logs', calendar:'Calendar', business:'Daily Business Tracker',
   transactions:'Transaction Tracker', partners:'Partners', campaigns:'Marketing', projects:'Projects Tracker',
-  reports:'Reports', analytics:'Analytics', mis:'MIS — Management Information System', import:'Bulk Import', recyclebin:'Recycle Bin', settings:'Setup', profile:'My Profile',
+  reports:'Reports', analytics:'Analytics', mis:'MIS — Management Information System', market:'Market Intelligence', import:'Bulk Import', recyclebin:'Recycle Bin', settings:'Setup', profile:'My Profile',
   teammembers:'Team Members', dwt:'DWT · Daily Working Tracker', arc:'ARC · Annual Review Calendar', djt:'DJT · Daily Job Tracker',
   inslife:'Life Insurance', inshealth:'Health Insurance', insgeneral:'General Insurance',
   hrdashboard:'HR Dashboard', hrattendance:'Attendance Management', hrincentive:'Incentive Management',
@@ -40913,7 +40917,7 @@ const NAV_SHORT = {
   lms:'LMS', lng:'LNG', cms:'CMS', rms:'RMS',
   arc:'ARC', dwt:'DWT', djt:'DJT', dst:'DST', queries:'QMS', business:'DBT',
   fqtests:'FQ', iseqforms:'ISEQ', cifforms:'CIF', ctforms:'C&T', profileforms:'Client Profile',
-  mis:'MIS',
+  mis:'MIS', market:'Market',
   pps:'PPS', pms:'Onboarding', pob:'PMS', pqs:'PQS', ppo:'Payout', ppf:'Performance',
 };
 /* The name to show, and the name to say when the pointer rests on it. */
@@ -40991,7 +40995,7 @@ const NAV_GROUPS = [
      this list would quietly remove all three. */
   {id:'organisation', icon:'🏢', label:'Organization', items:['teammembers'], setupOnly:true,
    about:'Who is in the business, what they may do and what they own. Administered in Setup.'},
-  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis'],
+  {id:'insights', icon:'🔎', label:'Insights', items:['analytics','reports','mis','market'],
    about:'What the numbers say — the reports to pull, and the management view over all of them.'},
   /* The firm's learning library (skill-center.js): structured courses for
      employees and partners alike, built in the Center's own course builder. */
@@ -70577,6 +70581,7 @@ function aiTurnHtml(t){
   if((t.kind==='rpt' || t.kind==='rpt-pick' || t.kind==='rpt-batch') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
   if(t.kind==='lexi' && window.Lexi) return Lexi.turnHtml(t, ti);
   if(t.kind==='rk-answer' && window.RiaKnow) return RiaKnow.turnHtml(t, ti);
+  if(t.kind==='mkt-research' && window.MarketIntel) return MarketIntel.turnHtml(t, ti);
   /* Any answer can be kept as a report template and asked for again for somebody else. */
   const rtSave = window.RptTemplates && !t.live ? RptTemplates.saveButtonHtml(t, ti) : '';
   if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t) + (rtSave ? `<div class="ai-turn ai-bot" data-ti="${ti}">${rtSave}</div>` : '');
@@ -70733,6 +70738,9 @@ async function aiSend(){
       const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
       /* A LEXI agent: addressed by name ("@business …"), or one whose routing rules (Setup › AI Management) claim the request. */
       const navAsk = tplHit || awaiting || /^\s*@/.test(q) || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
+      /* "Is HDFC Bank a good long-term investment?", "TCS or Infosys — which looks better?": a research card (market-intel.js). */
+      const mkHit = !awaiting && !tplHit && !navAsk && window.MarketIntel ? MarketIntel.researchIntent(q) : null;
+      if(mkHit){ quick = await MarketIntel.chatRun(mkHit, q); throw {rkDone: true}; }
       const lxHit = !awaiting && !tplHit && !navAsk && window.Lexi ? await Lexi.intent(q) : null;
       const nav = lxHit ? null : navAsk;
       const desk = tplHit || lxHit || nav ? null : await riaDeskHandle(q);
@@ -91516,6 +91524,7 @@ const SETTINGS_CATEGORIES = [
     ['lxtools','Agent Tools','manageModuleSettings','tab','Every tool an agent can use: switch off, make stricter, or close to some roles.'],
     ['lxapprovals','Agent Approvals','manageModuleSettings','tab','Who approves each permission level, and the actions waiting for an approval.'],
     ['lxmonitor','Agent Monitoring','manageModuleSettings','tab','Runs, steps, failures, approvals and timing by agent and tool, and each run’s history.'],
+    ['lxmarket','Knowledge, Market & Predictions','manageModuleSettings','tab','The market board and its refresh, rates entered by hand, forecast settings and track record, reference categories and retention.'],
   ]},
   {id:'data', label:'Import / Export & Backup', icon:'\ud83d\uddc4\ufe0f', tabs:[
     ['export','Export','manageModuleSettings','tab','Take data out \u2014 one module, several, or everything at once.'],
@@ -91566,7 +91575,7 @@ const SETTINGS_TAB_VIEWS = {
   aicmodels: ()=>renderAicModels(), aicengines: ()=>renderAicEngines(), aicrouting: ()=>renderAicRouting(), aicknowledge: ()=>renderAicKnowledge(),
   aicsources: ()=>renderAicSources(), aicfeatures: ()=>renderAicFeatures(), aicprompts: ()=>renderAicPrompts(), aicfinance: ()=>renderAicFinance(),
   aicintegrations: ()=>renderAicIntegrations(), aicusage: ()=>renderAicUsage(), aiclogs: ()=>renderAicLogs(),
-  lxagents: ()=>Lexi.renderAgents(), lxtools: ()=>Lexi.renderTools(), lxapprovals: ()=>Lexi.renderApprovals(), lxmonitor: ()=>Lexi.renderMonitor(),
+  lxagents: ()=>Lexi.renderAgents(), lxtools: ()=>Lexi.renderTools(), lxapprovals: ()=>Lexi.renderApprovals(), lxmonitor: ()=>Lexi.renderMonitor(), lxmarket: ()=>Lexi.renderMarket(),
   modulesetup: ()=>renderSettingsModules(),
   company: ()=>renderSettingsCompany(), branches: ()=>renderSettingsBranches(),
   departments: ()=>renderSettingsDepartments(),

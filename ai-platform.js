@@ -121,6 +121,11 @@ let LEXI = { agents: [], tools: [], levels: {}, approvers: {} };
 try { LEXI = require('./lexi/catalog.json'); } catch (e) { /* no LEXI catalog: the agent sections stay empty */ }
 const LEXI_TOOL = Object.fromEntries((LEXI.tools || []).map((t) => [t.id, t]));
 const APPROVERS = ['none', 'user', 'manager', 'approver', 'admin'];
+let MARKET_DEFAULTS = null;
+try { MARKET_DEFAULTS = require('./market-intel').DEFAULT_BOARD; } catch (e) { MARKET_DEFAULTS = { indices: [], global: [], commodities: [] }; }
+let REF_CATEGORIES = [];
+try { REF_CATEGORIES = require('./ria-knowledge').DEFAULT_CATEGORIES; } catch (e) { REF_CATEGORIES = ['Other']; }
+const SYMBOL_RE = /^[\^A-Za-z0-9.&=_-]{1,30}$/;
 const APPROVER_RANK = Object.fromEntries(APPROVERS.map((a, i) => [a, i]));
 const AGENT_LIMITS = { timeoutMs: 120000, retries: 1, maxSteps: 12, dailyRunsPerUser: 500 };
 function lexiDefaultAgents() {
@@ -144,6 +149,10 @@ function defaults() {
     agentTools: { tools: {} },
     approvals: { levels: Object.fromEntries(Object.keys(LEXI.levels || {}).map((k) => [k, LEXI.levels[k].approval])) },
     orchestrator: { enabled: true, modelRouting: true, modelCompose: true, chatRouting: 'auto' },
+    marketBoard: { indices: MARKET_DEFAULTS.indices.map(([symbol, label]) => ({ symbol, label })), global: MARKET_DEFAULTS.global.map(([symbol, label]) => ({ symbol, label })),
+      commodities: MARKET_DEFAULTS.commodities.map(([symbol, label]) => ({ symbol, label })), refreshSeconds: 60, alertMinutes: 10, indicators: [], sourceNote: '' },
+    predict: { paths: 2000, bandFactor: 1, horizons: [21, 63, 126, 252], riskFree: 6.5 },
+    refs: { categories: REF_CATEGORIES.slice(), retentionDays: 0, maxDocs: 40 },
   };
 }
 const SECTIONS = Object.keys(defaults());
@@ -304,6 +313,44 @@ function validate(section, v, ctx) {
       if (k === '5' && a !== 'admin') err('Level 5 actions need an administrator’s approval.');
       out.levels[k] = a;
     });
+  } else if (section === 'marketBoard') {
+    out = { indices: [], global: [], commodities: [], indicators: [] };
+    ['indices', 'global', 'commodities'].forEach((k) => {
+      (Array.isArray(v[k]) ? v[k] : []).slice(0, 20).forEach((x, i) => {
+        const sym = str(x && x.symbol, 30).trim(), label = str(x && x.label, 60).trim();
+        if (!sym) return;
+        if (!SYMBOL_RE.test(sym)) return err(k + ' ' + (i + 1) + ': “' + sym + '” is not a feed symbol (letters, digits, ^ . = & _ -).');
+        out[k].push({ symbol: sym, label: label || sym });
+      });
+    });
+    const rs = Number(v.refreshSeconds), am = Number(v.alertMinutes);
+    if (!(rs >= 15 && rs <= 3600)) err('The dashboard refresh is between 15 seconds and an hour.');
+    if (!(am >= 2 && am <= 1440)) err('Alerts are checked every 2 minutes to once a day.');
+    out.refreshSeconds = Math.round(rs) || 60; out.alertMinutes = Math.round(am) || 10;
+    (Array.isArray(v.indicators) ? v.indicators : []).slice(0, 20).forEach((x, i) => {
+      const name = str(x && x.name, 60).trim(); if (!name) return;
+      const value = Number(x.value), asOf = str(x.asOf, 10), src = str(x.source, 80).trim();
+      if (!isFinite(value)) return err(name + ': the value must be a number.');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return err(name + ': give the date the figure is as of.');
+      if (!src) return err(name + ': say where the figure is from (e.g. RBI, MOSPI).');
+      out.indicators.push({ name, value, unit: str(x.unit, 10), asOf, source: src });
+    });
+    out.sourceNote = str(v.sourceNote, 400);
+  } else if (section === 'predict') {
+    const paths = Number(v.paths), bf = Number(v.bandFactor), rf = Number(v.riskFree);
+    if (!(paths >= 200 && paths <= 20000)) err('Scenario paths are between 200 and 20,000.');
+    if (!(bf >= 0.5 && bf <= 2.5)) err('The band factor is between 0.5 and 2.5 (1 = the stock’s own past moves).');
+    if (!(rf >= 0 && rf <= 15)) err('The risk-free rate is between 0 and 15%.');
+    const hz = (Array.isArray(v.horizons) ? v.horizons : String(v.horizons || '').split(',')).map(Number).filter((x) => x >= 5 && x <= 756).map(Math.round);
+    if (!hz.length) err('Give at least one horizon in trading days (21 ≈ a month, 252 ≈ a year).');
+    out = { paths: Math.round(paths) || 2000, bandFactor: Math.round((bf || 1) * 100) / 100, horizons: [...new Set(hz)].sort((a, b) => a - b).slice(0, 6), riskFree: rf };
+  } else if (section === 'refs') {
+    const cats = (Array.isArray(v.categories) ? v.categories : String(v.categories || '').split(',')).map((c) => str(c, 60).trim()).filter(Boolean);
+    if (!cats.length) err('Keep at least one reference category.');
+    const rd = Number(v.retentionDays), md = Number(v.maxDocs);
+    if (!(rd >= 0 && rd <= 3650)) err('Archived references are kept 0 (for ever) to 3650 days.');
+    if (!(md >= 1 && md <= 200)) err('A reference holds 1 to 200 documents.');
+    out = { categories: [...new Set(cats)].slice(0, 60), retentionDays: Math.round(rd) || 0, maxDocs: Math.round(md) || 40 };
   } else if (section === 'orchestrator') {
     const cr = v.chatRouting === undefined ? 'auto' : String(v.chatRouting);
     if (['auto', 'mention'].indexOf(cr) < 0) err('Chat routing is “auto” or “mention”.');
@@ -771,6 +818,7 @@ function install({ app, checkApiKey, signedInUser, access, storeList, dataDir, a
     engineOn, featureCheck, featureCheckReq, sourceOn, taskChain, promptText, serverLayers, recordUsage, whoOf,
     kbSearch, kbBlock, finance: () => section('finance'), marketRefreshHours: () => section('sources').marketRefreshHours,
     whoOfUser, AUDIENCE, APPROVERS,
+    marketBoard: () => section('marketBoard'), predictConfig: () => section('predict'), refsConfig: () => section('refs'),
     lexi: () => ({ agents: section('agents').list, tools: section('agentTools').tools, approvals: section('approvals'), orchestrator: section('orchestrator') }),
     FEATURES, ENGINES,
   };

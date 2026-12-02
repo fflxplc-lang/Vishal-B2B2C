@@ -3426,9 +3426,10 @@ async function navList() {
     });
     if (!rows.length) throw new Error('the NAV file had no schemes in it');
     navCache = { at: Date.now(), fetchedAt: new Date().toISOString(), rows };
+    marketHealth.navOk = navCache.fetchedAt; marketHealth.navCount = rows.length; marketHealth.navError = '';
     return navCache;
   })();
-  try { return await navLoading; } finally { navLoading = null; }
+  try { return await navLoading; } catch (e) { marketHealth.navError = String(e.message || e); throw e; } finally { navLoading = null; }
 }
 /* The scheme a holding is: by ISIN when there is one; otherwise the AMFI
    name holding every word of the holding's name, the same plan (direct
@@ -3483,17 +3484,26 @@ app.post('/api/market/nav', checkApiKey, async (req, res) => {
 const MARKET_URL = String(process.env.CRM_MARKET_URL || 'https://query1.finance.yahoo.com').replace(/\/+$/, '');
 const MARKET_SOURCE = 'Yahoo Finance';
 const marketCache = new Map();
+/* How the price feed and AMFI are answering, for Market Intelligence's source panel. */
+const marketHealth = { lastOk: null, lastError: '', lastErrorAt: null, lastMs: null, calls: 0, fails: 0, navOk: null, navCount: 0, navError: '' };
 // How long a price answer is kept; the tests set CRM_MARKET_CACHE_SECONDS=0 so a second read sees the feed's new price.
 const marketTtl = (ms) => (process.env.CRM_MARKET_CACHE_SECONDS ? Number(process.env.CRM_MARKET_CACHE_SECONDS) * 1000 : ms);
 async function marketGet(path, ttl) {
   const url = MARKET_URL + path;
   const hit = marketCache.get(url);
   if (hit && Date.now() - hit.at < ttl) return hit.json;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Finowise-CRM/1.0)', Accept: 'application/json' },
-    signal: AbortSignal.timeout(12000) });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error('the price feed answered ' + res.status);
+  const t0 = Date.now();
+  marketHealth.calls++;
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Finowise-CRM/1.0)', Accept: 'application/json' },
+      signal: AbortSignal.timeout(12000) });
+  } catch (e) { marketHealth.fails++; marketHealth.lastError = e && e.name === 'TimeoutError' ? 'no answer in 12 seconds' : String(e.message || e); marketHealth.lastErrorAt = new Date().toISOString(); throw e; }
+  marketHealth.lastMs = Date.now() - t0;
+  if (res.status === 404) { marketHealth.lastOk = new Date().toISOString(); return null; }
+  if (!res.ok) { marketHealth.fails++; marketHealth.lastError = 'answered ' + res.status; marketHealth.lastErrorAt = new Date().toISOString(); throw new Error('the price feed answered ' + res.status); }
   const json = await res.json();
+  marketHealth.lastOk = new Date().toISOString();
   marketCache.set(url, { at: Date.now(), json });
   if (marketCache.size > 400) marketCache.delete(marketCache.keys().next().value);
   return json;
@@ -3726,23 +3736,30 @@ app.get('/api/market/quote', checkApiKey, async (req, res) => {
    the timeframe asked, in the feed's own bar size for it. */
 const MARKET_RANGES = { '1D': ['1d', '5m'], '5D': ['5d', '15m'], '1M': ['1mo', '1d'], '3M': ['3mo', '1d'], '6M': ['6mo', '1d'],
   YTD: ['ytd', '1d'], '1Y': ['1y', '1d'], '5Y': ['5y', '1wk'], ALL: ['max', '1mo'] };
+/* One listing's candles for a timeframe, or null when the feed has none. */
+async function marketCandles(symbol, range) {
+  const rg = MARKET_RANGES[range];
+  if (!MARKET_SYMBOL_RE.test(symbol) || !rg) return null;
+  const json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=' + rg[0] + '&interval=' + rg[1],
+    marketTtl(rg[1].endsWith('m') && rg[1] !== '1mo' ? 20 * 1000 : 45 * 1000));
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!r || !r.meta) return null;
+  const m = r.meta, q = ((r.indicators || {}).quote || [])[0] || {};
+  const candles = (r.timestamp || []).map((t, i) => [t * 1000, (q.open || [])[i], (q.high || [])[i], (q.low || [])[i], (q.close || [])[i], (q.volume || [])[i] || 0])
+    .filter((c) => [1, 2, 3, 4].every((k) => c[k] != null && isFinite(c[k])))
+    .map((c) => [c[0], marketRound(c[1]), marketRound(c[2]), marketRound(c[3]), marketRound(c[4]), c[5]]);
+  return { symbol: m.symbol || symbol, range, interval: rg[1], currency: m.currency || 'INR', price: marketRound(m.regularMarketPrice),
+    time: m.regularMarketTime ? new Date(m.regularMarketTime * 1000).toISOString() : '', prevClose: marketRound(m.chartPreviousClose != null ? m.chartPreviousClose : m.previousClose), candles };
+}
 // GET /api/market/candles?symbol=<the feed's symbol>&range=1D|5D|1M|3M|6M|YTD|1Y|5Y|ALL
 app.get('/api/market/candles', checkApiKey, async (req, res) => {
   const symbol = String(req.query.symbol || '').trim(), range = String(req.query.range || '6M').toUpperCase(), rg = MARKET_RANGES[range];
   res.set('Cache-Control', 'no-store');
   if (!MARKET_SYMBOL_RE.test(symbol) || !rg) return res.json({ ok: false, message: 'Say which symbol and which range.' });
   try {
-    const json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=' + rg[0] + '&interval=' + rg[1],
-      marketTtl(rg[1].endsWith('m') && rg[1] !== '1mo' ? 20 * 1000 : 45 * 1000));
-    const r = json && json.chart && json.chart.result && json.chart.result[0];
-    if (!r || !r.meta) return res.json({ ok: false, notFound: true, symbol, message: 'No prices for "' + symbol + '".' });
-    const m = r.meta, q = ((r.indicators || {}).quote || [])[0] || {};
-    const candles = (r.timestamp || []).map((t, i) => [t * 1000, (q.open || [])[i], (q.high || [])[i], (q.low || [])[i], (q.close || [])[i], (q.volume || [])[i] || 0])
-      .filter((c) => [1, 2, 3, 4].every((k) => c[k] != null && isFinite(c[k])))
-      .map((c) => [c[0], marketRound(c[1]), marketRound(c[2]), marketRound(c[3]), marketRound(c[4]), c[5]]);
-    res.json({ ok: true, source: MARKET_SOURCE, fetchedAt: new Date().toISOString(), symbol: m.symbol || symbol, range, interval: rg[1],
-      currency: m.currency || 'INR', price: marketRound(m.regularMarketPrice), time: m.regularMarketTime ? new Date(m.regularMarketTime * 1000).toISOString() : '',
-      prevClose: marketRound(m.chartPreviousClose != null ? m.chartPreviousClose : m.previousClose), candles });
+    const c = await marketCandles(symbol, range);
+    if (!c) return res.json({ ok: false, notFound: true, symbol, message: 'No prices for "' + symbol + '".' });
+    res.json(Object.assign({ ok: true, source: MARKET_SOURCE, fetchedAt: new Date().toISOString() }, c));
   } catch (e) {
     res.json({ ok: false, symbol, message: e && e.name === 'TimeoutError' ? 'the price feed did not answer in time' : 'candles could not be read: ' + (e && e.message || e) });
   }
@@ -7345,6 +7362,10 @@ const lexiBridge = require('./lexi-bridge').install({ app, checkApiKey, signedIn
   notify: notifyInApp, dataDir: path.dirname(DB_FILE), platform: () => aiPlatform, ria: riaBridge.scoped,
   aiRoute, aiUsable, modelsUsable: () => gatewayState().usable.length > 0 });
 process.on('exit', () => lexiBridge.stop());
+/* MARKET INTELLIGENCE: the dashboard, watchlists, alerts, research and predictions (market-intel.js). */
+const marketIntel = require('./market-intel').install({ app, checkApiKey, signedInUser, access, marketQuote, marketCandles, marketSearch, navList,
+  health: () => Object.assign({ host: (() => { try { return new URL(MARKET_URL).host; } catch (e) { return ''; } })(), kind: process.env.CRM_MARKET_URL ? 'configured feed' : 'public feed (usually delayed)' }, marketHealth),
+  source: MARKET_SOURCE, dataDir: path.dirname(DB_FILE), notify: notifyInApp, aiAsk, platform: () => aiPlatform, storeList });
 /* The separate partner login is gone: partners sign in to BOSS itself
    (Setup › Partner Levels). An old link or bookmark lands on the one
    sign-in page rather than on nothing. */
