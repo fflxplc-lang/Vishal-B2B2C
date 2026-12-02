@@ -205,6 +205,17 @@ class Handler(BaseHTTPRequestHandler):
             b = self._json()
             st.set_excluded(v['id'], bool(b.get('excluded')), str(b.get('note') or '')[:300])
             return self._send(200, {'ok': True, 'versions': st.versions(ds['id'])})
+        if len(parts) == 3 and parts[0] == 'datasets' and parts[2] == 'text' and m == 'GET':
+            # The whole text and the tables of a kept document, for using it as a report format.
+            ds = self._own(parts[1])
+            vs = st.versions(ds['id'])
+            latest = next((v for v in vs if not v['excluded']), vs[0] if vs else None)
+            if not latest:
+                return self._send(200, {'name': ds['name'], 'text': '', 'tables': []})
+            p = st.load_version(latest['id'])
+            return self._send(200, {'name': ds['name'], 'kind': latest.get('kind'), 'filename': latest.get('filename'), 'text': (p.get('text') or '')[:500000],
+                                    'tables': [{'title': t, 'headers': [str(c) for c in df.columns][:40], 'rows': df.head(40).astype(str).values.tolist()}
+                                               for t, df, ty, rep in p['tables']][:30]})
         if len(parts) == 3 and parts[0] == 'datasets' and parts[2] == 'compare' and m == 'GET':
             ds = self._own(parts[1])
             from .analyses.base import Out

@@ -317,6 +317,7 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   app.delete('/api/ria/datasets/:id', checkApiKey, proxy('DELETE', (req) => '/datasets/' + id(req.params.id), 'dataset-delete'));
   app.patch('/api/ria/datasets/:id/versions/:vid', checkApiKey,
     proxy('PATCH', (req) => '/datasets/' + id(req.params.id) + '/versions/' + id(req.params.vid), 'version-exclude'));
+  app.get('/api/ria/datasets/:id/text', checkApiKey, proxy('GET', (req) => '/datasets/' + id(req.params.id) + '/text'));
   app.get('/api/ria/datasets/:id/compare', checkApiKey, proxy('GET', (req) => '/datasets/' + id(req.params.id) + '/compare' + qs(req, ['a', 'b'])));
   app.get('/api/ria/runs', checkApiKey, proxy('GET', (req) => '/runs' + qs(req, ['all', 'limit'])));
   app.get('/api/ria/runs/:id', checkApiKey, proxy('GET', (req) => '/runs/' + id(req.params.id)));

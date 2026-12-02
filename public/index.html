@@ -74465,7 +74465,11 @@ async function riaFind(by, value){
   if(by==='mobile'){ const m = v.replace(/\D/g, '').slice(-10); return {hits: m.length===10 ? cs.filter(c=>String(c.mobile||'').replace(/\D/g, '').slice(-10)===m) : []}; }
   if(by==='name'){
     const ws = n.split(' ').filter(Boolean);
-    const hits = ws.length ? cs.filter(c=>{ const nw = riaNameWords(c), d = nw.join(' '); return d.includes(n) || ws.every(w=>nw.some(x=>x.indexOf(w)===0)); }) : [];
+    /* The whole name, initials and all ("k kavitha" is K Kavitha, not D S Kavitha), before any partial match. */
+    const whole = ws.length ? cs.filter(c=>riaNameWords(c).join(' ')===ws.filter(w=>!RIA_HONORIFICS.has(w)).join(' ')) : [];
+    if(whole.length) return {hits: whole};
+    /* An initial matches an initial, never the start of a longer name. */
+    const hits = ws.length ? cs.filter(c=>{ const nw = riaNameWords(c), d = nw.join(' '); return (' ' + d + ' ').includes(' ' + n + ' ') || ws.every(w=>nw.some(x=>w.length===1 ? x===w : x.indexOf(w)===0)); }) : [];
     if(hits.length || !ws.length) return {hits};
     const near = riaNameHits(v);                                       // a near-miss spelling: "aardhya maurya"
     return {hits: near ? near.list : []};
@@ -74827,6 +74831,10 @@ function riaNameHits(q){
   const keys = qw.filter(w=>w.length >= 3 && !RIA_NOT_NAMES.has(w) && !RIA_HONORIFICS.has(w) && !branches.has(w) && !/^\d+$/.test(w));
   if(!keys.length) return null;
   const cs = riaVisible();
+  /* Every word of the name in the question, initials included: "k kavitha" is K Kavitha alone. */
+  const whole = cs.filter(c=>{ const nw = riaNameWords(c); if(nw.length < 2 || !nw.some(w=>w.length > 1)) return false;
+    return nw.some(w=>w.length === 1) ? (' ' + qn + ' ').includes(' ' + nw.join(' ') + ' ') : nw.every(w=>qw.includes(w)); });
+  if(whole.length){ const most = Math.max(...whole.map(c=>riaNameWords(c).length)); const top = whole.filter(c=>riaNameWords(c).length===most); return {list: top, said: riaNameWords(top[0]).join(' ')}; }
   const exact = cs.filter(c=>{ const nw = riaNameWords(c).filter(w=>w.length > 1); return nw.length >= 2 && nw.every(w=>qw.includes(w)); });
   if(exact.length) return {list: exact, said: riaNameWords(exact[0]).join(' ')};
   /* Each client scored by how many of the question's words name it — the word

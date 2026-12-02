@@ -79,7 +79,10 @@ function partnerOf(r){
 }
 function about(subject, r, key){
   if(!subject || subject.kind === 'book') return true;
-  if(subject.kind === 'client') return key === 'clients' || key === 'profile' ? r.id === subject.id : clientIdOf(r) === subject.id;
+  if(subject.kind === 'client'){
+    if(key === 'clients' || key === 'profile') return r.id === subject.id;
+    return subject.ids ? subject.ids.indexOf(clientIdOf(r)) >= 0 : clientIdOf(r) === subject.id;   // a family report: every member's
+  }
   if(subject.kind === 'branch'){ const b = norm(branchOf(r)); return !!b && (b === norm(subject.label) || b.indexOf(norm(subject.label)) >= 0 || norm(subject.label).indexOf(b) >= 0); }
   if(subject.kind === 'rm') return ownerIdsOf(r).indexOf(subject.id) >= 0;
   if(subject.kind === 'partner') return partnerOf(r) === subject.id || r.id === subject.id;
@@ -118,7 +121,7 @@ const SOURCES = {
     }},
   holdings: {label: 'Holdings (schemes)', perm: 'CMS', date: null,
     rows(subject){
-      const cs = scoped('clients').filter(c => subject && subject.kind === 'client' ? c.id === subject.id : about(subject, c, 'clients'));
+      const cs = scoped('clients').filter(c => subject && subject.kind === 'client' ? (subject.ids || [subject.id]).indexOf(c.id) >= 0 : about(subject, c, 'clients'));
       const out = [];
       cs.forEach(c => (typeof riaPositions === 'function' ? riaPositions(c) : []).forEach(p => out.push(Object.assign({_c: c}, p))));
       return out;
@@ -160,7 +163,12 @@ const SOURCES = {
       status: F('Status', t => t.status || '', 'text', []),
     }},
   goals: {label: 'Goals', perm: 'CMS', date: null,
-    rows(subject){ return scopedList(DB.clientGoals).filter(g => about(subject, g)); },
+    rows(subject){
+      const recorded = scopedList(DB.clientGoals).filter(g => about(subject, g));
+      /* and the goals in the client's financial plan, unless the same goal is recorded */
+      const fromPlan = subject && subject.kind === 'client' ? flat(plans(subject), 'goals').filter(g => !recorded.some(r => norm(r.name) === norm(g.name))) : [];
+      return recorded.concat(fromPlan);
+    },
     fields: {
       client: F('Client', g => cName(g.clientId), 'text', ['client name', 'name']),
       goal: F('Goal', g => g.name || '', 'text', ['goal name', 'objective']),
@@ -369,6 +377,8 @@ function cell(f, v){
   return String(v);
 }
 function buildSection(sec, subject, period){
+  if(sec.title && /\{\{/.test(sec.title)) sec = Object.assign({}, sec, {title: fillText(sec.title, subject, period).replace(/\s+/g, ' ').trim()});
+  if(sec.type === 'note') return {type: 'note', title: sec.title || '', text: fillText(sec.text || '', subject, period)};
   if(sec.type === 'text'){
     return {type: 'text', title: sec.title || '', text: fillText(sec.text || '', subject, period)};
   }
@@ -475,7 +485,9 @@ const NOT_NAME = /^(last|this|next|month|months|year|years|week|weeks|quarter|to
 function withoutTemplateWords(q, tpl){
   let s = ' ' + norm(q) + ' ';
   [tpl.name].concat(tpl.triggers || []).forEach(p => { const n = norm(p); if(n) s = s.split(' ' + n + ' ').join(' '); });
-  ['report', 'template', 'same', 'format', 'prepare', 'make', 'banao', 'bana', 'do', 'dikhao', 'for', 'of', 'ka', 'ki', 'ke', 'the', 'a', 'please', 'generate', 'create', 'send', 'with', 'pdf', 'excel']
+  ['report', 'template', 'same', 'format', 'prepare', 'make', 'banao', 'bana', 'do', 'dikhao', 'for', 'of', 'ka', 'ki', 'ke', 'the', 'a', 'please', 'generate', 'create', 'send', 'with', 'pdf', 'excel',
+   'read', 'this', 'that', 'these', 'want', 'need', 'i', 'me', 'my', 'and', 'exact', 'exactly', 'similar', 'like', 'identical', 'attached', 'uploaded', 'above', 'sample', 'document', 'file',
+   'plan', 'layout', 'structure', 'type', 'give', 'show', 'kindly', 'also', 'it', 'in', 'as', 'per', 'to', 'is', 'client', 'clients', 'chahiye', 'karo', 'kar', 'de', 'mujhe', 'hai', 'ye', 'yeh', 'isi', 'jaisa', 'jaisi', 'wala', 'wali', 'one', 'same', 'way']
     .forEach(w => { s = s.split(' ' + w + ' ').join(' '); });
   return s.replace(/\s+/g, ' ').trim();
 }
@@ -486,6 +498,9 @@ const MANAGE_RE = /^\s*(show|open|list|manage|my|all)?\s*(report\s+)?templates?\
 const DATA_RE = /\b(which|what)\b.*\bdata\b.*\b(ria|ai|assistant|report|use|uses|provided|given)\b|\bdata (dictionary|ria uses|provided to ria)\b/i;
 function intent(q){
   const t = String(q || '');
+  /* "this report / the same format / exactly like this" with a file attached: the file is the format. */
+  const doc = docIntent(t);
+  if(doc) return doc;
   if(DATA_RE.test(t) && !/\bfor\b/.test(t)) return {manage: 'data'};
   if(MANAGE_RE.test(t)) return {manage: 'list'};
   const n = ' ' + norm(t) + ' ';
@@ -510,6 +525,7 @@ const state = {lastId: '', lastSubject: null};
 
 /* Answer it: build the report, or run the saved question again. Returns {} when done. */
 async function chatRun(hit, q){
+  if(hit.doc && !hit.tpl) return docRun(hit, q);
   if(hit.manage){ openManager(hit.manage === 'data' ? 'data' : 'list'); ai.turns.push({role: 'assistant', content: hit.manage === 'data'
     ? 'Here is every source and field RIA AI can use for answers and reports — open on the **Data RIA AI uses** tab.'
     : 'Your report templates are open. Pick one and press **Prepare**, or ask for it by name: "<template> for <client / branch / RM / partner>".'}); return {}; }
@@ -541,6 +557,7 @@ function exampleFor(kind){
 }
 async function prepare(tpl, subject, period, q){
   state.lastId = tpl.id; state.lastSubject = subject && subject.kind !== 'book' ? subject : state.lastSubject;
+  if(tpl.family && subject && subject.kind === 'client') subject = Object.assign({}, subject, {ids: familyIds(subject.id)});
   if(tpl.mode === 'question'){
     const ask = String(tpl.question || '').replace(/\{subject\}/g, subject && subject.label ? subject.label : '').replace(/\s+/g, ' ').trim()
       + (period && !/\{period\}/.test(tpl.question || '') && !periodOf(tpl.question) ? ' ' + period.label : '');
@@ -720,7 +737,7 @@ async function saveAnswerGo(){
 
 /* ---- an uploaded sample report: its sections, its columns, matched to BOSS ---- */
 const KIND_HINTS = {
-  client: ['scheme', 'folio', 'holdings', 'portfolio', 'pan', 'nominee', 'goal', 'sip', 'xirr', 'invested'],
+  client: ['scheme', 'folio', 'holdings', 'portfolio', 'pan', 'nominee', 'goal', 'sip', 'xirr', 'invested', 'financial plan', 'net worth', 'insurance', 'retirement', 'family', 'risk profile', 'liabilities'],
   branch: ['branch', 'rm wise', 'rm name', 'leads', 'business'],
   rm: ['rm', 'relationship manager', 'employee'],
   partner: ['partner', 'sub broker', 'associate', 'brokerage'],
@@ -832,14 +849,17 @@ async function readSample(file){
   sections.forEach(s => { const p = merged[merged.length - 1]; if(p && p.source === s.source && p.type === s.type && s.type === 'profile'){ s.fields.forEach(f => { if(p.fields.indexOf(f) < 0){ p.fields.push(f); p.labels[f] = s.labels[f]; } }); } else merged.push(s); });
   return {name, sections: merged, kind: guessKind(text + ' ' + merged.map(s => s.source).join(' ')), title: (name.replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' ').trim() || 'My report')};
 }
-async function pdfText(buf){
+async function pdfLib(){
   if(!window.pdfjsLib){
     await new Promise((ok, bad) => { const s = document.createElement('script'); s.src = '/lib/pdfjs/pdf.min.js'; s.onload = ok; s.onerror = () => bad(new Error('The PDF reader could not be loaded.')); document.head.appendChild(s); });
     if(window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/lib/pdfjs/pdf.worker.min.js';
   }
+}
+async function pdfText(buf){
+  await pdfLib();
   const pdf = await window.pdfjsLib.getDocument({data: new Uint8Array(buf)}).promise;
   const lines = [];
-  for(let p = 1; p <= Math.min(pdf.numPages, 10); p++){
+  for(let p = 1; p <= Math.min(pdf.numPages, 60); p++){
     const page = await pdf.getPage(p), tc = await page.getTextContent();
     const rows = new Map();
     tc.items.forEach(it => { const y = Math.round(it.transform[5]); const r = rows.get(y) || []; r.push({x: it.transform[4], s: it.str}); rows.set(y, r); });
@@ -1039,9 +1059,490 @@ function firstSubject(kind){
   return null;
 }
 
+/* =====================================================================
+   A SAMPLE DOCUMENT AS THE FORMAT — "read this report and prepare the
+   exact report for K Kavitha".
+
+   A file attached in the chat (PDF, Word, text, Excel, CSV), or one kept
+   earlier, is read for its structure: its headings in order, each one's
+   table columns, its "Name: value" lines. Each heading is matched to what
+   BOSS knows — the family, income, expenses, assets, loans, net worth,
+   insurance and cover, goals, portfolio, SIPs, allocation against the risk
+   profile, recommendations, a summary — and the report is prepared for the
+   person asked, from their own records, in the sample's order and with the
+   sample's own column headings. Written paragraphs about the sample's own
+   client are never copied into somebody else's report; a part BOSS has no
+   data for says so. The format is saved as a private template, so the next
+   time a name alone is enough.
+   ===================================================================== */
+
+/* ---- the family and the financial plan behind a client ---- */
+function familyIds(id){
+  const all = scoped('clients'); const c = all.find(x => x.id === id); if(!c) return [id];
+  const head = c.familyHeadLookup && all.some(x => x.id === c.familyHeadLookup) ? c.familyHeadLookup : c.id;
+  const ids = all.filter(x => x.id === head || x.familyHeadLookup === head).map(x => x.id);
+  if(ids.indexOf(id) < 0) ids.push(id);
+  return ids;
+}
+function subjIds(subject){ return subject && subject.kind === 'client' ? (subject.ids || [subject.id]) : null; }
+function familyClients(subject){ const ids = subjIds(subject) || []; return scoped('clients').filter(c => ids.indexOf(c.id) >= 0); }
+const annualOf = (amt, mode) => { const m = String(mode || 'Monthly').toLowerCase(); return N(amt) * (/quart/.test(m) ? 4 : /half|semi/.test(m) ? 2 : /year|annual|p\.?a/.test(m) ? 1 : /week/.test(m) ? 52 : 12); };
+/* The plan's inputs on the client (or the lead it came from): record.formData[type], dotted keys. */
+function planOf(c){
+  const pick = r => {
+    const fd = r && r.formData && typeof r.formData === 'object' ? r.formData : null; if(!fd) return null;
+    const rounds = Array.isArray(r.planRounds) ? r.planRounds : [];
+    const type = (rounds.length && rounds[rounds.length - 1].type) || Object.keys(fd)[0];
+    return fd[type] || fd[Object.keys(fd)[0]] || null;
+  };
+  const lead = c.convertedFromLeadId ? (DB.leads || []).find(l => l && l.id === c.convertedFromLeadId) : null;
+  const held = pick(c) || pick(lead); if(!held) return null;
+  const rows = {};
+  Object.keys(held).forEach(k => {
+    const m = /^(expenses|loans|income|aspGoals|family|taxes|otherLiab|finAssets\.\w+|nonFin\.\w+)\.(\d+)\.(\w+)$/.exec(k); if(!m) return;
+    ((rows[m[1]] = rows[m[1]] || [])[+m[2]] = rows[m[1]][+m[2]] || {})[m[3]] = held[k];
+  });
+  const list = k => (rows[k] || []).filter(Boolean);
+  const ASSET = {bank: 'Bank & cash', small: 'Small savings (PPF, NSC, FD)', other: 'Other financial assets', inv: 'Property & other assets', gold: 'Gold', re: 'Real estate'};
+  const assets = [];
+  Object.keys(rows).filter(k => /^(finAssets|nonFin)\./.test(k)).forEach(k => {
+    const sub = k.split('.')[1];
+    list(k).forEach(r => { const v = N(r.value || r.amt || r.cv); if(v) assets.push({clientId: c.id, category: ASSET[sub] || sub, item: r.desc || r.type || ASSET[sub] || sub, value: v}); });
+  });
+  return {
+    clientId: c.id,
+    income: list('income').map(r => ({clientId: c.id, source: r.desc || r.type || 'Income', annual: N(r.gross)})).filter(r => r.annual),
+    expenses: list('expenses').map(r => ({clientId: c.id, item: r.desc || r.type || 'Expense', mode: r.mode || 'Monthly', amount: N(r.amt)})).filter(r => r.amount),
+    loans: list('loans').concat(list('otherLiab')).map(r => ({clientId: c.id, type: r.type || r.desc || 'Loan', outstanding: N(r.out || r.value || r.amt), emi: N(r.emi), rate: N(r.rate), months: N(r.months)})).filter(r => r.outstanding || r.emi),
+    dependents: list('family').map(r => ({clientId: c.id, name: r.name || r.fname || r.firstName || '', relation: r.relation || '', dob: r.dob || '', occupation: r.occupation || r.profession || ''})).filter(r => r.name || r.relation),
+    goals: list('aspGoals').map(r => ({clientId: c.id, name: r.desc || r.type || 'Goal', target: N(r.pv || r.fv || r.amount), targetDate: r.year ? String(r.year) : '', fromPlan: true})),
+    assets,
+  };
+}
+function plans(subject){ return familyClients(subject).map(planOf).filter(Boolean); }
+const flat = (arr, k) => [].concat(...arr.map(p => p[k] || []));
+/* The policy's three classes (liquid and cash funds are debt), plus hybrid and other as held. */
+function policyClass(k){ const s = String(k || '').toLowerCase(); return /equit|elss|index/.test(s) ? 'Equity' : /gold|silver|commodit/.test(s) ? 'Gold' : /debt|liquid|cash|bond|gilt|money|overnight|credit|duration/.test(s) ? 'Debt' : /hybrid|balanced|multi.?asset|arbitrage/.test(s) ? 'Hybrid' : 'Other'; }
+function profileKey(p){ const s = String(p || '').toLowerCase(); return /conserv|low|defens/.test(s) ? 'Conservative' : /aggress|high|growth/.test(s) ? 'Aggressive' : /moder|balanc|medium/.test(s) ? 'Moderate' : ''; }
+/* Every figure a plan-style report needs, calculated once per report — never by a model. */
+function finFacts(subject){
+  const cs = familyClients(subject), ps = plans(subject);
+  const self = cs.find(c => c.id === (subject && subject.id)) || cs[0] || {};
+  const hold = SOURCES.holdings.rows(subject);
+  const aum = hold.reduce((s, p) => s + N(p.current), 0), invested = hold.reduce((s, p) => s + N(p.invested), 0);
+  const byClass = {}, byPolicy = {};
+  hold.forEach(p => { const k = p.cls || 'Other'; byClass[k] = (byClass[k] || 0) + N(p.current); const q = policyClass(k); byPolicy[q] = (byPolicy[q] || 0) + N(p.current); });
+  const other = flat(ps, 'assets'), otherTotal = other.reduce((s, a) => s + a.value, 0);
+  const bank = other.filter(a => /bank|cash/i.test(a.category)).reduce((s, a) => s + a.value, 0);
+  const loans = flat(ps, 'loans');
+  const liabilities = loans.reduce((s, l) => s + l.outstanding, 0), emiM = loans.reduce((s, l) => s + l.emi, 0);
+  let income = cs.reduce((s, c) => s + N(c.annualIncome), 0);
+  if(!income) income = flat(ps, 'income').reduce((s, r) => s + r.annual, 0);
+  const expenses = flat(ps, 'expenses').reduce((s, e) => s + annualOf(e.amount, e.mode), 0);
+  const ins = SOURCES.insurance.rows(subject).filter(p => !/laps|surrend|matur|cancel|clos/i.test(p.status || ''));
+  const kind = p => String((p.insCategory || '') + ' ' + (p.insLifeType || '') + ' ' + (p.insHealthType || '')).toLowerCase();
+  const life = ins.filter(p => /life|term|endow|ulip/.test(kind(p))).reduce((s, p) => s + N(p.insSumAssured), 0);
+  const health = ins.filter(p => /health|medi/.test(kind(p))).reduce((s, p) => s + N(p.insSumAssured), 0);
+  const sip = SOURCES.sips.rows(subject).filter(s => !/cancel|stop|ceas|clos|termin/i.test(s.status || '')).reduce((s, x) => s + N(x.amount || x.monthlyAmount), 0);
+  const profile = self.riskProfile || self.iseqCategory || (cs.find(c => c.riskProfile) || {}).riskProfile || '';
+  const pk = profileKey(profile), tgt = pk && typeof LEXI_TARGET !== 'undefined' ? LEXI_TARGET[pk] : null;
+  const share = k => aum ? Math.round(1000 * (byPolicy[k] || 0) / aum) / 10 : 0;
+  const surplus = income ? income - expenses - emiM * 12 : null;
+  const out = {members: cs.length, aum, invested, byClass, byPolicy, otherTotal, bank, liabilities, emiM, income, expenses, life, health, sip, profile, pk, tgt,
+    totalAssets: aum + otherTotal, networth: aum + otherTotal - liabilities, surplus,
+    savingsRate: income && surplus != null ? Math.round(1000 * surplus / income) / 10 : null,
+    emergencyMonths: expenses ? Math.round(10 * bank / (expenses / 12)) / 10 : null,
+    lifeNeed: income ? income * 10 + liabilities : null, healthNeed: Math.max(500000, cs.length * 500000),
+    equity: share('Equity'), debt: share('Debt'), gold: share('Gold'), self};
+  out.lifeGap = out.lifeNeed == null ? null : Math.max(0, out.lifeNeed - life);
+  out.healthGap = Math.max(0, out.healthNeed - health);
+  return out;
+}
+/* Draft recommendations from the policy rules, for the advisor to review. */
+function adviceOf(subject){
+  const f = finFacts(subject), out = [];
+  const add = (area, text, priority) => out.push({n: out.length + 1, area, text, priority});
+  if(!f.profile) add('Risk profile', 'No risk profile is recorded. Complete the risk profile before any investment advice.', 'High');
+  if(f.expenses && f.emergencyMonths != null && f.emergencyMonths < 6) add('Emergency fund', 'Keep 6 months of expenses (' + fmtMoney(f.expenses / 2) + ') in liquid funds or savings; ' + fmtMoney(f.bank) + ' is held now.', 'High');
+  if(f.lifeGap) add('Life cover', 'Life cover is ' + fmtMoney(f.life) + ' against about ' + fmtMoney(f.lifeNeed) + ' needed (10× income plus loans): add a term plan of about ' + fmtMoney(f.lifeGap) + '.', 'High');
+  if(f.healthGap) add('Health cover', 'Health cover is ' + fmtMoney(f.health) + ' for ' + f.members + ' member(s): take it to at least ' + fmtMoney(f.healthNeed) + ' (a family floater or a super top-up).', 'High');
+  if(f.income && f.emiM * 12 > f.income * 0.4) add('Loans', 'EMIs take ' + Math.round(100 * f.emiM * 12 / f.income) + '% of income, above 40%: prepay the costliest loan first.', 'Medium');
+  if(f.tgt && f.aum){
+    const lo = f.tgt.eq[0], hi = f.tgt.eq[1], t = f.tgt.mix[0];
+    if(f.equity > hi) add('Asset allocation', 'Equity is ' + f.equity + '%, above the ' + f.pk + ' limit of ' + hi + '%: move about ' + fmtMoney(f.aum * (f.equity - t) / 100) + ' from equity to debt.', 'High');
+    else if(f.equity < lo) add('Asset allocation', 'Equity is ' + f.equity + '%, below the ' + f.pk + ' range (' + lo + '–' + hi + '%): add about ' + fmtMoney(f.aum * (t - f.equity) / 100) + ' to equity, staggered through STPs.', 'Medium');
+  }
+  const goals = SOURCES.goals.rows(subject);
+  if(goals.length && !f.sip) add('Goals', goals.length + ' goal(s) recorded and no running SIP: start SIPs matched to each goal’s horizon.', 'Medium');
+  if(f.surplus != null && f.surplus > 0 && f.sip * 12 < f.surplus * 0.5) add('Savings', 'About ' + fmtMoney(f.surplus / 12) + ' a month is left after expenses and EMIs; ' + fmtMoney(f.sip) + ' goes into SIPs. Put more of the surplus to work.', 'Medium');
+  if(!out.length) add('Review', 'No gap found under the policy rules on the records held. Review the plan once a year or on a life event.', 'Low');
+  return out.map(x => Object.assign(x, {status: 'Draft — for the advisor to review'}));
+}
+
+/* ---- the sources a plan-style report reads (they appear in "Data RIA AI uses" too) ---- */
+Object.assign(SOURCES, {
+  family: {label: 'Family members', perm: 'CMS', date: null,
+    rows(subject){
+      const cs = familyClients(subject), head = (cs.find(c => !c.familyHeadLookup || c.familyHeadLookup === c.id) || cs[0] || {}).id;
+      const out = cs.map(c => ({_c: c, name: cName(c.id), relation: c.id === head ? 'Self (head)' : (c.relationshipWithFamilyHead || 'Member'),
+        dob: typeof riaDob === 'function' ? riaDob(c) : (c.dob || ''), occupation: c.occupation || c.profession || '', pan: c.pan || c.panNumber || '', risk: c.riskProfile || ''}));
+      const names = new Set(out.map(r => norm(r.name)));
+      flat(plans(subject), 'dependents').forEach(d => { if(d.name && names.has(norm(d.name))) return; out.push(d); });
+      return out;
+    },
+    fields: {
+      name: F('Name', r => r.name || '', 'text', ['member', 'family member', 'member name', 'name of member']),
+      relation: F('Relationship', r => r.relation || '', 'text', ['relation', 'relationship with head']),
+      dob: F('Date of Birth', r => fmtDay(r.dob), 'date', ['dob', 'birth date']),
+      age: F('Age', r => { const a = r.dob && typeof calcAge === 'function' ? calcAge(r.dob) : null; return a == null ? '' : a; }, 'num', ['age years']),
+      occupation: F('Occupation', r => r.occupation || '', 'text', ['profession', 'work']),
+      pan: F('PAN', r => maskPan(r.pan), 'text', ['pan no']),
+      risk: F('Risk Profile', r => r.risk || '', 'text', ['risk']),
+    }},
+  income: {label: 'Income (financial plan)', perm: 'CMS', date: null,
+    rows(subject){
+      const rows = flat(plans(subject), 'income');
+      if(rows.length) return rows;
+      return familyClients(subject).filter(c => N(c.annualIncome)).map(c => ({clientId: c.id, source: 'Annual income', annual: N(c.annualIncome)}));
+    },
+    fields: {
+      member: F('Member', r => cName(r.clientId), 'text', ['earning member', 'name']),
+      source: F('Source', r => r.source, 'text', ['income source', 'particulars', 'description', 'income head']),
+      monthly: F('Monthly', r => Math.round(r.annual / 12), 'money', ['per month', 'monthly income', 'monthly amount']),
+      annual: F('Annual Income', r => r.annual, 'money', ['annual', 'yearly', 'per annum', 'amount', 'gross income', 'income']),
+    }},
+  expenses: {label: 'Expenses (financial plan)', perm: 'CMS', date: null,
+    rows(subject){ return flat(plans(subject), 'expenses'); },
+    fields: {
+      item: F('Expense', r => r.item, 'text', ['particulars', 'description', 'expense head', 'item', 'head']),
+      frequency: F('Frequency', r => r.mode, 'text', ['mode', 'periodicity']),
+      amount: F('Amount', r => r.amount, 'money', ['value']),
+      monthly: F('Monthly', r => Math.round(annualOf(r.amount, r.mode) / 12), 'money', ['per month', 'monthly expense']),
+      annual: F('Annual', r => annualOf(r.amount, r.mode), 'money', ['yearly', 'per annum', 'annual expense']),
+    }},
+  loans: {label: 'Loans and liabilities (financial plan)', perm: 'CMS', date: null,
+    rows(subject){ return flat(plans(subject), 'loans'); },
+    fields: {
+      type: F('Loan', r => r.type, 'text', ['loan type', 'liability', 'type', 'particulars']),
+      outstanding: F('Outstanding', r => r.outstanding, 'money', ['balance', 'outstanding amount', 'principal outstanding', 'amount']),
+      emi: F('EMI', r => r.emi, 'money', ['monthly emi', 'instalment']),
+      rate: F('Interest Rate %', r => r.rate || '', 'pct', ['rate', 'roi', 'interest']),
+      tenure: F('Months Left', r => r.months || '', 'num', ['tenure', 'balance tenure', 'remaining tenure']),
+    }},
+  assets: {label: 'Assets (portfolio and plan)', perm: 'CMS', date: null,
+    rows(subject){
+      const f = finFacts(subject), out = [];
+      Object.keys(f.byClass).forEach(k => out.push({category: 'Mutual funds & investments', item: k, value: f.byClass[k]}));
+      flat(plans(subject), 'assets').forEach(a => out.push(a));
+      const tot = out.reduce((s, a) => s + a.value, 0) || 1;
+      return out.map(a => Object.assign({share: Math.round(1000 * a.value / tot) / 10}, a));
+    },
+    fields: {
+      category: F('Category', r => r.category, 'text', ['asset class', 'asset category', 'type']),
+      item: F('Asset', r => r.item, 'text', ['particulars', 'description', 'asset', 'investment']),
+      owner: F('Held by', r => r.clientId ? cName(r.clientId) : 'Family', 'text', ['owner', 'holder', 'member']),
+      value: F('Value', r => r.value, 'money', ['current value', 'market value', 'amount', 'present value']),
+      share: F('Share %', r => r.share, 'pct', ['share', 'weight', '% of total', 'percentage']),
+    }},
+  allocation: {label: 'Asset allocation against the risk profile', perm: 'CMS', date: null,
+    rows(subject){
+      const f = finFacts(subject), t = f.tgt ? {Equity: f.tgt.mix[0], Debt: f.tgt.mix[1], Gold: f.tgt.mix[2]} : {};
+      const keys = Array.from(new Set(['Equity', 'Debt', 'Gold'].concat(Object.keys(f.byPolicy))));
+      return keys.map(k => { const v = f.byPolicy[k] || 0, sh = f.aum ? Math.round(1000 * v / f.aum) / 10 : 0;
+        return {assetClass: k, value: v, share: sh, target: t[k] == null ? '' : t[k], drift: t[k] == null ? '' : Math.round(10 * (sh - t[k])) / 10}; });
+    },
+    fields: {
+      assetClass: F('Asset Class', r => r.assetClass, 'text', ['asset', 'class', 'category']),
+      value: F('Current Value', r => r.value, 'money', ['value', 'amount']),
+      share: F('Current %', r => r.share, 'pct', ['current allocation', 'actual', 'actual %', 'present']),
+      target: F('Target %', r => r.target, 'pct', ['target', 'recommended', 'ideal', 'recommended allocation', 'model']),
+      drift: F('Difference', r => r.drift, 'pct', ['drift', 'gap', 'deviation']),
+    }},
+  networth: {label: 'Net worth, cash flow and cover (calculated)', perm: 'CMS', one: true, date: null,
+    rows(subject){ return [finFacts(subject)]; },
+    fields: {
+      totalAssets: F('Total Assets', f => f.totalAssets, 'money', ['assets', 'total assets']),
+      investments: F('Investments (AUM)', f => f.aum, 'money', ['investments', 'aum', 'portfolio value']),
+      liabilities: F('Total Liabilities', f => f.liabilities, 'money', ['liabilities', 'loans', 'debts']),
+      networth: F('Net Worth', f => f.networth, 'money', ['net worth', 'networth']),
+      income: F('Annual Income', f => f.income || '', 'money', ['income', 'gross income']),
+      expenses: F('Annual Expenses', f => f.expenses || '', 'money', ['expenses', 'household expenses']),
+      emi: F('Annual EMIs', f => f.emiM ? f.emiM * 12 : '', 'money', ['emi', 'loan repayments']),
+      surplus: F('Annual Surplus', f => f.surplus == null ? '' : f.surplus, 'money', ['surplus', 'savings', 'investible surplus']),
+      savingsRate: F('Savings Rate', f => f.savingsRate == null ? '' : f.savingsRate, 'pct', ['savings ratio']),
+      emergencyMonths: F('Emergency Fund (months of expenses)', f => f.emergencyMonths == null ? '' : f.emergencyMonths, 'num', ['emergency fund', 'contingency']),
+      monthlySip: F('Monthly SIP', f => f.sip, 'money', ['sip']),
+      lifeCover: F('Life Cover Held', f => f.life, 'money', ['life cover', 'life insurance']),
+      lifeNeed: F('Life Cover Needed', f => f.lifeNeed == null ? '' : f.lifeNeed, 'money', ['required cover', 'human life value', 'hlv']),
+      lifeGap: F('Life Cover Gap', f => f.lifeGap == null ? '' : f.lifeGap, 'money', ['shortfall', 'gap']),
+      healthCover: F('Health Cover Held', f => f.health, 'money', ['health cover', 'mediclaim']),
+      healthNeed: F('Health Cover Suggested', f => f.healthNeed, 'money', ['required health cover']),
+    }},
+  riskprofile: {label: 'Risk profile', perm: 'CMS', one: true, date: null,
+    rows(subject){ const c = (finFacts(subject).self) || null; return c && c.id ? [c] : []; },
+    fields: {
+      profile: F('Risk Profile', c => c.riskProfile || c.iseqCategory || 'Not recorded', 'text', ['risk category', 'risk appetite', 'risk tolerance']),
+      score: F('Risk Score (ISEQ)', c => c.iseqScore || '', 'num', ['score', 'iseq score']),
+      profiledOn: F('Profiled On', c => fmtDay(c.iseqProfileDate), 'date', ['date', 'assessment date']),
+      fq: F('Financial Quotient', c => [c.fqScore, c.fqCategory].filter(Boolean).join(' · '), 'text', ['fq', 'fq score']),
+      equityRange: F('Equity Allowed', c => { const k = profileKey(c.riskProfile || c.iseqCategory); const t = k && typeof LEXI_TARGET !== 'undefined' ? LEXI_TARGET[k] : null; return t ? t.eq[0] + '–' + t.eq[1] + '% (strategic ' + t.mix[0] + '%)' : ''; }, 'text', ['equity range', 'equity limit']),
+    }},
+  advice: {label: 'Recommendations (drafts from the policy rules)', perm: 'CMS', date: null,
+    rows(subject){ return adviceOf(subject); },
+    fields: {
+      n: F('#', r => r.n, 'num', ['no', 'sr', 'sr no', 's no']),
+      area: F('Area', r => r.area, 'text', ['category', 'head', 'topic', 'goal']),
+      text: F('Recommendation', r => r.text, 'text', ['action', 'suggestion', 'what to do', 'details', 'recommended action', 'observation']),
+      priority: F('Priority', r => r.priority, 'text', ['urgency', 'importance']),
+      status: F('Status', r => r.status, 'text', []),
+    }},
+});
+
+/* ---- reading the sample: lines (with their size when the file says it), cells, headings ---- */
+async function pdfLines(buf, maxPages){
+  await pdfLib();
+  const pdf = await window.pdfjsLib.getDocument({data: new Uint8Array(buf)}).promise;
+  const out = [];
+  for(let p = 1; p <= Math.min(pdf.numPages, maxPages || 60); p++){
+    const page = await pdf.getPage(p), tc = await page.getTextContent();
+    const rows = [];
+    tc.items.forEach(it => {
+      if(!String(it.str || '').trim()) return;
+      const y = it.transform[5], size = Math.abs(it.transform[3]) || it.height || 10;
+      let r = rows.find(x => Math.abs(x.y - y) <= Math.max(2, size * 0.3));
+      if(!r){ r = {y, items: []}; rows.push(r); }
+      r.items.push({x: it.transform[4], w: it.width || 0, s: it.str, size, bold: /bold|black|heavy/i.test(it.fontName || '')});
+    });
+    rows.sort((a, b) => b.y - a.y).forEach(r => {
+      const its = r.items.sort((a, b) => a.x - b.x);
+      const cells = []; let cur = '', end = null;
+      its.forEach(it => { const gap = end == null ? 0 : it.x - end; if(end != null && gap > it.size * 1.5){ cells.push(cur.trim()); cur = ''; } cur += (cur && gap > it.size * 0.15 && !/\s$/.test(cur) ? ' ' : '') + it.s; end = it.x + it.w; });
+      if(cur.trim()) cells.push(cur.trim());
+      out.push({t: cells.join('   '), cells, size: Math.max(...its.map(i => i.size)), bold: its.every(i => i.bold), page: p});
+    });
+  }
+  return {lines: out, pages: pdf.numPages};
+}
+async function docxLines(buf){
+  const zip = await zipRead(buf);
+  const doc = new DOMParser().parseFromString(await zipEntryText(zip, 'word/document.xml'), 'application/xml');
+  const body = doc.getElementsByTagName('w:body')[0] || doc.documentElement, out = [];
+  const tx = el => Array.from(el.getElementsByTagName('w:t')).map(x => x.textContent).join('');
+  Array.from(body.childNodes).forEach(n => {
+    if(n.nodeName === 'w:p'){
+      const s = tx(n).trim(); if(!s) return;
+      const st = n.getElementsByTagName('w:pStyle')[0], style = st ? st.getAttribute('w:val') || '' : '';
+      out.push({t: s, cells: [s], heading: /heading|title/i.test(style), bold: n.getElementsByTagName('w:b').length > 0 && s.length < 80});
+    }
+    if(n.nodeName === 'w:tbl') Array.from(n.getElementsByTagName('w:tr')).forEach(tr => { const cells = Array.from(tr.getElementsByTagName('w:tc')).map(tx).map(x => x.trim()); if(cells.some(Boolean)) out.push({t: cells.join('   '), cells}); });
+  });
+  return {lines: out};
+}
+const cellsOf = l => (l.cells && l.cells.length ? l.cells : String(l.t).split(/\t|\s{3,}|\s*\|\s*/)).map(x => x.trim()).filter(Boolean);
+/* What a heading is about. The first that fits wins, so the narrower ones come first. */
+const TOPICS = [
+  ['disclaimer', /\b(disclaimer|disclosures?|important (information|notice|notes)|terms (and|&) conditions|declaration)\b/],
+  ['assumptions', /\b(assumptions?|methodology|basis of (calculation|projection)|inflation)\b/],
+  ['recommendations', /\b(recommend\w*|action (plan|points|items)|suggest\w*|next steps|way forward|road ?map|advice|our advice|to do)\b/],
+  ['summary', /\b(executive summary|summary|overview|snapshot|at a glance|highlights|key (figures|findings|observations)|dashboard)\b/],
+  ['risk', /\b(risk (profile|profiling|appetite|tolerance|assessment|capacity)|iseq|investor profile)\b/],
+  ['allocation', /\b(asset allocation|allocation|asset mix|portfolio mix)\b/],
+  ['networth', /\b(net ?worth|balance sheet|wealth summary)\b/],
+  ['cashflow', /\b(cash ?flows?|surplus|savings (rate|ratio|potential)|income (and|vs|&) expen\w*|budget analysis)\b/],
+  ['insurance', /\b(insurance|protection|life cover|term (plan|insurance)|health cover|mediclaim|risk cover|cover analysis)\b/],
+  ['liabilities', /\b(liabilit\w*|loans?|debts?|borrowings?|emis?)\b/],
+  ['expenses', /\b(expen\w*|spending|outflows?|household budget)\b/],
+  ['income', /\b(income|earnings|salary|inflows?)\b/],
+  ['goals', /\b(goals?|objectives?|aspirations?|children'?s? (education|marriage)|retirement (plan\w*|corpus|goal))\b/],
+  ['sip', /\b(sips?|systematic investment)\b/],
+  ['portfolio', /\b(portfolio|holdings?|mutual funds?|schemes?|existing investments?|current investments?|investment details)\b/],
+  ['assets', /\b(assets?|investments? summary|what you own)\b/],
+  ['family', /\b(family|household|dependents?|members?)\b/],
+  ['personal', /\b(personal (details|information|profile)|client (details|profile|information)|investor details|about (you|the client)|kyc|profile)\b/],
+  ['tax', /\b(tax\w*|80c|capital gains)\b/],
+];
+function topicOf(title){ const t = norm(title); const hit = TOPICS.find(([, re]) => re.test(t)); return hit ? hit[0] : null; }
+function headingOf(l, median){
+  const raw = String(l.t || '').replace(/\s{2,}/g, ' ').trim();
+  if(raw.length < 3 || raw.length > 80) return null;
+  if(/\d[\d,]{3,}|₹|rs\.?\s*\d/i.test(raw)) return null;                 // an amount: a table row, not a heading
+  const num = /^(?:section\s+|part\s+)?(\d{1,2}(?:\.\d{1,2})*|[IVX]{1,4}|[A-H])[.)]?\s+(.+)$/i.exec(raw);
+  const body = (num && /^[A-Za-z]/.test(num[2]) ? num[2] : raw).replace(/[:\-–—]+$/, '').trim();
+  const words = body.split(' ').length;
+  if(words > 10 || /[.,;]$/.test(body)) return null;
+  const big = l.size && median && l.size >= median * 1.18;
+  const caps = /[A-Z]{3}/.test(body) && body === body.toUpperCase();
+  const topic = topicOf(body);
+  if(l.heading || big || (l.bold && words <= 8) || (num && /^[A-Z]/.test(body) && words <= 8) || caps || (topic && words <= 5 && /^[A-Z]/.test(body))) return {title: body, topic};
+  return null;
+}
+/* The words of a file name that name the report, kept; the rest (the sample's own client) dropped. */
+const REPORT_WORDS = /^(financial|finance|plan|planning|report|portfolio|statement|review|summary|family|analysis|wealth|investment|investments|insurance|goal|goals|retirement|tax|valuation|holding|holdings|cash|flow|net|worth|mis|business|performance|branch|rm|partner|monthly|quarterly|annual|yearly|risk|profile|advisory|proposal|health|check|comprehensive|personal|client|sip|mutual|fund|funds|assessment|blueprint|roadmap|of|and|the|for)$/i;
+function nameFrom(file){
+  const base = String(file || '').replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const kept = base.split(' ').filter(w => REPORT_WORDS.test(w) && !/^(of|and|the|for)$/i.test(w));
+  return {name: kept.length ? kept.map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ') : (base || 'Report from a sample'),
+    others: base.split(' ').filter(w => !REPORT_WORDS.test(w) && w.length >= 3 && !/^\d+$/.test(w))};
+}
+const DISCLAIMER = 'This report is prepared for {{subject}} from the records held in BOSS on {{date}}. Mutual fund investments are subject to market risks; read all scheme-related documents carefully. Past performance does not guarantee future returns. The recommendations are drafts for the advisor’s review — they become advice only when the advisor approves and shares them.';
+const ASSUMPTIONS = 'Figures are the latest in BOSS: holdings at their last valuation, income, expenses, loans and assets as entered in the financial plan, and insurance as recorded. Life cover needed is taken as 10× annual income plus outstanding loans; health cover suggested is ₹5 lakh per member; the emergency fund is 6 months of expenses; the allocation target is the firm’s policy for the client’s risk profile.';
+/* One heading of the sample -> the sections BOSS prepares for it (a client report). */
+function recipe(topic, title, cols, tables){
+  const table = (source, fields, extra) => {
+    let use = cols && cols.length >= 2 ? cols : null;
+    if(!use && tables && tables.length){
+      const best = tables.map(tb => ({tb, n: (tb.headers || []).filter(h => matchField(h, source)).length})).sort((a, b) => b.n - a.n)[0];
+      if(best && best.n >= 2) use = best.tb.headers;
+    }
+    if(use){
+      const fs = [], labels = {}, ex = [];
+      use.forEach(h => { const m = matchField(h, source); if(m && fs.indexOf(m.field) < 0){ fs.push(m.field); labels[m.field] = h; } else if(!m && !/^(s\.?\s?no|sr\.?\s?no|#|no\.?)$/i.test(h)) ex.push({label: h}); });
+      if(fs.length >= 2) return Object.assign({type: 'table', title, source, fields: fs, labels, extra: ex}, extra || {});
+    }
+    return Object.assign({type: 'table', title, source, fields}, extra || {});
+  };
+  const kv = (source, fields, t) => ({type: 'profile', title: t || title, source, fields});
+  switch(topic){
+    case 'personal': return [kv('profile', ['name', 'id', 'pan', 'dob', 'age', 'mobile', 'email', 'city', 'branch', 'rm', 'risk'])];
+    case 'family': return [table('family', ['name', 'relation', 'dob', 'age', 'occupation'])];
+    case 'income': return [table('income', ['member', 'source', 'monthly', 'annual'])];
+    case 'expenses': return [table('expenses', ['item', 'frequency', 'monthly', 'annual'])];
+    case 'cashflow': return [kv('networth', ['income', 'expenses', 'emi', 'surplus', 'savingsRate', 'monthlySip'])];
+    case 'assets': return [table('assets', ['category', 'item', 'owner', 'value', 'share'])];
+    case 'liabilities': return [table('loans', ['type', 'outstanding', 'emi', 'rate', 'tenure'])];
+    case 'networth': return [kv('networth', ['totalAssets', 'investments', 'liabilities', 'networth']), {type: 'chart', title: 'What the assets are', source: 'assets', groupBy: 'item', sum: 'value'}];
+    case 'insurance': return [table('insurance', ['client', 'company', 'plan', 'category', 'sumAssured', 'premium', 'status']), kv('networth', ['lifeCover', 'lifeNeed', 'lifeGap', 'healthCover', 'healthNeed'], 'Cover — held and needed')];
+    case 'goals': return [table('goals', ['client', 'goal', 'target', 'targetDate', 'priority'])];
+    case 'portfolio': return [table('holdings', ['client', 'scheme', 'assetClass', 'invested', 'current', 'gain', 'xirr'], {sort: {field: 'current', dir: 'desc'}}), {type: 'chart', title: 'By asset class', source: 'holdings', groupBy: 'assetClass', sum: 'current'}];
+    case 'sip': return [table('sips', ['client', 'scheme', 'amount', 'frequency', 'start', 'status'])];
+    case 'allocation': return [table('allocation', ['assetClass', 'value', 'share', 'target', 'drift'])];
+    case 'risk': return [kv('riskprofile', ['profile', 'score', 'profiledOn', 'fq', 'equityRange'])];
+    case 'recommendations': return [table('advice', ['n', 'area', 'text', 'priority'])];
+    case 'summary': return [{type: 'kpis', title, items: [{label: 'Net worth', source: 'networth', agg: 'sum', field: 'networth'}, {label: 'Total assets', source: 'networth', agg: 'sum', field: 'totalAssets'},
+      {label: 'Liabilities', source: 'networth', agg: 'sum', field: 'liabilities'}, {label: 'Investments (AUM)', source: 'networth', agg: 'sum', field: 'investments'},
+      {label: 'Monthly SIP', source: 'networth', agg: 'sum', field: 'monthlySip'}, {label: 'Annual surplus', source: 'networth', agg: 'sum', field: 'surplus'}]}];
+    case 'disclaimer': return [{type: 'text', title, text: DISCLAIMER}];
+    case 'assumptions': return [{type: 'text', title, text: ASSUMPTIONS}];
+    case 'tax': return [{type: 'note', title, text: 'Tax details are not recorded in BOSS, so this part of the sample is not prepared.'}];
+  }
+  return [];
+}
+/* The sample, read: its sections in order, each matched to BOSS. */
+function fromLines(lines, tables, fileName){
+  const nm = nameFrom(fileName);
+  const count = {};
+  lines.forEach(l => { const k = norm(l.t); if(k) count[k] = (count[k] || 0) + 1; });
+  const pageish = Math.max(3, ...lines.map(l => l.page || 0));
+  lines = lines.filter(l => { const k = norm(l.t); return k && !/^(page )?\d+( of \d+)?$/.test(k) && !(count[k] >= 3 && count[k] >= pageish * 0.6 && k.split(' ').length <= 10); });
+  const sizes = lines.map(l => l.size).filter(Boolean).sort((a, b) => a - b), median = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 0;
+  const parts = []; let cur = {title: '', topic: null, lines: []};
+  lines.forEach(l => { const h = headingOf(l, median); if(h){ if(cur.title || cur.lines.length) parts.push(cur); cur = {title: h.title, topic: h.topic, lines: []}; } else cur.lines.push(l); });
+  if(cur.title || cur.lines.length) parts.push(cur);
+  const text = lines.map(l => l.t).join(' ');
+  const kind = guessKind(text + ' ' + fileName);
+  const family = /\bfamily\b/i.test(fileName) || (text.match(/\bfamily\b/gi) || []).length >= 3;
+  /* The sample's client is not the person asked for: their name in a heading becomes the new name. */
+  const owner = nm.others.map(w => w.toLowerCase());
+  const own = t => owner.reduce((s, w) => s.replace(new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'ig'), '{{subject}}'), t).replace(/(\{\{subject\}\}[\s']*s?\s*){2,}/g, '{{subject}} ');
+  const out = [], seen = new Set(), notCopied = [];
+  if(kind === 'client') out.push({type: 'profile', title: 'Prepared for', source: 'profile', fields: ['name', 'id', 'age', 'city', 'branch', 'rm', 'risk']});
+  let matched = 0;
+  parts.forEach((p, i) => {
+    const title = own(p.title || (i ? '' : nm.name));
+    const grid = p.lines.map(cellsOf);
+    const header = grid.find(r => r.length >= 2 && r.filter(c => !/^[\d.,₹%\-\s()]+$/.test(c)).length >= Math.ceil(r.length * 0.6)) || null;
+    if(kind === 'client' && p.topic){
+      if(seen.has(p.topic)) return;
+      seen.add(p.topic);
+      const secs = recipe(p.topic, title, header, tables);
+      if(secs.length){ out.push(...secs); matched++; return; }
+    }
+    const found = gridSections(grid, title).filter(s => !(s.type === 'profile' && out.some(o => o.type === 'profile' && o.source === s.source && o.title === s.title)));
+    if(found.length){ found.forEach(s => { if(!s.title) s.title = title; s.title = own(s.title); }); out.push(...found); matched++; return; }
+    const words = p.lines.reduce((s, l) => s + String(l.t).split(/\s+/).length, 0);
+    if(i === 0 && kind === 'client' && p.lines.length <= 4) return;       // the cover: "Prepared for" stands for it
+    if(p.title && words >= 8){ notCopied.push(p.title); out.push({type: 'note', title, text: 'Written text in the sample about its own client. It is not copied into this report; BOSS keeps no data for it.'}); }
+  });
+  /* A plan-style report always ends with what to do and the disclaimer, as samples do. */
+  if(kind === 'client' && seen.size >= 3){
+    if(!seen.has('recommendations')) out.push(...recipe('recommendations', 'Recommendations', null, tables));
+    if(!seen.has('disclaimer')) out.push(...recipe('disclaimer', 'Disclaimer', null, tables));
+  }
+  return {name: nm.name, kind, family, sections: out, matched, notCopied, headings: parts.filter(p => p.title).map(p => p.title)};
+}
+/* ---- the files attached in this page, kept so they can be read as a format ---- */
+const KEPT = [];
+function keepFile(file, id){
+  if(!file) return;
+  const conv = (typeof ai !== 'undefined' && ai.conv) || 0;
+  const k = KEPT.find(x => x.file === file);
+  if(k){ if(id) k.id = id; k.conv = conv; return; }
+  KEPT.push({file, id: id || '', name: file.name, conv, at: Date.now()});
+  if(KEPT.length > 12) KEPT.shift();
+}
+function docInPlay(){
+  const conv = (typeof ai !== 'undefined' && ai.conv) || 0;
+  const S = typeof riaState === 'function' ? riaState() : null, sel = (S && S.sel) || [];
+  const k = KEPT.filter(x => x.conv === conv && (!x.id || !S || sel.indexOf(x.id) >= 0)).pop();
+  if(k) return {file: k.file, id: k.id, name: k.name, key: (k.id || '') + '|' + k.name + '|' + k.file.size};
+  if(sel.length && S){ const ds = (S.ds || []).filter(d => sel.indexOf(d.id) >= 0).pop(); if(ds) return {id: ds.id, name: (ds.version && ds.version.filename) || ds.name, key: ds.id + '|' + ((ds.version && ds.version.id) || '')}; }
+  return null;
+}
+async function templateFromDoc(d){
+  const ext = ((d.name || '').match(/\.([a-z0-9]+)$/i) || [])[1] || '';
+  if(d.file && /^(xlsx?|xlsm|csv)$/i.test(ext)){
+    const got = await readSample(d.file);
+    return {name: nameFrom(d.name).name, kind: got.kind, family: /family/i.test(d.name), sections: got.sections, matched: got.sections.length, notCopied: [], headings: got.sections.map(s => s.title)};
+  }
+  let read = null, tables = [];
+  if(d.file && /^pdf$/i.test(ext)) read = await pdfLines(await d.file.arrayBuffer(), 60);
+  else if(d.file && /^docx$/i.test(ext)) read = await docxLines(await d.file.arrayBuffer());
+  else if(d.file && /^(txt|text|md)$/i.test(ext)) read = {lines: (await d.file.text()).split(/\r?\n/).map(t => ({t}))};
+  else if(d.id){
+    const r = await fetch('/api/ria/datasets/' + encodeURIComponent(d.id) + '/text', {headers: typeof riaHeaders === 'function' ? riaHeaders({}) : apiHeaders()});
+    const j = await r.json().catch(() => ({}));
+    if(!r.ok) throw new Error(j.error || 'the document could not be read back');
+    read = {lines: String(j.text || '').split(/\r?\n/).map(t => ({t}))};
+    tables = j.tables || [];
+    if(!j.text && tables.length) tables.forEach(tb => { read.lines.push({t: tb.title, heading: true}); read.lines.push({t: tb.headers.join('   '), cells: tb.headers}); });
+  } else throw new Error('this kind of file cannot be read as a report format');
+  return fromLines(read.lines, tables, d.name);
+}
+/* A request to copy the file's format — not a question about the file, nor an analysis of its data. */
+const DOC_WHAT = /\b(report|plan|statement|format|template|layout|structure|document|pdf|file|proposal|sample)\b/i;
+const DOC_STRONG = /\b(same|exact|exactly|similar|identical|format|template|layout|structure|isi|aisa|aisi|aise|jaisa|jaisi|jaise|wahi|wohi|usi)\b|\blike (this|that|the (attached|uploaded|above|sample))\b/i;
+const DOC_THIS_FOR = /\b(this|that|these|the attached|the uploaded|attached|uploaded|sample|above|yeh|ye|iss)\s+(report|plan|statement|format|document|pdf|file)\b.*\b(for|of|ka|ki|ke)\b/i;
+const DOC_NOT = /\b(summar\w*|sentiment|what does|what is in|trends?|unusual|data problems?|analy[sz]e (this|the) (file|data|document)|kya likha)\b/i;
+function docIntent(t){
+  if(!DOC_WHAT.test(t) || DOC_NOT.test(t) || !(DOC_STRONG.test(t) || DOC_THIS_FOR.test(t))) return null;
+  const d = docInPlay(); return d ? {doc: d} : null;
+}
+async function docRun(hit, q){
+  const d = hit.doc;
+  let tpl = stored().find(t => live(t) && mine(t) && t.origin && t.origin.key === d.key), made = null;
+  if(!tpl){
+    try{ made = await templateFromDoc(d); }
+    catch(e){ ai.turns.push({role: 'assistant', content: '⚠ **' + d.name + '** could not be read as a report format: ' + (e && e.message || e) + '.'}); return {}; }
+    if(!made.sections.length){ ai.turns.push({role: 'assistant', content: 'Nothing in **' + d.name + '** could be matched to BOSS data — no headings or tables that BOSS keeps (family, income, assets, insurance, goals, portfolio, clients, business…).'}); return {}; }
+    let name = made.name, n = 2;
+    while(templates().some(t => norm(t.name) === norm(name))) name = made.name + ' (' + (n++) + ')';
+    tpl = await persist({id: uid('RPT'), name, kind: made.kind, family: made.family, mode: 'sections', sections: made.sections, triggers: [], shared: false,
+      origin: {type: 'document', file: d.name, key: d.key, headings: made.headings.slice(0, 40), notCopied: made.notCopied}});
+  }
+  const notCopied = (tpl.origin && tpl.origin.notCopied) || [];
+  ai.turns.push({role: 'assistant', private: true, content: '📑 Using **' + d.name + '** as the format' + (made
+    ? ' — ' + made.headings.length + ' heading(s) read, ' + made.matched + ' prepared from BOSS records' + (notCopied.length ? '; ' + notCopied.length + ' written part(s) about the sample’s own client are not copied (' + notCopied.slice(0, 4).join(', ') + (notCopied.length > 4 ? '…' : '') + ')' : '') + '.'
+    : '.') + ' Saved as your template **' + tpl.name + '** — next time just ask “' + tpl.name + ' for <name>”.'});
+  const base = nameFrom(d.name).others.concat(String(d.name).replace(/\.[^.]+$/, '').split(/[_\-\s.]+/));
+  let q2 = ' ' + q + ' ';
+  base.forEach(w => { if(w && w.length >= 3) q2 = q2.replace(new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'ig'), ' '); });
+  return chatRun({tpl, doc: true}, q2.replace(/\s+/g, ' ').trim());
+}
+
 window.RptTemplates = Object.assign({
   SOURCES, STARTERS, KINDS, templates, byId, intent, chatRun, prepare, pick, rerun, buildReport, turnHtml, saveButtonHtml, canSave,
   saveAnswer, saveAnswerGo, download, openManager, tab(k){ ui.tab = k; redraw(); }, upload, readSample, gridSections, matchField,
   prepareFrom, remove, openEditor, saveDraft, preview, detectSubject, placeholder, findSubjects, periodOf, state, _ui: ui,
+  keepFile, docIntent, docInPlay, templateFromDoc, fromLines, finFacts, adviceOf, familyIds, planOf,
 }, ed);
 })();

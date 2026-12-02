@@ -349,7 +349,18 @@ A report made once is a template. Ask for it again — "**Client Portfolio Repor
 
 **Which data RIA AI uses.** RIA menu › Statements & Reports › *Data RIA AI Uses* (or ask "which data does RIA AI use?") lists every source and field: client profile, holdings, SIPs, transactions, goals, insurance, clients, leads, business, meetings, reviews and tasks. A source the person has no permission for is marked.
 
-Stored in `reportTemplates` (loaded with the other stores). Tests: `tests/suites/ria-report-templates.js`.
+**Any document as the format, straight from the chat.** Attach a sample report with 📎 (PDF, Word, text, Excel or CSV) and ask for it for somebody: "read this report and I want the exact report of client K Kavitha", "same format for Ramesh", "prepare this report for the Varanasi branch". RIA reads the sample's structure: its headings in order (any number of pages, without repeated page headers and footers), each heading's table columns, and its "Name: value" lines. Each heading is matched to what BOSS knows:
+- personal details, family members (family clients plus the dependents in the financial plan), income, expenses, loans and liabilities
+- assets (portfolio by class plus the plan's bank, small savings and property), net worth, cash flow (surplus, savings rate, emergency-fund months)
+- insurance with cover held against cover needed (life: 10× income plus loans; health: ₹5 lakh per member)
+- goals (recorded and from the plan), portfolio and SIPs, allocation against the risk profile's policy target (liquid and cash funds count as debt), and the risk profile
+- recommendations drafted from the policy rules (for the advisor to review), a summary, assumptions and a disclaimer
+
+The report keeps the sample's order and its own column headings ("Member Name", "Recommended %"), and covers the whole family when the sample is a family report. Every figure is calculated by BOSS, never by a model. Written paragraphs about the sample's own client, and that client's name, are never copied into somebody else's report; a part BOSS keeps no data for says so. The format is saved as a private template named from the file ("Family Financial Plan"), so next time "Family Financial Plan for <name>" is enough. A question about the file itself ("summarise this document") or an analysis of an attached data file is not taken as a format request. The file's full text can also be read back from the server (`GET /api/ria/datasets/:id/text`), so it works after a reload.
+
+**Names.** A full name, initials included, wins: "k kavitha" is K Kavitha, never D S Kavitha as well. An initial in a question matches only an initial.
+
+Stored in `reportTemplates` (loaded with the other stores). Tests: `tests/suites/ria-report-templates.js`, `tests/suites/ria-report-from-sample.js`.
 
 ## LEXI agents — Setup → AI Management (`lexi/`, `lexi-bridge.js`, `public/lexi-agents.js`)
 

@@ -497,6 +497,7 @@ function riaToggleSel(id){
 }
 function riaChatUpload(file){
   if(!file || typeof ai !== 'object') return;
+  if(window.RptTemplates) RptTemplates.keepFile(file);          // a sample report can be used as the format of a new one
   ai.turns.push({role: 'user', content: '📎 ' + file.name});
   const turn = {role: 'assistant', kind: 'ria-upload', name: file.name, pct: 0, content: ''};
   ai.turns.push(turn);
@@ -540,6 +541,7 @@ function riaUpload(file, datasetId, turn){
       return done();
     }
     if(turn){ turn.result = j; turn.content = 'Read ' + file.name + '.'; } else S.upload = {name: file.name, done: true, result: j};
+    if(turn && j.dataset && window.RptTemplates) RptTemplates.keepFile(file, j.dataset.id);
     if(j.dataset && !S.sel.includes(j.dataset.id)) S.sel = S.sel.concat([j.dataset.id]);
     if(datasetId && S.detail) riaOpenDataset(datasetId);
     riaLoadDatasets().then(done);
