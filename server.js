@@ -4712,7 +4712,7 @@ app.post('/api/ai/chat', checkApiKey, (req, res) => {
   const houseView = callKind === 'chat' ? RiaBuiltin.knowledgeFor(RiaBuiltin.questionOf(messages)) : '';
   const providerSystem = houseView ? system0 + '\n\nFINOWISE HOUSE VIEW (the firm\u2019s own advisory guidance for this question: answer from it, and say it is the firm\u2019s view):\n' + houseView : system0;
   const kbQuery = typeof body.knowledge === 'string' ? body.knowledge.slice(0, 1000) : '';
-  /* Saved references in use in this conversation (ria-knowledge.js): the passages that answer the
+  /* Saved references in use in this conversation (ria-references.js): the passages that answer the
      question, from the documents this person may use, in front of it — and named as sources. */
   const refIds = Array.isArray(body.refs) ? body.refs.map(String).slice(0, 10) : [];
   const refWho = refIds.length && typeof riaBridge !== 'undefined' && riaBridge && riaBridge.whoReq ? riaBridge.whoReq(req) : null;

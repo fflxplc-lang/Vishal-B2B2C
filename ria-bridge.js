@@ -550,8 +550,8 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     return { familyHead: head, familySize: size };
   }
 
-  /* Saved references: named sets of kept documents, used again without uploading (ria-knowledge.js). */
-  const knowledge = require('./ria-knowledge').install({ app, checkApiKey, gate, call, jsonOf, visibleClients, clientName, audit, dataDir: DATA, platform, storeList });
+  /* Saved references: named sets of kept documents, used again without uploading (ria-references.js). */
+  const knowledge = require('./ria-references').install({ app, checkApiKey, gate, call, jsonOf, visibleClients, clientName, audit, dataDir: DATA, platform, storeList });
 
   app.get('/api/ria/clients', checkApiKey, (req, res) => {
     const w = gate(req, res); if (!w) return;

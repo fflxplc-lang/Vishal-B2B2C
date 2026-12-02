@@ -124,7 +124,7 @@ const APPROVERS = ['none', 'user', 'manager', 'approver', 'admin'];
 let MARKET_DEFAULTS = null;
 try { MARKET_DEFAULTS = require('./market-intel').DEFAULT_BOARD; } catch (e) { MARKET_DEFAULTS = { indices: [], global: [], commodities: [] }; }
 let REF_CATEGORIES = [];
-try { REF_CATEGORIES = require('./ria-knowledge').DEFAULT_CATEGORIES; } catch (e) { REF_CATEGORIES = ['Other']; }
+try { REF_CATEGORIES = require('./ria-references').DEFAULT_CATEGORIES; } catch (e) { REF_CATEGORIES = ['Other']; }
 const SYMBOL_RE = /^[\^A-Za-z0-9.&=_-]{1,30}$/;
 const APPROVER_RANK = Object.fromEntries(APPROVERS.map((a, i) => [a, i]));
 const AGENT_LIMITS = { timeoutMs: 120000, retries: 1, maxSteps: 12, dailyRunsPerUser: 500 };
@@ -284,6 +284,8 @@ function validate(section, v, ctx) {
         limits: { timeoutMs: n('timeoutMs', 5000, 600000), retries: n('retries', 0, 3), maxSteps: n('maxSteps', 1, 20), dailyRunsPerUser: n('dailyRunsPerUser', 0, 10000) } });
     });
     out.list.forEach((a) => { if (a.fallback && !ids.has(a.fallback)) err(a.name + ': the fallback agent "' + a.fallback + '" does not exist.'); if (a.fallback === a.id) err(a.name + ': an agent cannot fall back to itself.'); });
+    // The built-in agents left out on purpose, so a later release does not bring them back.
+    out.removed = (LEXI.agents || []).map((a) => a.id).filter((x) => !ids.has(x));
   } else if (section === 'agentTools') {
     const t = isObj(v.tools) ? v.tools : {};
     out = { tools: {} };
@@ -399,7 +401,17 @@ function install({ app, checkApiKey, signedInUser, access, storeList, dataDir, a
     fs.renameSync(tmp, FILE);
   }
   const D = defaults();
-  const section = (k) => { const v = state.sections[k]; return v === undefined ? D[k] : v; };
+  const section = (k) => {
+    const v = state.sections[k];
+    if (v === undefined) return D[k];
+    /* A built-in agent added in a later release joins a saved list — unless an administrator removed it. */
+    if (k === 'agents' && v && Array.isArray(v.list)) {
+      const have = new Set(v.list.map((a) => a.id)), removed = new Set(v.removed || []);
+      const add = lexiDefaultAgents().filter((a) => !have.has(a.id) && !removed.has(a.id));
+      return add.length ? Object.assign({}, v, { list: v.list.concat(add) }) : v;
+    }
+    return v;
+  };
 
   // ------------------------------------------------------------ who is asking --
   function whoOf(req) { return whoOfUser(signedInUser(req)); }

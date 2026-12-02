@@ -1,4 +1,4 @@
-/* RIA AI / LEXI — SAVED REFERENCES, on the page (the server half is ria-knowledge.js).
+/* RIA AI / LEXI — SAVED REFERENCES, on the page (the server half is ria-references.js at the root).
 
    Upload once, use again:
    - "📚 Save as a reference" under an upload, on the attached files, or
