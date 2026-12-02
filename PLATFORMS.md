@@ -364,7 +364,7 @@ Stored in `reportTemplates` (loaded with the other stores). Tests: `tests/suites
 
 ## LEXI agents — Setup → AI Management (`lexi/`, `lexi-bridge.js`, `public/lexi-agents.js`)
 
-LEXI answers a request with one of nine agents: Portfolio Intelligence, Financial Advisor, Market Research, BOSS System, Business Intelligence, Document Intelligence, Communication, Workflow Automation and Compliance Review. Every agent is configuration, not code. It has its tools in order (its playbook), the requests it answers (keywords and patterns), who may use it, a permission level, its models, instructions, knowledge categories and limits. An administrator adds, edits, switches off and restores agents in Setup.
+LEXI answers a request with one of twelve agents: Portfolio Intelligence, Financial Advisor, Market Research, BOSS System, Business Intelligence, Document Intelligence, Communication, Workflow Automation, Compliance Review, Knowledge & Retrieval, Report Generation and Predictive Analytics. A built-in agent added in a later release joins a saved agent list unless an administrator removed it. A message addressed to an agent ("@reports …") goes to that agent. Every agent is configuration, not code. It has its tools in order (its playbook), the requests it answers (keywords and patterns), who may use it, a permission level, its models, instructions, knowledge categories and limits. An administrator adds, edits, switches off and restores agents in Setup.
 
 **How a request runs**
 1. **Understand.** The agent's routing rules pick it. With no match, a model may pick, if that is allowed and one is connected. "@business …" or "@lexi …" addresses an agent directly. The request's entities are read: client, family, period ("previous month", "FY 2025-26"…), date, branch/RM/partner.
@@ -398,3 +398,59 @@ Agent settings are four sections of the AI configuration (`agents`, `agentTools`
 Routes: `GET /api/lexi/status`, `POST /api/lexi/run`, `POST /api/lexi/runs/:id/approve`, `GET /api/lexi/runs` (own; `all=1` for administrators; `pending=1` for the approval queue), `GET /api/lexi/runs/:id`, `GET /api/lexi/metrics` (administrators).
 
 Tests: `lexi/tests/test_lexi.py` (`python -m unittest lexi.tests.test_lexi`, the orchestrator and calculations without Node) and `tests/suites/lexi-agents.js` (end to end: Examples A–D, roles, partner L1, data permissions, approvals, configuration, the chat card, Setup screens and monitoring).
+
+
+## RIA AI / LEXI — saved references, report history, Market Intelligence (`ria-references.js`, `public/ria-references.js`, `market-intel.js`, `public/market-intel.js`)
+
+**Upload once, use again — saved references.** Documents attached in the chat (📎: PDF, Excel, CSV, Word, text) are kept by RIA with every version and, from this release on, the original file. "📚 Save as a reference" (under an upload, beside the attached files, or "save these as a reference called …") names them. A reference has:
+- a client (and so the family), a category (set in Setup), a financial year, tags, a project and notes;
+- who may use it: **only me**, **everyone who may see the client** (the default for a client's reference), **people I choose**, or **everybody** (administrators only). A reference about a client is never shown to someone who may not see that client, whatever its sharing says.
+
+In any later conversation:
+- "use Rahul Sharma's saved references …" (or the reference's name) puts the documents back with no upload.
+- A question is then answered from their documents, naming the document, version and part. With a model connected it is a written answer from those passages; without one, the passages themselves.
+- "… and generate the same portfolio analysis report" uses the report kept in the reference as the format, for its client, from today's records.
+- Naming a client who has references offers them under the question.
+
+RIA menu › Statements & Reports › *Saved References* searches and filters them, and opens each with its documents and versions. From there you can download each original, add documents, add a new version, remove one, edit, archive or delete, and see the history (created, changed, used, new version, archived). Archived references can be deleted automatically after the days set in Setup. Another person's upload inside a reference you may use is read by the server for you; their other uploads stay theirs.
+
+Routes: `GET/POST /api/ria/refs`, `GET/PUT/DELETE /api/ria/refs/:id`, `GET /api/ria/refs/:id/text`, `GET /api/ria/refs/:id/docs/:did/versions/:vid/original`, `POST /api/ria/refs/search`, `GET /api/ria/refs-meta`. The store is `references.json` in the RIA data folder, and actions are logged in `ria-audit.log`. `ria-knowledge.js` is a different file: the firm's advisory house view.
+
+**Report history, the same report updated, batches, any module.**
+- Every prepared report is kept (`reportRuns`, scoped like the records it came from: whoever prepared it and their managers, and, for a client's report, those who may see the client). Each keeps the template and its version, the subject, every source read with its record count, the period, when it was read, fields not in BOSS, and checks: empty sections, and required sections with no data. The card's *How this was prepared* and the PDF show all of this.
+- "The same report as last time, updated" (or *Prepare again* in Report History) rebuilds it from today's records in the same format. A "last month" period moves to the latest month. A comparison table shows each figure then, now, and the change.
+- "<template> for all branches / every RM / the whole team / each department / all clients of partner X / all families" prepares one report per subject, each from that subject's own records only (up to 100 at once), downloadable as one PDF or an Excel summary. A template made for one kind of subject is refused for another, except that a per-person template also works for a department.
+- New sources: attendance, leave, training (Skill Development), calls, queries, partners and team members. Departments are a new kind of subject.
+- Templates gain versions (each saved change; an earlier one can be put back), duplicate, archive (hidden from the chat), category and tags, *company standard* (administrators: everyone may use it), *a family report*, and *required* sections. The manager's *Report history* tab lists every kept report.
+
+**Market Intelligence (Insights › Market Intelligence).**
+- *The board:* Indian indices, global markets, gold, commodities, currency and yields from the configured price feed (`CRM_MARKET_URL`; Yahoo Finance's public endpoints by default), plus AMFI NAVs. Every figure carries its source and time and is labelled **live** (market open, under 2 minutes old), **delayed** (older) or **last price** (market shut). Nothing is simulated. A symbol the feed has no price for says so, and the source panel shows how the feed and AMFI are answering. The board refreshes itself in place at the interval set in Setup.
+- *Brief and news:* "Today in brief" is written from the figures. An optional ✨ AI note is worded by the model from the same figures only. News headlines come with a word-based tone.
+- *Watchlists and alerts:* watchlists can hold stocks, indices, ETFs and mutual funds (by AMFI NAV). Alerts (price at or above / at or below, day's move ≥ %) arrive as BOSS notifications, once a day per alert, checked at the interval set in Setup.
+- *Rates and inflation:* the feed does not carry the repo rate, G-sec or CPI, so administrators enter them in Setup with their date and source, and they are shown as entered.
+- *Research*, on the page or in the chat ("is HDFC Bank a good long-term investment?", "TCS or Infosys — which looks better?"):
+  - performance and risk against the NIFTY 50: returns, 5-year annual return, volatility, worst fall, beta, relative strength, Sharpe, RSI;
+  - each price signal +1 / 0 / −1, and an overall **Positive / Neutral / Negative** with a confidence;
+  - scenario ranges (10th / 50th / 90th percentile) for 1, 3, 6 and 12 months with the chance of a gain and of losing 10%+, from a seeded block bootstrap of the stock's own daily moves (the same inputs give the same ranges);
+  - key risks, method, limitations, related listings and headlines, and the disclosure (general research, not personal advice: a client recommendation needs suitability, disclosures and an advisor's approval).
+
+  When the feed has no fundamentals, the research says so.
+- *Forecast tracking:* each forecast is logged and checked on its dates against the actual price. *How past forecasts did* shows how often outcomes landed inside the range (about 80% should) and whether the direction was right, and suggests a band factor, which an administrator may apply in Setup.
+
+Routes: `GET /api/market/dashboard`, `/sources`, `/news`, `/research`, `/predictions`; `POST /api/market/summary/ai`; `GET/POST /api/market/watchlist`, `DELETE /api/market/watchlist/:id`, `PUT /api/market/watchlist/:id/alerts`. Watchlists and the forecast log are in `market/` beside the database.
+
+**Setup › AI Management › Knowledge, Market & Predictions** covers:
+- the price source and its health, with a note for the vendor or licence;
+- the board's symbols, the refresh interval and the alert interval;
+- rates entered by hand;
+- forecast paths, the band factor (with the suggestion from the track record), horizons and the risk-free rate;
+- reference categories, retention of archived references, and the documents-per-reference limit.
+
+Each is a versioned section of the AI configuration (`marketBoard`, `predict`, `refs`). Real-time NSE/BSE prices need a licensed vendor; `marketGet` / `marketQuote` in `server.js` are where one replaces the public feed.
+
+**LEXI's new agents** use these:
+- *Knowledge & Retrieval* searches the references you may use and answers with the documents named.
+- *Report Generation* finds the template or last report and who it is for, then offers **Prepare it**.
+- *Predictive Analytics* runs the research and logs the forecast.
+
+Tests: `tests/suites/ria-references.js`, `ria-report-history.js`, `ria-report-from-sample.js`, `market-intel.js`, `lexi-agents.js`, `lexi/tests/test_lexi.py`.
