@@ -26,6 +26,9 @@
 <script src="/ria.js"></script>
 <!-- RIA AI / LEXI: the configuration-driven AI platform and its AI Control Center in Setup. -->
 <script src="/ai-center.js"></script>
+<!-- RIA AI report templates: a report made once, prepared again for anybody by asking. -->
+<script src="/report-templates.js"></script>
+<link rel="stylesheet" href="/report-templates.css">
 <link rel="stylesheet" href="/skill-center.css">
 <link rel="stylesheet" href="/ria.css">
 <!-- The Live AUM book, as RIA AI's total AUM reads it (the server require()s the same file). -->
@@ -38067,6 +38070,8 @@ async function loadAllStores(){
   DB.websiteFqResults = await sget('websiteFqResults', []);
   if(typeof sdcEnsureLibrary === 'function') await sdcEnsureLibrary(); else if(!Array.isArray(DB.sdcCourses)) DB.sdcCourses = [];
   DB.importTemplates = await sget('importTemplates', []);
+  // RIA AI report templates (report-templates.js).
+  DB.reportTemplates = await sget('reportTemplates', []);
   DB.importConfigs = await sget('importConfigs', []);
   DB.systematicUploads = await sget('systematicUploads', []);
   /* Each upload's rows, in one request too, before maLoadRows asks for them. */
@@ -39947,7 +39952,7 @@ const LIVE_KEY_TO_DB = {
   queries:'queries', queryReplies:'queryReplies', supportQueries:'supportQueries',
   importHistory:'importHistory', importUndo:'importUndo', backupHistory:'backupHistory', errorLog:'errorLog',
   platformHoldings:'platformHoldings', platformSips:'platformSips', importBatches:'importBatches',
-  aumMonthly:'aumMonthly', assetUploads:'assetUploads', importTemplates:'importTemplates', importConfigs:'importConfigs', systematicUploads:'systematicUploads', reviewEdits:'reviewEdits', reviewReports:'reviewReports', clientMerges:'clientMerges',
+  aumMonthly:'aumMonthly', assetUploads:'assetUploads', importTemplates:'importTemplates', reportTemplates:'reportTemplates', importConfigs:'importConfigs', systematicUploads:'systematicUploads', reviewEdits:'reviewEdits', reviewReports:'reviewReports', clientMerges:'clientMerges',
   exportHistory:'exportHistory',
   hrAttendance:'hrAttendance', hrLeave:'hrLeave', hrSourceMaps:'hrSourceMaps', hrRegularizations:'hrRegularizations',
   insPolicies:'insPolicies',
@@ -70561,12 +70566,15 @@ function aiScrollTurns(keepTop){
 }
 function aiTurnHtml(t){
   const ti = ai.turns.indexOf(t);
-  if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t);
+  if((t.kind==='rpt' || t.kind==='rpt-pick') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
+  /* Any answer can be kept as a report template and asked for again for somebody else. */
+  const rtSave = window.RptTemplates && !t.live ? RptTemplates.saveButtonHtml(t, ti) : '';
+  if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t) + (rtSave ? `<div class="ai-turn ai-bot" data-ti="${ti}">${rtSave}</div>` : '');
   if(t.kind==='ria-upload' && typeof riaUploadCard === 'function') return riaUploadCard(t);
   if(t.role==='user') return `<div class="ai-turn ai-me" data-ti="${ti}"><div class="ai-bubble">${esc(t.content)}</div>${t.route && /RIA/.test(t.route) ? `<div class="small-note ai-route" style="margin:2px 0 0;text-align:right">→ ${esc(t.route)}</div>` : ''}</div>`;
   return `<div class="ai-turn ai-bot" data-ti="${ti}">${t.content || t.live || !t.ui ? `<div class="ai-bubble${t.live?' ai-caret':''}"${t.live?' id="aiLiveBubble"':''}>${aiFormat(t.content)}</div>` : ''}
     ${t.ui ? riaUiHtml(t, ti) : ''}${t.table && !t.live ? riaTableHtml(t.table) : ''}
-    ${t.live? '' : bossTurnFoot(t)}${t.live? '' : riaActionsHtml(t, ti)}
+    ${t.live? '' : bossTurnFoot(t)}${t.live? '' : riaActionsHtml(t, ti)}${rtSave}
     ${!t.live && t.advise? `<div class="ai-acts ai-analyse"><button class="btn sm" onclick="riaChatAdviseFollow(${JSON.stringify(t.advise).replace(/"/g,'&quot;')})"
       title="The advisor's review: the firm's policy and the SOP numbers for each holding, allocation, risk, alternatives and costs — saved for approval">🧭 Full advisor review</button></div>` : ''}
     ${!t.live && t.analyse? `<div class="ai-acts ai-analyse"><button class="btn sm" onclick="riaAskInPanel(${JSON.stringify(t.analyse).replace(/"/g,'&quot;')})"
@@ -70707,12 +70715,16 @@ async function aiSend(){
     ai.busy = true;                              // drawn busy already, above
     try{
       const awaiting = !!(ai.flow && ai.flow.step==='await_value');
-      const nav = awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
-      const desk = nav ? null : await riaDeskHandle(q);
-      quick = desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
+      /* A report template asked for by name ("Client Portfolio Report for Ramesh"), or "same report for …". */
+      const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
+      const nav = tplHit || awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
+      const desk = tplHit || nav ? null : await riaDeskHandle(q);
+      quick = tplHit ? await RptTemplates.chatRun(tplHit, q) : desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
     }catch(e){ aiIgnoreStale(e); return; }
     if(conv !== (ai.conv || 0)) return;
     ai.busy = false;
+    /* A template made from a saved answer: its question, asked again for the one named. */
+    if(quick && quick.rerun){ aiDrawPanel(); return RptTemplates.rerun(quick.rerun); }
     if(quick){
       ai.phase = ''; ai.forceClient = null;
       if(quick.error) ai.error = quick.error;
@@ -74228,7 +74240,8 @@ const RIA_MENU = [
    subs:[['kyc'], ['mandate'], ['txn'], ['sip'], ['holdings'], ['dob'], ['tasks'], ['q:What is the KYC process for a new investor? Steps and documents.', 'Register e-Mandate / KYC Process']]},
   {id:'reports', icon:'📄', title:'Statements & Reports', blurb:'Valuation, branch / DOB lists, SIP book, capital gains',
    subs:[['holdings', 'Portfolio Valuation & PDF'], ['dob', 'Branch-wise Client / DOB Report'], ['sip', 'SIP Book Report'],
-     ['q:tax harvesting capital gain report', 'Capital Gain / Tax Harvesting Report'], ['q:complete risk analysis and future projection with pdf', 'Risk & Projection PDF']]},
+     ['q:tax harvesting capital gain report', 'Capital Gain / Tax Harvesting Report'], ['q:complete risk analysis and future projection with pdf', 'Risk & Projection PDF'],
+     ['rtlist', 'My Report Templates'], ['rtupload', 'Upload a Sample Report as Template'], ['rtdata', 'Data RIA AI Uses']]},
   {id:'advisory', icon:'📈', title:'Portfolio & Advisory', blurb:'Analysis, switches, risk, buckets, projections',
    subs:[['q:complete portfolio analysis', 'Complete Portfolio Analysis'], ['q:buy sell hold switch portfolio analysis', 'Buy / Sell / Hold / Switch'],
      ['q:risky to safe switch', 'Risky-to-Safe Switch'], ['q:complete risk analysis sharpe beta standard deviation', 'Sharpe / Beta / SD Risk Analysis'],
@@ -74319,6 +74332,12 @@ async function riaSubPick(ti, catId, k){
   else if(key==='escalation') riaEscalation();
   else if(key==='tat') riaTats();
   else if(key==='qms') riaQms();
+  else if(/^rt(list|upload|data)$/.test(key) && window.RptTemplates){
+    RptTemplates.openManager(key==='rtupload' ? 'upload' : key==='rtdata' ? 'data' : 'list');
+    riaPushBot({content: key==='rtdata' ? 'Every source and field RIA AI can use is listed on the **Data RIA AI uses** tab.'
+      : key==='rtupload' ? 'Upload a report you already use. RIA AI matches its columns to BOSS data and keeps it as a template — then ask "<name> for <client>" and it is prepared for anybody.'
+      : 'Pick a template and press **Prepare**, or ask for it by name: "<template> for <client / branch / RM / partner>".'});
+  }
   riaDone();
 }
 /* A question sent the ordinary way, as if typed. */

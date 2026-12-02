@@ -326,3 +326,27 @@ Setup → Platform Import Mapping → Upload files has **MF · CAMS** and **MF �
 Every investor is matched to a BOSS client by **PAN**, then folio, then name (new clients are created when the box is ticked, named in normal case rather than the registrar's capitals). The client's PAN, e-mail, mobile, mailing street, city, PIN and **state** (from the file, or from the PIN where the file gives none — the firm's PIN list first, then postal circles that belong to one state only) are filled in where blank. A file put in the wrong column is filed as what it is (a SIP report under AUM is stored as SIP). The same file twice changes nothing; each new month's file is the next version per client, and Live AUM, Live SIP, the client count, the client's Portfolio tab, Portfolio Review, the AUM ledger and RIA's advisor read the result.
 
 Tested by `tests/suites/rta-import.js` with invented investors in the registrars' exact layouts (KFintech CSVs and CAMS `.dbf` tables built in the test).
+
+## RIA AI — report templates (`public/report-templates.js`)
+
+A report made once is a template. Ask for it again — "**Client Portfolio Report for Ramesh Kumar**", "**Branch Business Report for Varanasi branch last month**", "**same report for Priya**" — and RIA AI prepares it again from live BOSS records, for whoever the question names.
+
+**Where templates come from**
+- **Starters** that ship with BOSS: *Client Portfolio Report* (one client: details, figures, holdings with totals, allocation, SIPs, goals, insurance), *Branch Business Report*, *RM Performance Report*, and *Partner Business Report* (clients, AUM, SIP, leads, business in the period). Editing a starter saves your own copy under the same name.
+- **An uploaded sample report**, from RIA menu › Statements & Reports › Upload a Sample Report as Template, in Excel, CSV, Word (.docx), PDF or text. RIA reads the sample's sections (each table and its title, and "Name: value" detail lines) and matches every column heading to a BOSS field. "Market Value" becomes Current Value and "Amount Invested" becomes Invested. You can correct any match in the editor. A column BOSS has no data for is kept, left blank, and named under the table. The report keeps the sample's own headings.
+- **Any RIA answer**, using the **💾 Save as template** button under it. The question is kept, and the client, branch, RM or partner it named becomes `{subject}`. Asking the template for somebody else asks that question again with their name, so every RIA engine (lists, analyses, the advisor, the report builder) can be a template.
+
+**Asking for one**
+- By the template's name, or by any of its "other ways to ask" phrases, followed by the client, branch, RM or partner.
+- A period can be added: "last month", "1 Oct to 30 Nov", "FY 2025-26". With none, the report covers all dates.
+- When two clients answer to a name, RIA asks which. With no name at all, RIA asks for whom, and the name alone answers it.
+- A name word that the client found does not carry means the client was not found. A report is never made for a near-miss person.
+- "Same report for …" repeats the last template.
+
+**The report** shows in the chat, with **📄 PDF**, **📊 Excel** (a summary sheet plus one sheet per table) and **📑 CSV** downloads, and **✎ Edit template**. Each report preparation is written to the audit trail.
+
+**Access.** Every record is read through the same scope the screens use. A template an admin shares prepares, for an RM on Own scope, only that RM's records. A template is private unless shared; partners can read shared templates but not save them. PAN is masked.
+
+**Which data RIA AI uses.** RIA menu › Statements & Reports › *Data RIA AI Uses* (or ask "which data does RIA AI use?") lists every source and field: client profile, holdings, SIPs, transactions, goals, insurance, clients, leads, business, meetings, reviews and tasks. A source the person has no permission for is marked.
+
+Stored in `reportTemplates` (loaded with the other stores). Tests: `tests/suites/ria-report-templates.js`.

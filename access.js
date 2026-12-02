@@ -77,7 +77,7 @@ const PARTNER_ROWS = BUSINESS_ROWS.concat(['tasks', 'queries', 'queryReplies', '
 /* Company HR: a partner sees only their own rows (and their own staff's on L5+). */
 const HR_ROWS = ['hrAttendance', 'hrLeave', 'hrRegularizations', 'hrCompOff', 'hrIncentives', 'hrAppraisals'];
 /* Read-only reference a partner's screens need to draw. */
-const PARTNER_SHARED = ['config', 'settings', 'systemState', 'hrConfig', 'amcs', 'schemes', 'multiProductSchemes',
+const PARTNER_SHARED = ['config', 'settings', 'systemState', 'hrConfig', 'reportTemplates', 'amcs', 'schemes', 'multiProductSchemes',
   'sops', 'slaRules', 'automationRules', 'campaignTemplates', 'complianceItems', 'pjWorkflows', 'partnerWebinars',
   'sdcCourses'];
 /* Per-file stores a partner may use: attachments on their own queries. */
