@@ -2,11 +2,26 @@
   "version": 1,
   "about": "The LEXI agent and tool catalog. Tools are capabilities that exist in code (BOSS data and actions run in the Node server with the asking person's permissions; calculations run in the Python LEXI service). Agents are configuration: which tools, in which order, for whom, with which model, under which approval rules. Setup -> AI Management changes the agents and the tool settings; a genuinely new tool still needs code.",
   "levels": {
-    "1": {"label": "Read information and answer questions", "approval": "none"},
-    "2": {"label": "Analyse data and generate reports", "approval": "none"},
-    "3": {"label": "Prepare tasks, changes and recommendations", "approval": "user"},
-    "4": {"label": "Execute approved BOSS operations", "approval": "user"},
-    "5": {"label": "Sensitive financial or administrative actions", "approval": "admin"}
+    "1": {
+      "label": "Read information and answer questions",
+      "approval": "none"
+    },
+    "2": {
+      "label": "Analyse data and generate reports",
+      "approval": "none"
+    },
+    "3": {
+      "label": "Prepare tasks, changes and recommendations",
+      "approval": "user"
+    },
+    "4": {
+      "label": "Execute approved BOSS operations",
+      "approval": "user"
+    },
+    "5": {
+      "label": "Sensitive financial or administrative actions",
+      "approval": "admin"
+    }
   },
   "approvers": {
     "none": "No approval",
@@ -16,133 +31,940 @@
     "admin": "An administrator approves"
   },
   "tools": [
-    {"id": "boss.resolve_client", "label": "Find the client", "runs": "boss", "level": 1,
-     "description": "Finds the client (and their family) named in the request, among the clients this person may see.",
-     "inputs": [{"name": "text", "from": "text", "required": true}, {"name": "clientId", "from": "contextClientId"}], "outputs": ["client"]},
-    {"id": "boss.resolve_member", "label": "Find the team member", "runs": "boss", "level": 1,
-     "description": "Finds the employee or team member named in the request.",
-     "inputs": [{"name": "text", "from": "text", "required": true}], "outputs": ["member"]},
-    {"id": "boss.resolve_module", "label": "Find the BOSS module", "runs": "boss", "level": 1,
-     "description": "Finds the BOSS module or screen named in the request (Client Journey, DST, Leads ...).",
-     "inputs": [{"name": "text", "from": "text", "required": true}], "outputs": ["module"]},
-    {"id": "boss.access_explain", "label": "Explain a module's access", "runs": "boss", "level": 1,
-     "description": "Reads the member's role, reporting line, module permissions and the module's own settings, and says why access is or is not there.",
-     "inputs": [{"name": "member", "from": "member", "required": true}, {"name": "module", "from": "module", "required": true}], "outputs": ["access"]},
-    {"id": "boss.access_request", "label": "Prepare an access-change request", "runs": "boss", "level": 3,
-     "description": "Raises an access request for an administrator to decide in BOSS (Access Requests). It never changes a permission itself.",
-     "when": "access.fixable", "inputs": [{"name": "member", "from": "member", "required": true}, {"name": "module", "from": "module", "required": true}, {"name": "access", "from": "access"}], "outputs": ["accessRequest"]},
-    {"id": "boss.client_bundle", "label": "Read the client's (family's) records", "runs": "boss", "level": 1,
-     "description": "Holdings, SIPs, goals, insurance, income, liabilities and risk profile of the client, or of the whole family, that this person may see.",
-     "inputs": [{"name": "client", "from": "client", "required": true}, {"name": "family", "from": "family"}], "outputs": ["bundle", "policy"]},
-    {"id": "boss.group_rows", "label": "Read business records by branch / RM / partner", "runs": "boss", "level": 1,
-     "description": "Clients, leads and business entries this person may see, tagged with their branch, RM or partner, for a period and the one before it.",
-     "inputs": [{"name": "groupBy", "from": "groupBy"}, {"name": "period", "from": "period"}, {"name": "prevPeriod", "from": "prevPeriod"}], "outputs": ["rows"]},
-    {"id": "boss.daily_summary", "label": "Read today's work", "runs": "boss", "level": 1,
-     "description": "The asking person's tasks due, meetings, new leads and business for the period — the facts a daily report is written from.",
-     "when": "wantsDaily", "inputs": [{"name": "period", "from": "period"}], "outputs": ["daily"]},
-    {"id": "boss.task_prepare", "label": "Prepare a task", "runs": "boss", "level": 1,
-     "description": "Works out the client's mapped relationship manager, checks the date and the asking person's right to create the task, and drafts it. Nothing is saved.",
-     "inputs": [{"name": "client", "from": "client", "required": true}, {"name": "date", "from": "date"}, {"name": "title", "from": "title"}, {"name": "text", "from": "text"}], "outputs": ["taskDraft"]},
-    {"id": "boss.task_create", "label": "Create the task in BOSS", "runs": "boss", "level": 4,
-     "description": "Creates the prepared DST task through BOSS and returns its ID. Only after confirmation, and only if BOSS saves it.",
-     "when": "taskDraft.valid", "inputs": [{"name": "taskDraft", "from": "taskDraft", "required": true}], "outputs": ["task"]},
-    {"id": "boss.recommendation_approve", "label": "Approve recommendations for sharing", "runs": "boss", "level": 3, "approver": "approver",
-     "description": "An authorised advisor approves the prepared recommendations; BOSS then raises a DST task for the client's RM to share them. Nothing is sent to the client automatically.",
-     "when": "recommendations.items", "inputs": [{"name": "client", "from": "client", "required": true}, {"name": "recommendations", "from": "recommendations", "required": true}, {"name": "compliance", "from": "compliance"}], "outputs": ["recommendationTask"]},
-    {"id": "boss.notify", "label": "Send an in-app notification", "runs": "boss", "level": 4,
-     "description": "Notifies a team member inside BOSS.",
-     "when": "notify", "inputs": [{"name": "notify", "from": "notify", "required": true}], "outputs": ["notified"]},
-    {"id": "kb.search", "label": "Search the knowledge base", "runs": "boss", "level": 1,
-     "description": "SOPs, policies and documents in the knowledge base this person may read.",
-     "inputs": [{"name": "text", "from": "text", "required": true}], "outputs": ["passages"]},
-    {"id": "market.snapshot", "label": "Read the market", "runs": "boss", "level": 1,
-     "description": "Market zone, indices and NAV freshness from the market feed the advisor uses.",
-     "inputs": [], "outputs": ["market"]},
-    {"id": "py.compare_groups", "label": "Compare branches / RMs / partners", "runs": "python", "level": 2,
-     "description": "KPIs per group for the period and the one before: clients, new clients, AUM, SIP, leads, business, growth, rank, and unusual movements.",
-     "inputs": [{"name": "rows", "from": "rows", "required": true}, {"name": "period", "from": "period"}, {"name": "groupBy", "from": "groupBy"}], "outputs": ["comparison"]},
-    {"id": "py.portfolio_analysis", "label": "Analyse the portfolio", "runs": "python", "level": 2,
-     "description": "Value, invested, gain, weighted XIRR, asset allocation against the policy target, concentration, AMC exposure and schemes held twice across the family.",
-     "inputs": [{"name": "bundle", "from": "bundle", "required": true}, {"name": "policy", "from": "policy"}], "outputs": ["analysis"]},
-    {"id": "py.financial_health", "label": "Financial health and goals", "runs": "python", "level": 2,
-     "description": "Savings, emergency cover, insurance cover against income, liabilities and goal funding.",
-     "inputs": [{"name": "bundle", "from": "bundle", "required": true}], "outputs": ["health"]},
-    {"id": "py.recommend", "label": "Prepare recommendations", "runs": "python", "level": 2,
-     "description": "Rule-based changes under the firm's policy: rebalance toward the target, reduce concentration, consolidate duplicates, close goal gaps. Drafts for an advisor to approve.",
-     "inputs": [{"name": "analysis", "from": "analysis", "required": true}, {"name": "health", "from": "health"}, {"name": "market", "from": "market"}, {"name": "policy", "from": "policy"}], "outputs": ["recommendations"]},
-    {"id": "py.compliance_check", "label": "Compliance review", "runs": "python", "level": 2,
-     "description": "Suitability against the risk profile, missing profile, concentration limits and the disclosures personal advice needs.",
-     "inputs": [{"name": "bundle", "from": "bundle"}, {"name": "analysis", "from": "analysis"}, {"name": "recommendations", "from": "recommendations"}], "outputs": ["compliance"]},
-    {"id": "py.summarize", "label": "Summarise documents", "runs": "python", "level": 2,
-     "description": "The passages that answer the question, in order of relevance, with their source titles.",
-     "inputs": [{"name": "passages", "from": "passages", "required": true}, {"name": "text", "from": "text"}], "outputs": ["summary"]},
-    {"id": "py.draft", "label": "Draft the text", "runs": "python", "level": 2,
-     "description": "A professional email, report or note drafted from the facts gathered; polished by the agent's model when one is connected.",
-     "inputs": [{"name": "text", "from": "text", "required": true}, {"name": "daily", "from": "daily"}], "outputs": ["draft"]}
+    {
+      "id": "boss.resolve_client",
+      "label": "Find the client",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds the client (and their family) named in the request, among the clients this person may see.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        },
+        {
+          "name": "clientId",
+          "from": "contextClientId"
+        }
+      ],
+      "outputs": [
+        "client"
+      ]
+    },
+    {
+      "id": "boss.resolve_member",
+      "label": "Find the team member",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds the employee or team member named in the request.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "member"
+      ]
+    },
+    {
+      "id": "boss.resolve_module",
+      "label": "Find the BOSS module",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds the BOSS module or screen named in the request (Client Journey, DST, Leads ...).",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "module"
+      ]
+    },
+    {
+      "id": "boss.access_explain",
+      "label": "Explain a module's access",
+      "runs": "boss",
+      "level": 1,
+      "description": "Reads the member's role, reporting line, module permissions and the module's own settings, and says why access is or is not there.",
+      "inputs": [
+        {
+          "name": "member",
+          "from": "member",
+          "required": true
+        },
+        {
+          "name": "module",
+          "from": "module",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "access"
+      ]
+    },
+    {
+      "id": "boss.access_request",
+      "label": "Prepare an access-change request",
+      "runs": "boss",
+      "level": 3,
+      "description": "Raises an access request for an administrator to decide in BOSS (Access Requests). It never changes a permission itself.",
+      "when": "access.fixable",
+      "inputs": [
+        {
+          "name": "member",
+          "from": "member",
+          "required": true
+        },
+        {
+          "name": "module",
+          "from": "module",
+          "required": true
+        },
+        {
+          "name": "access",
+          "from": "access"
+        }
+      ],
+      "outputs": [
+        "accessRequest"
+      ]
+    },
+    {
+      "id": "boss.client_bundle",
+      "label": "Read the client's (family's) records",
+      "runs": "boss",
+      "level": 1,
+      "description": "Holdings, SIPs, goals, insurance, income, liabilities and risk profile of the client, or of the whole family, that this person may see.",
+      "inputs": [
+        {
+          "name": "client",
+          "from": "client",
+          "required": true
+        },
+        {
+          "name": "family",
+          "from": "family"
+        }
+      ],
+      "outputs": [
+        "bundle",
+        "policy"
+      ]
+    },
+    {
+      "id": "boss.group_rows",
+      "label": "Read business records by branch / RM / partner",
+      "runs": "boss",
+      "level": 1,
+      "description": "Clients, leads and business entries this person may see, tagged with their branch, RM or partner, for a period and the one before it.",
+      "inputs": [
+        {
+          "name": "groupBy",
+          "from": "groupBy"
+        },
+        {
+          "name": "period",
+          "from": "period"
+        },
+        {
+          "name": "prevPeriod",
+          "from": "prevPeriod"
+        }
+      ],
+      "outputs": [
+        "rows"
+      ]
+    },
+    {
+      "id": "boss.daily_summary",
+      "label": "Read today's work",
+      "runs": "boss",
+      "level": 1,
+      "description": "The asking person's tasks due, meetings, new leads and business for the period — the facts a daily report is written from.",
+      "when": "wantsDaily",
+      "inputs": [
+        {
+          "name": "period",
+          "from": "period"
+        }
+      ],
+      "outputs": [
+        "daily"
+      ]
+    },
+    {
+      "id": "boss.task_prepare",
+      "label": "Prepare a task",
+      "runs": "boss",
+      "level": 1,
+      "description": "Works out the client's mapped relationship manager, checks the date and the asking person's right to create the task, and drafts it. Nothing is saved.",
+      "inputs": [
+        {
+          "name": "client",
+          "from": "client",
+          "required": true
+        },
+        {
+          "name": "date",
+          "from": "date"
+        },
+        {
+          "name": "title",
+          "from": "title"
+        },
+        {
+          "name": "text",
+          "from": "text"
+        }
+      ],
+      "outputs": [
+        "taskDraft"
+      ]
+    },
+    {
+      "id": "boss.task_create",
+      "label": "Create the task in BOSS",
+      "runs": "boss",
+      "level": 4,
+      "description": "Creates the prepared DST task through BOSS and returns its ID. Only after confirmation, and only if BOSS saves it.",
+      "when": "taskDraft.valid",
+      "inputs": [
+        {
+          "name": "taskDraft",
+          "from": "taskDraft",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "task"
+      ]
+    },
+    {
+      "id": "boss.recommendation_approve",
+      "label": "Approve recommendations for sharing",
+      "runs": "boss",
+      "level": 3,
+      "approver": "approver",
+      "description": "An authorised advisor approves the prepared recommendations; BOSS then raises a DST task for the client's RM to share them. Nothing is sent to the client automatically.",
+      "when": "recommendations.items",
+      "inputs": [
+        {
+          "name": "client",
+          "from": "client",
+          "required": true
+        },
+        {
+          "name": "recommendations",
+          "from": "recommendations",
+          "required": true
+        },
+        {
+          "name": "compliance",
+          "from": "compliance"
+        }
+      ],
+      "outputs": [
+        "recommendationTask"
+      ]
+    },
+    {
+      "id": "boss.notify",
+      "label": "Send an in-app notification",
+      "runs": "boss",
+      "level": 4,
+      "description": "Notifies a team member inside BOSS.",
+      "when": "notify",
+      "inputs": [
+        {
+          "name": "notify",
+          "from": "notify",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "notified"
+      ]
+    },
+    {
+      "id": "kb.search",
+      "label": "Search the knowledge base",
+      "runs": "boss",
+      "level": 1,
+      "description": "SOPs, policies and documents in the knowledge base this person may read.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "passages"
+      ]
+    },
+    {
+      "id": "market.snapshot",
+      "label": "Read the market",
+      "runs": "boss",
+      "level": 1,
+      "description": "Market zone, indices and NAV freshness from the market feed the advisor uses.",
+      "inputs": [],
+      "outputs": [
+        "market"
+      ]
+    },
+    {
+      "id": "py.compare_groups",
+      "label": "Compare branches / RMs / partners",
+      "runs": "python",
+      "level": 2,
+      "description": "KPIs per group for the period and the one before: clients, new clients, AUM, SIP, leads, business, growth, rank, and unusual movements.",
+      "inputs": [
+        {
+          "name": "rows",
+          "from": "rows",
+          "required": true
+        },
+        {
+          "name": "period",
+          "from": "period"
+        },
+        {
+          "name": "groupBy",
+          "from": "groupBy"
+        }
+      ],
+      "outputs": [
+        "comparison"
+      ]
+    },
+    {
+      "id": "py.portfolio_analysis",
+      "label": "Analyse the portfolio",
+      "runs": "python",
+      "level": 2,
+      "description": "Value, invested, gain, weighted XIRR, asset allocation against the policy target, concentration, AMC exposure and schemes held twice across the family.",
+      "inputs": [
+        {
+          "name": "bundle",
+          "from": "bundle",
+          "required": true
+        },
+        {
+          "name": "policy",
+          "from": "policy"
+        }
+      ],
+      "outputs": [
+        "analysis"
+      ]
+    },
+    {
+      "id": "py.financial_health",
+      "label": "Financial health and goals",
+      "runs": "python",
+      "level": 2,
+      "description": "Savings, emergency cover, insurance cover against income, liabilities and goal funding.",
+      "inputs": [
+        {
+          "name": "bundle",
+          "from": "bundle",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "health"
+      ]
+    },
+    {
+      "id": "py.recommend",
+      "label": "Prepare recommendations",
+      "runs": "python",
+      "level": 2,
+      "description": "Rule-based changes under the firm's policy: rebalance toward the target, reduce concentration, consolidate duplicates, close goal gaps. Drafts for an advisor to approve.",
+      "inputs": [
+        {
+          "name": "analysis",
+          "from": "analysis",
+          "required": true
+        },
+        {
+          "name": "health",
+          "from": "health"
+        },
+        {
+          "name": "market",
+          "from": "market"
+        },
+        {
+          "name": "policy",
+          "from": "policy"
+        }
+      ],
+      "outputs": [
+        "recommendations"
+      ]
+    },
+    {
+      "id": "py.compliance_check",
+      "label": "Compliance review",
+      "runs": "python",
+      "level": 2,
+      "description": "Suitability against the risk profile, missing profile, concentration limits and the disclosures personal advice needs.",
+      "inputs": [
+        {
+          "name": "bundle",
+          "from": "bundle"
+        },
+        {
+          "name": "analysis",
+          "from": "analysis"
+        },
+        {
+          "name": "recommendations",
+          "from": "recommendations"
+        }
+      ],
+      "outputs": [
+        "compliance"
+      ]
+    },
+    {
+      "id": "py.summarize",
+      "label": "Summarise documents",
+      "runs": "python",
+      "level": 2,
+      "description": "The passages that answer the question, in order of relevance, with their source titles.",
+      "inputs": [
+        {
+          "name": "passages",
+          "from": "passages",
+          "required": true
+        },
+        {
+          "name": "text",
+          "from": "text"
+        }
+      ],
+      "outputs": [
+        "summary"
+      ]
+    },
+    {
+      "id": "py.draft",
+      "label": "Draft the text",
+      "runs": "python",
+      "level": 2,
+      "description": "A professional email, report or note drafted from the facts gathered; polished by the agent's model when one is connected.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        },
+        {
+          "name": "daily",
+          "from": "daily"
+        }
+      ],
+      "outputs": [
+        "draft"
+      ]
+    },
+    {
+      "id": "boss.refs_search",
+      "label": "Search saved references",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds the passages of the person's saved reference documents (the client's, when one is named) that answer the question — only references they may use.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        },
+        {
+          "name": "clientId",
+          "from": "contextClientId"
+        }
+      ],
+      "outputs": [
+        "passages",
+        "refs"
+      ]
+    },
+    {
+      "id": "boss.report_plan",
+      "label": "Find the report to prepare",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds the template or the earlier report the request means and who it is for, from the reports this person may see; the report is then prepared in the chat from today's records.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        },
+        {
+          "name": "clientId",
+          "from": "contextClientId"
+        }
+      ],
+      "outputs": [
+        "report"
+      ]
+    },
+    {
+      "id": "market.research",
+      "label": "Research and scenario forecast",
+      "runs": "boss",
+      "level": 2,
+      "description": "Price-based research of a listed company against the NIFTY 50 with scenario ranges and probabilities; the forecast is logged and later checked against what happened.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "research"
+      ]
+    }
   ],
   "agents": [
-    {"id": "portfolio", "name": "Portfolio Intelligence Agent", "maxLevel": 3,
-     "description": "Individual and family portfolios: allocation, overlap, concentration, risk and rebalancing.",
-     "purpose": "Analyse the client's or family's portfolio from BOSS records and prepare policy-based changes for an advisor to approve.",
-     "tools": ["boss.resolve_client", "boss.client_bundle", "py.portfolio_analysis", "py.financial_health", "market.snapshot", "py.recommend", "py.compliance_check", "boss.recommendation_approve"],
-     "routing": {"keywords": ["family portfolio", "portfolio changes", "rebalance", "rebalancing", "overlap", "portfolio review"], "patterns": ["\\b(analy[sz]e|review)\\b.*\\bportfolio\\b.*\\b(suggest|change|changes|recommend)", "\\bportfolio\\b.*\\b(what|which)\\b.*\\bchanges?\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Use only the figures supplied. State the risk profile and horizon assumed, the policy rule behind each change, and that personal recommendations need an authorised advisor's approval before they reach the client."},
-    {"id": "financial", "name": "Financial Advisor Agent", "maxLevel": 2,
-     "description": "Financial health, goals, risk profiling and planning.",
-     "purpose": "Assess the client's financial health and goal funding from their records and the firm's guidance.",
-     "tools": ["boss.resolve_client", "boss.client_bundle", "py.financial_health", "kb.search"],
-     "routing": {"keywords": ["financial health", "goal planning", "retirement planning", "emergency fund", "insurance cover"], "patterns": ["\\b(financial (health|plan|planning))\\b.*\\b(of|for)\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L1", "partner:L2", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Explain the client's position in plain words: what is covered, what is short and by how much, and the next step. Never invent figures."},
-    {"id": "market", "name": "Market Research Agent", "maxLevel": 1,
-     "description": "Market movements, news and sentiment, product research.",
-     "purpose": "Report what the market feed shows and what the firm's own guidance says about it.",
-     "tools": ["market.snapshot", "kb.search"],
-     "routing": {"keywords": ["market update", "market news", "market research", "market sentiment"], "patterns": ["\\bhow is the market\\b", "\\bmarket\\b.*\\b(today|this week|outlook)\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L1", "partner:L2", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Report the market data as of the time it was read and say how old it is. Separate data from opinion."},
-    {"id": "boss_system", "name": "BOSS System Agent", "maxLevel": 3,
-     "description": "Modules, permissions, workflows and troubleshooting inside BOSS.",
-     "purpose": "Find out why something in BOSS is not working for someone, say how an authorised administrator can fix it, and prepare an access request when it is a permission.",
-     "tools": ["boss.resolve_member", "boss.resolve_module", "boss.access_explain", "boss.access_request", "kb.search"],
-     "routing": {"keywords": ["access issue", "permission issue"], "patterns": ["\\b(unable|not able|cannot|can'?t|couldn'?t)\\b.*\\b(access|open|see|use)\\b", "\\bwhy\\b.*\\b(no|not|without)\\b.*\\baccess\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L1", "partner:L2", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Explain the cause in one sentence, then the exact Setup screen and setting an administrator changes. Never change or bypass a permission."},
-    {"id": "business", "name": "Business Intelligence Agent", "maxLevel": 2,
-     "description": "Partner, branch, RM and company performance.",
-     "purpose": "Compare branches, RMs or partners on the firm's KPIs for a period, with charts and observations.",
-     "tools": ["boss.group_rows", "py.compare_groups"],
-     "routing": {"keywords": ["branch performance", "branch wise performance", "rm performance comparison", "partner performance"], "patterns": ["\\bcompare\\b.*\\b(branch|branches|rms?|partners?)\\b", "\\b(branch|rm|partner)[- ]?wise\\b.*\\b(performance|comparison)\\b"]},
-     "roles": ["admins", "employees", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Lead with the answer in one sentence, then the numbers that support it, then what to do next."},
-    {"id": "document", "name": "Document Intelligence Agent", "maxLevel": 2,
-     "description": "Reads and analyses PDF, Excel, Word and CSV documents in the knowledge base.",
-     "purpose": "Answer from the firm's documents, quoting the document each point comes from.",
-     "tools": ["kb.search", "py.summarize"],
-     "routing": {"keywords": ["summarize the document", "summarise the document", "what does the sop say", "according to the policy"], "patterns": ["\\b(summari[sz]e|explain)\\b.*\\b(document|sop|policy|manual|circular)\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L1", "partner:L2", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Quote the document title for every point. If no document covers it, say so."},
-    {"id": "communication", "name": "Communication Agent", "maxLevel": 2,
-     "description": "Emails, daily reports, proposals and requirement writing.",
-     "purpose": "Draft professional text from the facts in BOSS; the person sends it themselves.",
-     "tools": ["boss.daily_summary", "py.draft"],
-     "routing": {"keywords": ["daily report", "write an email", "draft an email", "write a mail", "draft a proposal"], "patterns": ["\\b(write|draft|compose|prepare)\\b.*\\b(email|e-mail|mail|letter|proposal|message|requirement)\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L1", "partner:L2", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Clear, professional, client-friendly. Short sentences. Never add facts that are not supplied."},
-    {"id": "workflow", "name": "Workflow Automation Agent", "maxLevel": 4,
-     "description": "Tasks, reminders, approvals and permitted BOSS operations.",
-     "purpose": "Prepare and, once confirmed, carry out permitted BOSS operations — and say only what BOSS confirmed.",
-     "tools": ["boss.resolve_client", "boss.task_prepare", "boss.task_create"],
-     "routing": {"keywords": ["create a task", "create task", "follow up task", "follow-up task", "assign a task"], "patterns": ["\\b(create|add|assign|schedule|make)\\b.*\\b(task|follow[- ]?up|reminder)\\b"]},
-     "roles": ["admins", "employees", "staff", "partner:L3", "partner:L4", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "Never claim an action happened until BOSS confirms it; give the record ID it returns."},
-    {"id": "compliance", "name": "Compliance Review Agent", "maxLevel": 2,
-     "description": "Suitability, disclosures, policy and recommendation checks.",
-     "purpose": "Review a client's portfolio and any recommendations against the risk profile, the policy limits and the disclosures personal advice needs.",
-     "tools": ["boss.resolve_client", "boss.client_bundle", "py.portfolio_analysis", "py.recommend", "py.compliance_check"],
-     "routing": {"keywords": ["suitability check", "compliance check", "compliance review", "suitability review"], "patterns": ["\\b(suitab\\w*|compliance)\\b.*\\b(of|for|check|review)\\b"]},
-     "roles": ["admins", "employees", "partner:L5", "partner:L6", "partner:L7"],
-     "instructions": "List each finding with its rule and severity. Do not soften a breach."}
+    {
+      "id": "portfolio",
+      "name": "Portfolio Intelligence Agent",
+      "maxLevel": 3,
+      "description": "Individual and family portfolios: allocation, overlap, concentration, risk and rebalancing.",
+      "purpose": "Analyse the client's or family's portfolio from BOSS records and prepare policy-based changes for an advisor to approve.",
+      "tools": [
+        "boss.resolve_client",
+        "boss.client_bundle",
+        "py.portfolio_analysis",
+        "py.financial_health",
+        "market.snapshot",
+        "py.recommend",
+        "py.compliance_check",
+        "boss.recommendation_approve"
+      ],
+      "routing": {
+        "keywords": [
+          "family portfolio",
+          "portfolio changes",
+          "rebalance",
+          "rebalancing",
+          "overlap",
+          "portfolio review"
+        ],
+        "patterns": [
+          "\\b(analy[sz]e|review)\\b.*\\bportfolio\\b.*\\b(suggest|change|changes|recommend)",
+          "\\bportfolio\\b.*\\b(what|which)\\b.*\\bchanges?\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Use only the figures supplied. State the risk profile and horizon assumed, the policy rule behind each change, and that personal recommendations need an authorised advisor's approval before they reach the client."
+    },
+    {
+      "id": "financial",
+      "name": "Financial Advisor Agent",
+      "maxLevel": 2,
+      "description": "Financial health, goals, risk profiling and planning.",
+      "purpose": "Assess the client's financial health and goal funding from their records and the firm's guidance.",
+      "tools": [
+        "boss.resolve_client",
+        "boss.client_bundle",
+        "py.financial_health",
+        "kb.search"
+      ],
+      "routing": {
+        "keywords": [
+          "financial health",
+          "goal planning",
+          "retirement planning",
+          "emergency fund",
+          "insurance cover"
+        ],
+        "patterns": [
+          "\\b(financial (health|plan|planning))\\b.*\\b(of|for)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Explain the client's position in plain words: what is covered, what is short and by how much, and the next step. Never invent figures."
+    },
+    {
+      "id": "market",
+      "name": "Market Research Agent",
+      "maxLevel": 1,
+      "description": "Market movements, news and sentiment, product research.",
+      "purpose": "Report what the market feed shows and what the firm's own guidance says about it.",
+      "tools": [
+        "market.snapshot",
+        "kb.search"
+      ],
+      "routing": {
+        "keywords": [
+          "market update",
+          "market news",
+          "market research",
+          "market sentiment"
+        ],
+        "patterns": [
+          "\\bhow is the market\\b",
+          "\\bmarket\\b.*\\b(today|this week|outlook)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Report the market data as of the time it was read and say how old it is. Separate data from opinion."
+    },
+    {
+      "id": "boss_system",
+      "name": "BOSS System Agent",
+      "maxLevel": 3,
+      "description": "Modules, permissions, workflows and troubleshooting inside BOSS.",
+      "purpose": "Find out why something in BOSS is not working for someone, say how an authorised administrator can fix it, and prepare an access request when it is a permission.",
+      "tools": [
+        "boss.resolve_member",
+        "boss.resolve_module",
+        "boss.access_explain",
+        "boss.access_request",
+        "kb.search"
+      ],
+      "routing": {
+        "keywords": [
+          "access issue",
+          "permission issue"
+        ],
+        "patterns": [
+          "\\b(unable|not able|cannot|can'?t|couldn'?t)\\b.*\\b(access|open|see|use)\\b",
+          "\\bwhy\\b.*\\b(no|not|without)\\b.*\\baccess\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Explain the cause in one sentence, then the exact Setup screen and setting an administrator changes. Never change or bypass a permission."
+    },
+    {
+      "id": "business",
+      "name": "Business Intelligence Agent",
+      "maxLevel": 2,
+      "description": "Partner, branch, RM and company performance.",
+      "purpose": "Compare branches, RMs or partners on the firm's KPIs for a period, with charts and observations.",
+      "tools": [
+        "boss.group_rows",
+        "py.compare_groups"
+      ],
+      "routing": {
+        "keywords": [
+          "branch performance",
+          "branch wise performance",
+          "rm performance comparison",
+          "partner performance"
+        ],
+        "patterns": [
+          "\\bcompare\\b.*\\b(branch|branches|rms?|partners?)\\b",
+          "\\b(branch|rm|partner)[- ]?wise\\b.*\\b(performance|comparison)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Lead with the answer in one sentence, then the numbers that support it, then what to do next."
+    },
+    {
+      "id": "document",
+      "name": "Document Intelligence Agent",
+      "maxLevel": 2,
+      "description": "Reads and analyses PDF, Excel, Word and CSV documents in the knowledge base.",
+      "purpose": "Answer from the firm's documents, quoting the document each point comes from.",
+      "tools": [
+        "kb.search",
+        "py.summarize"
+      ],
+      "routing": {
+        "keywords": [
+          "summarize the document",
+          "summarise the document",
+          "what does the sop say",
+          "according to the policy"
+        ],
+        "patterns": [
+          "\\b(summari[sz]e|explain)\\b.*\\b(document|sop|policy|manual|circular)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Quote the document title for every point. If no document covers it, say so."
+    },
+    {
+      "id": "communication",
+      "name": "Communication Agent",
+      "maxLevel": 2,
+      "description": "Emails, daily reports, proposals and requirement writing.",
+      "purpose": "Draft professional text from the facts in BOSS; the person sends it themselves.",
+      "tools": [
+        "boss.daily_summary",
+        "py.draft"
+      ],
+      "routing": {
+        "keywords": [
+          "daily report",
+          "write an email",
+          "draft an email",
+          "write a mail",
+          "draft a proposal"
+        ],
+        "patterns": [
+          "\\b(write|draft|compose|prepare)\\b.*\\b(email|e-mail|mail|letter|proposal|message|requirement)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Clear, professional, client-friendly. Short sentences. Never add facts that are not supplied."
+    },
+    {
+      "id": "workflow",
+      "name": "Workflow Automation Agent",
+      "maxLevel": 4,
+      "description": "Tasks, reminders, approvals and permitted BOSS operations.",
+      "purpose": "Prepare and, once confirmed, carry out permitted BOSS operations — and say only what BOSS confirmed.",
+      "tools": [
+        "boss.resolve_client",
+        "boss.task_prepare",
+        "boss.task_create"
+      ],
+      "routing": {
+        "keywords": [
+          "create a task",
+          "create task",
+          "follow up task",
+          "follow-up task",
+          "assign a task"
+        ],
+        "patterns": [
+          "\\b(create|add|assign|schedule|make)\\b.*\\b(task|follow[- ]?up|reminder)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "Never claim an action happened until BOSS confirms it; give the record ID it returns."
+    },
+    {
+      "id": "compliance",
+      "name": "Compliance Review Agent",
+      "maxLevel": 2,
+      "description": "Suitability, disclosures, policy and recommendation checks.",
+      "purpose": "Review a client's portfolio and any recommendations against the risk profile, the policy limits and the disclosures personal advice needs.",
+      "tools": [
+        "boss.resolve_client",
+        "boss.client_bundle",
+        "py.portfolio_analysis",
+        "py.recommend",
+        "py.compliance_check"
+      ],
+      "routing": {
+        "keywords": [
+          "suitability check",
+          "compliance check",
+          "compliance review",
+          "suitability review"
+        ],
+        "patterns": [
+          "\\b(suitab\\w*|compliance)\\b.*\\b(of|for|check|review)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "instructions": "List each finding with its rule and severity. Do not soften a breach."
+    },
+    {
+      "id": "knowledge",
+      "name": "Knowledge & Retrieval Agent",
+      "description": "Answers from saved references — a client's documents, plans and statements uploaded earlier — naming the document used.",
+      "purpose": "Use what was uploaded once, in any later conversation.",
+      "tools": [
+        "boss.refs_search",
+        "py.summarize"
+      ],
+      "routing": {
+        "keywords": [
+          "saved reference",
+          "saved references",
+          "uploaded documents",
+          "my documents",
+          "from the documents"
+        ],
+        "patterns": [
+          "\\b(saved|uploaded|stored|earlier)\\b.*\\b(documents?|references?|files?|statements?)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "maxLevel": 1,
+      "instructions": "Answer only from the passages given; name the document and version; say plainly when they do not answer it."
+    },
+    {
+      "id": "reports",
+      "name": "Report Generation Agent",
+      "description": "Prepares a report again for anybody — the same template or the same report as last time, updated — from that subject's own records.",
+      "purpose": "Reusable reports without explaining the format again.",
+      "tools": [
+        "boss.report_plan"
+      ],
+      "routing": {
+        "keywords": [
+          "same report",
+          "report history",
+          "update the report",
+          "previous report"
+        ],
+        "patterns": [
+          "\\b(generate|prepare|make|update|refresh)\\b.*\\b(same|last|previous|earlier)\\b.*\\breports?\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "maxLevel": 2,
+      "instructions": "Never copy one subject's figures into another's report."
+    },
+    {
+      "id": "predictive",
+      "name": "Predictive Analytics Agent",
+      "description": "Research and scenario forecasts for listed companies — probabilities, not promises — with the method, limits and track record.",
+      "purpose": "Evidence-based research from price history, checked later against outcomes.",
+      "tools": [
+        "market.research"
+      ],
+      "routing": {
+        "keywords": [
+          "forecast",
+          "prediction",
+          "price outlook",
+          "scenario analysis"
+        ],
+        "patterns": [
+          "\\b(predict|forecast|outlook|scenarios?)\\b.*\\b(stock|share|price|nifty|company)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L1",
+        "partner:L2",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "maxLevel": 2,
+      "instructions": "Present ranges as probabilities, state the confidence and limitations, and the disclosure; no personal advice."
+    }
   ]
 }

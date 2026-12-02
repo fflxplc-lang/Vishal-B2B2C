@@ -70732,10 +70732,11 @@ async function aiSend(){
       const awaiting = !!(ai.flow && ai.flow.step==='await_value');
       /* A report template asked for by name ("Client Portfolio Report for Ramesh"), or "same report for …". */
       /* Saved references: save the attached files as one, put one back in the conversation ("use Rahul's saved references …"), or open them. */
-      const rkHit = !awaiting && window.RiaKnow ? RiaKnow.intent(q) : null;
+      const addressed = /^\s*@[a-z_]+\b/i.test(q);                 // "@reports …": the agent named, nothing else
+      const rkHit = !awaiting && !addressed && window.RiaKnow ? RiaKnow.intent(q) : null;
       if(rkHit && !rkHit.ask){ quick = await RiaKnow.run(rkHit, q); throw {rkDone: true}; }
       if(!rkHit && window.RiaKnow) userTurn.refHint = RiaKnow.hintFor(q);
-      const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
+      const tplHit = !awaiting && !addressed && window.RptTemplates ? RptTemplates.intent(q) : null;
       /* A LEXI agent: addressed by name ("@business …"), or one whose routing rules (Setup › AI Management) claim the request. */
       const navAsk = tplHit || awaiting || /^\s*@/.test(q) || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
       /* "Is HDFC Bank a good long-term investment?", "TCS or Infosys — which looks better?": a research card (market-intel.js). */
@@ -74265,12 +74266,12 @@ const RIA_MENU = [
    subs:[['kyc'], ['mandate'], ['txn'], ['sip'], ['redeem'], ['q:How do I register an e-Mandate? What is the process?', 'Register e-Mandate']]},
   {id:'status', icon:'🔎', title:'Check Status', blurb:'Any investor: KYC, mandate, IIN, SIPs, holdings, DOB',
    subs:[['kyc'], ['mandate'], ['txn'], ['sip'], ['holdings'], ['dob'], ['tasks'], ['q:What is the KYC process for a new investor? Steps and documents.', 'Register e-Mandate / KYC Process']]},
-  {id:'reports', icon:'📄', title:'Statements & Reports', blurb:'Valuation, branch / DOB lists, SIP book, capital gains',
+  {id:'reports', icon:'📄', title:'Statements & Reports', blurb:'Valuation, branch / DOB lists, SIP book, templates, saved references',
    subs:[['holdings', 'Portfolio Valuation & PDF'], ['dob', 'Branch-wise Client / DOB Report'], ['sip', 'SIP Book Report'],
      ['q:tax harvesting capital gain report', 'Capital Gain / Tax Harvesting Report'], ['q:complete risk analysis and future projection with pdf', 'Risk & Projection PDF'],
-     ['rtlist', 'My Report Templates'], ['rtupload', 'Upload a Sample Report as Template'], ['rtdata', 'Data RIA AI Uses']]},
-  {id:'knowledge', icon:'📚', title:'Knowledge Base', blurb:'Saved references, report templates and history, market intelligence',
-   subs:[['kbrefs', 'Saved References'], ['kbsave', 'Save Attached Files as a Reference'], ['rtlist', 'Report Templates'], ['rthistory', 'Report History'], ['kbmarket', 'Market Intelligence']]},
+     ['rtlist', 'My Report Templates'], ['rtupload', 'Upload a Sample Report as Template'], ['rtdata', 'Data RIA AI Uses'],
+     /* The knowledge base sits here rather than in a seventh tile: the desk is six categories. */
+     ['kbrefs', 'Saved References (Knowledge Base)'], ['kbsave', 'Save Attached Files as a Reference'], ['rthistory', 'Report History'], ['kbmarket', 'Market Intelligence']]},
   {id:'advisory', icon:'📈', title:'Portfolio & Advisory', blurb:'Analysis, switches, risk, buckets, projections',
    subs:[['q:complete portfolio analysis', 'Complete Portfolio Analysis'], ['q:buy sell hold switch portfolio analysis', 'Buy / Sell / Hold / Switch'],
      ['q:risky to safe switch', 'Risky-to-Safe Switch'], ['q:complete risk analysis sharpe beta standard deviation', 'Sharpe / Beta / SD Risk Analysis'],

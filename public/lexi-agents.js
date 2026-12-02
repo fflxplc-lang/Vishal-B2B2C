@@ -73,7 +73,8 @@ const STATUS = {done: ['Done', 'ok'], needs_approval: ['Waiting for approval', '
   error: ['Failed', 'bad'], no_agent: ['No agent', 'bad'], working: ['Working', 'warn']};
 const STEP_ICON = {done: '✓', failed: '✗', refused: '⛔', skipped: '–', awaiting_approval: '⏸', rejected: '⛔', planned: '·', requested: '…'};
 function money(v){ return typeof inr === 'function' ? inr(v) : '₹' + Math.round(v || 0).toLocaleString('en-IN'); }
-function sectionHtml(s){
+function sectionHtml(s, ti, si){
+  if(s.kind === 'action') return `<div class="lx-sec"><button class="btn primary sm" onclick="Lexi.act(${ti},${si})">${e(s.label || 'Do it')}</button></div>`;
   if(s.kind === 'table') return `<div class="lx-sec"><div class="lx-sec-t">${e(s.title)}</div><div class="table-wrap"><table class="tbl lx-tbl"><thead><tr>${(s.cols || []).map(c => `<th>${e(c)}</th>`).join('')}</tr></thead>
     <tbody>${(s.rows || []).map(r => `<tr>${r.map(c => `<td>${e(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
   if(s.kind === 'kv') return `<div class="lx-sec"><div class="lx-sec-t">${e(s.title)}</div><table class="lx-kv">${(s.rows || []).map(r => `<tr><td>${e(r[0])}</td><td><b>${e(r[1])}</b></td></tr>`).join('')}</table></div>`;
@@ -106,7 +107,7 @@ function turnHtml(t, ti){
     ${a.narrative ? `<div class="lx-text">${md(a.narrative)}</div><div class="small-note lx-ai">Worded by AI${a.model ? ' (' + e(a.model) + ')' : ''} from BOSS’s own figures, below.</div>` : ''}
     ${a.text ? `<div class="lx-text">${md(a.text)}</div>` : ''}
     ${(a.options || []).length ? `<div class="lx-opts">${a.options.map((o, i) => `<button class="btn sm" onclick="Lexi.pick(${ti},${i})">${e(o.label)}</button>`).join('')}</div>` : ''}
-    ${(a.sections || []).map(sectionHtml).join('')}
+    ${(a.sections || []).map((s, i) => sectionHtml(s, ti, i)).join('')}
     ${p ? `<div class="lx-approve"><div><b>⏸ ${e(p.label)}</b> — level ${e(p.level)}, needs ${e(approvers[p.approver] || p.approver)}.</div>
       ${(p.preview || []).length ? `<table class="lx-kv">${p.preview.map(r => `<tr><td>${e(r[0])}</td><td><b>${e(r[1] == null ? '' : r[1])}</b></td></tr>`).join('')}</table>` : ''}
       <div class="small-note" style="margin:4px 0">${e(p.description || '')}</div>
@@ -116,6 +117,18 @@ function turnHtml(t, ti){
     ${steps.length ? `<details class="lx-steps"><summary>${steps.length} step(s) · ${e(run.route || '')} · ${e(run.id)}</summary>${steps.map(x => `<div class="lx-step lx-s-${e(x.status)}">${STEP_ICON[x.status] || '·'} ${e(x.label)}
       <span class="small-note">${e(x.tool)} · L${e(x.level)}${x.ms ? ' · ' + e(x.ms) + 'ms' : ''}${x.note ? ' · ' + e(x.note) : ''}${x.error ? ' · ' + e(x.error) : ''}</span></div>`).join('')}</details>` : ''}
   </div></div>`;
+}
+/* An agent's action that the page carries out — a report prepared in the chat from today's records. */
+async function act(ti, si){
+  const t = ai.turns[ti], s = t && t.run && ((t.run.answer || {}).sections || [])[si], a = s && s.action;
+  if(!a || !window.RptTemplates) return;
+  if(a.type === 'report' && a.mode === 'update' && a.runId) return RptTemplates.againRun(a.runId);
+  if(a.type === 'report' && a.templateId){
+    const tpl = RptTemplates.byId(a.templateId);
+    if(!tpl){ ai.turns.push({role: 'assistant', content: 'That template is no longer available to you.'}); return aiDrawPanel(); }
+    await RptTemplates.prepare(tpl, a.subject, null, '');
+    aiDrawPanel();
+  }
 }
 async function decide(ti, decision){
   const t = ai.turns[ti];
@@ -468,7 +481,7 @@ function saveBoard(){
 function savePredict(){ aicSave('predict', {paths: Number(val('lxPrPaths')), bandFactor: Number(val('lxPrBf')), horizons: val('lxPrHz'), riskFree: Number(val('lxPrRf'))}); LX.mtrack = null; }
 function saveRefs(){ aicSave('refs', {categories: val('lxRfCat'), retentionDays: Number(val('lxRfRet')), maxDocs: Number(val('lxRfMax'))}); if(window.RiaKnow) RiaKnow.state.meta = null; }
 
-window.Lexi = {state: LX, renderMarket, saveBoard, savePredict, saveRefs, status, score, intent, chatRun, turnHtml, decide, pick, openRun,
+window.Lexi = {state: LX, renderMarket, saveBoard, savePredict, saveRefs, act, status, score, intent, chatRun, turnHtml, decide, pick, openRun,
   renderAgents, renderTools, renderApprovals, renderMonitor, edit, moveTool, dropTool, addTool, cancel, duplicate, saveAgent, removeAgent, toggleAgent,
   resetAgents, saveOrchestrator, tryRoute, saveTools, saveApprovals, loadQueue, queueDecide, loadMetrics, viewRun, capture};
 })();

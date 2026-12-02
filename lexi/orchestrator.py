@@ -347,7 +347,7 @@ class Orchestrator:
         return self.finish(run, status, ans)
 
     def facts(self, run):
-        keep = ['client', 'access', 'accessRequest', 'comparison', 'analysis', 'health', 'market', 'recommendations', 'compliance', 'summary', 'draft', 'taskDraft', 'task', 'recommendationTask']
+        keep = ['client', 'access', 'accessRequest', 'comparison', 'analysis', 'health', 'market', 'recommendations', 'compliance', 'summary', 'draft', 'taskDraft', 'task', 'recommendationTask', 'report', 'research', 'passages']
         out = {}
         for k in keep:
             v = run['ctx'].get(k)
@@ -464,6 +464,31 @@ class Orchestrator:
             sections.append({'title': 'Compliance review — %s' % cc['status'].upper(), 'kind': 'table', 'cols': ['Rule', 'Severity', 'Finding'],
                              'rows': [[f['rule'], f['severity'], f['detail']] for f in cc['findings']] or [['All checks', '—', 'No findings']]})
             sections.append({'title': 'Disclosures', 'kind': 'list', 'items': cc['disclosures']})
+        if c.get('report'):
+            rp = c['report']
+            sub = (rp.get('subject') or {}).get('label') or 'the whole book'
+            if rp.get('mode') == 'update':
+                lines.append('Ready: **%s** for **%s** again, from today\u2019s records, compared with the one of %s.' % (rp.get('templateName'), sub, str(rp.get('lastAt') or '')[:10]))
+            else:
+                lines.append('Ready: **%s** for **%s**, from that subject\u2019s own records.' % (rp.get('templateName'), sub))
+            sections.append({'title': 'Report', 'kind': 'action', 'label': 'Prepare it', 'action': rp})
+        if c.get('research'):
+            r = c['research']
+            p = r.get('performance') or {}
+            lines.append('**%s** (%s): overall **%s**, %s confidence \u2014 %d price-based signals.' % (r.get('name'), r.get('symbol'), r.get('overall'), (r.get('confidence') or '').lower(), len(r.get('signals') or [])))
+            sections.append({'title': 'Performance and risk', 'kind': 'kv', 'rows': [[k, '' if v is None else str(v)] for k, v in [
+                ('1 year', (p.get('returnsPct') or {}).get('year')), ('5 years, a year (%)', p.get('annReturn5y')), ('Volatility (%)', p.get('annVol')),
+                ('Worst fall, 5 years (%)', p.get('maxDrawdown5y')), ('Beta to NIFTY 50', p.get('beta')), ('vs NIFTY 50, 1 year (points)', p.get('relative1y'))]]})
+            sections.append({'title': 'Signals', 'kind': 'table', 'cols': ['Signal', 'Reading', 'Effect'],
+                             'rows': [[s.get('name'), s.get('detail') or '', 'supports' if s.get('v', 0) > 0 else 'against' if s.get('v', 0) < 0 else 'neutral'] for s in r.get('signals') or []]})
+            if r.get('scenarios'):
+                sections.append({'title': 'Scenarios (probabilities, not promises)', 'kind': 'table', 'cols': ['Horizon', 'Weak (10%)', 'Middle (50%)', 'Strong (90%)', 'Chance of a gain'],
+                                 'rows': [[s['label'], s['p10'], s['p50'], s['p90'], '%s%%' % s['pUp']] for s in r['scenarios']]})
+            if r.get('risks'):
+                sections.append({'title': 'Key risks and limits', 'kind': 'list', 'items': list(r['risks']) + list(r.get('limitations') or [])})
+            sections.append({'title': 'Disclosure', 'kind': 'list', 'items': [r.get('disclosure') or '']})
+        if c.get('passages') and not c.get('summary'):
+            sections.append({'title': 'From the saved references', 'kind': 'list', 'items': ['**%s:** %s' % (h.get('title'), str(h.get('text'))[:500]) for h in c['passages'][:4]]})
         if c.get('summary'):
             s = c['summary']
             if s.get('items'):

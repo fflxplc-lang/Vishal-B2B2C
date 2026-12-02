@@ -67,7 +67,7 @@ const n2 = (v) => { const x = parseFloat(String(v == null ? '' : v).replace(/[,�
 const words = (s) => ' ' + String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
 const id6 = (p) => p + '-' + crypto.randomBytes(3).toString('hex').toUpperCase() + Date.now().toString().slice(-4);
 
-function install({ app, checkApiKey, signedInUser, access, storeList, saveList, notify, dataDir, platform, ria, aiRoute, aiUsable, modelsUsable }) {
+function install({ app, checkApiKey, signedInUser, access, storeList, saveList, notify, dataDir, platform, ria, aiRoute, aiUsable, modelsUsable, knowledge, market }) {
   const ROOT = __dirname;
   const DATA = process.env.CRM_LEXI_DATA_DIR || path.join(dataDir, 'lexi-data');
   const AUDIT = process.env.CRM_LEXI_AUDIT_FILE || path.join(dataDir, 'lexi-audit.log');
@@ -518,6 +518,42 @@ function install({ app, checkApiKey, signedInUser, access, storeList, saveList, 
       if (!inReach) return refuse('You can notify only people in your own team.', true);
       const row = notify(to.id, { title: String(n.title || 'Message').slice(0, 120), body: String(n.body || '').slice(0, 600), kind: 'lexi', by: who.name + ' via LEXI' });
       return { notified: { id: row && row.id, toName: to.name } };
+    },
+    /* Saved references: the passages that answer the question, from references this person may use. */
+    'boss.refs_search'(who, a) {
+      if (!knowledge) return refuse('Saved references are not available on this server.', true);
+      let clientId = a.clientId || '';
+      if (!clientId) { const c = HANDLERS['boss.resolve_client'](who, { text: a.text }); if (c && c.client) clientId = c.client.id; }
+      return knowledge.searchAll(who.w, a.text, clientId).then(({ hits, refs }) => {
+        if (!refs.length) return refuse(clientId ? 'There is no saved reference for that client that you may use.' : 'You have no saved references to search yet.', true);
+        return { passages: hits.map((h) => ({ title: h.ref + ' › ' + h.doc + (h.version ? ' ' + h.version : '') + ', part ' + h.part, text: h.text, doc: h.doc, version: h.version })),
+          refs: refs.map((r) => ({ id: r.id, name: r.name })) };
+      });
+    },
+    /* Which report to prepare again, for whom: the reports this person may see (reportRuns, scoped by access.js). */
+    'boss.report_plan'(who, a) {
+      const runs = ria.visibleRows(who.w, 'reportRuns').sort((x, y) => String(y.at).localeCompare(String(x.at)));
+      const tpls = storeList('reportTemplates').filter((t) => t && !t.deletedAt && !t.archived && (t.createdBy === who.member.id || t.shared || t.standard || who.admin));
+      const q = words(a.text);
+      let subject = null;
+      const c = a.clientId ? { client: { id: a.clientId } } : HANDLERS['boss.resolve_client'](who, { text: a.text });
+      if (c && c.client) subject = { kind: 'client', id: c.client.id, label: c.client.name || '' };
+      const tpl = tpls.find((t) => q.indexOf(' ' + words(t.name).trim() + ' ') >= 0) || null;
+      const prev = runs.find((r) => (!subject || (r.subject && r.subject.id === subject.id)) && (!tpl || r.templateId === tpl.id));
+      if (prev && /\b(same|last|previous|earlier|again|update|updated|refresh|latest)\b/i.test(a.text)) {
+        return { report: { type: 'report', mode: 'update', runId: prev.id, templateName: prev.templateName, subject: prev.subject, lastAt: prev.at, period: prev.period } };
+      }
+      if (tpl && subject) return { report: { type: 'report', mode: 'new', templateId: tpl.id, templateName: tpl.name, subject } };
+      if (prev) return { report: { type: 'report', mode: 'update', runId: prev.id, templateName: prev.templateName, subject: prev.subject, lastAt: prev.at, period: prev.period } };
+      return { clarify: true, message: 'Which report, and for whom? Name the template (or say “the same report as last time”) and the client, branch or person.', options: tpls.slice(0, 8).map((t) => ({ id: t.id, label: t.name })) };
+    },
+    /* Research and a scenario forecast (market-intel.js) — logged and later checked against what happened. */
+    'market.research'(who, a) {
+      const M = market && market();
+      if (!M) return refuse('Market research is not available on this server.', true);
+      const name = String(a.text || '').replace(/\b(predict\w*|forecast\w*|outlook|scenarios?|research|analy[sz]e|long[- ]?term|short[- ]?term|good|better|investment|invest|should|i|we|buy|sell|stock|share|price|of|for|the|is|a|an|what|will|be|next|year|month|months|years|whether|or|not|its|it|future)\b/ig, ' ').replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!name) return { clarify: true, message: 'Which company?', options: [] };
+      return M.research(name, { key: who.id }, true).then((r) => (r.ok ? { research: r } : refuse(r.message || 'No research for that.', true)));
     },
     'kb.search'(who, a) {
       const X = P();

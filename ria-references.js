@@ -317,7 +317,13 @@ function install({ app, checkApiKey, gate, call, jsonOf, visibleClients, clientN
       + hits.map((h) => '[' + h.ref + ' › ' + h.doc + (h.version ? ' ' + h.version : '') + ', part ' + h.part + ']\n' + h.text).join('\n\n') + '\n</references>\n\n';
   }
   function list(w, clientId) { return pick(w, null, clientId, true).map((r) => summary(r, w)); }
-  return { grantsFor, passages, block, list, search: (w, q, ids, clientId) => search(w, q, pick(w, ids, clientId, true), 6), canSee, docText,
+  /* Every reference this person may use (the client's and family's when one is named) — for LEXI's Knowledge agent. */
+  function searchAll(w, q, clientId) {
+    const vis = visibleSet(w);
+    const refs = clientId ? pick(w, null, clientId, true) : db.refs.filter((r) => canSee(w, r, vis) && (r.status || 'active') === 'active').slice(0, 40);
+    return search(w, q, refs, 6).then((hits) => { if (hits.length) used(w, refs.filter((r) => hits.some((h) => h.refId === r.id)), 'LEXI: ' + String(q).slice(0, 80)); return { hits, refs }; });
+  }
+  return { grantsFor, passages, block, list, searchAll, search: (w, q, ids, clientId) => search(w, q, pick(w, ids, clientId, true), 6), canSee, docText,
     refsOf: (w, ids) => pick(w, ids, '', false) };
 }
 

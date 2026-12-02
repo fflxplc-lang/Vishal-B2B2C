@@ -7360,7 +7360,7 @@ const lexiBridge = require('./lexi-bridge').install({ app, checkApiKey, signedIn
     publishChange([key], 'server');
   },
   notify: notifyInApp, dataDir: path.dirname(DB_FILE), platform: () => aiPlatform, ria: riaBridge.scoped,
-  aiRoute, aiUsable, modelsUsable: () => gatewayState().usable.length > 0 });
+  aiRoute, aiUsable, modelsUsable: () => gatewayState().usable.length > 0, knowledge: riaBridge.knowledge, market: () => marketIntel });
 process.on('exit', () => lexiBridge.stop());
 /* MARKET INTELLIGENCE: the dashboard, watchlists, alerts, research and predictions (market-intel.js). */
 const marketIntel = require('./market-intel').install({ app, checkApiKey, signedInUser, access, marketQuote, marketCandles, marketSearch, navList,

@@ -89,9 +89,9 @@ suite(async t => {
   });
 
   t.section('the service and the agents offered');
-  await t.step('status lists the nine agents for an administrator', async () => {
+  await t.step('status lists the twelve agents for an administrator', async () => {
     const r = await api(t, 'GET', '/api/lexi/status');
-    if(r.status !== 200 || r.json.agents.length !== 9) throw new Error(JSON.stringify(r.json).slice(0, 300));
+    if(r.status !== 200 || r.json.agents.length !== 12) throw new Error(JSON.stringify(r.json).slice(0, 300));
     return r.json.agents.map(a => a.id).join(', ');
   });
   await t.step('a partner L1 is not offered the business agent, and is refused it by name', async () => {
@@ -273,6 +273,25 @@ suite(async t => {
     return 'not claimed';
   });
 
+  await t.step('the Report Generation agent finds the last report and prepares it again from a button', async () => {
+    const r = await t.eval(async () => {
+      if(!ai.open) aiTogglePanel();
+      const ask = async q => { const el = document.getElementById('aiInput'); if(el) el.value = q; ai.draft = q; await aiSend(); return ai.turns[ai.turns.length - 1]; };
+      await ask('Client Portfolio Report for ZZ Ravi Lexione');
+      const card = await ask('@reports prepare the same report for ZZ Ravi Lexione again, updated');
+      const ti = ai.turns.length - 1;
+      const btn = [...document.querySelectorAll('#aiTurns [data-ti="' + ti + '"] button')].find(b => b.textContent === 'Prepare it');
+      if(!btn) return {kind: card.kind, text: (card.run && card.run.answer || {}).text};
+      btn.click();
+      for(let i = 0; i < 50 && ai.turns[ai.turns.length - 1].kind !== 'rpt'; i++) await new Promise(r => setTimeout(r, 100));
+      const last = ai.turns[ai.turns.length - 1];
+      const none = await ask('@knowledge what does the saved plan say about insurance?');
+      return {agent: card.run.agent.id, last: last.kind, compare: !!(last.report && last.report.sections[0].compare), none: (none.run && none.run.answer || {}).text || ''};
+    });
+    if(r.agent !== 'reports' || r.last !== 'rpt' || !r.compare || !/no saved references/i.test(r.none)) throw new Error(JSON.stringify(r));
+    return 'prepared again with a comparison; Knowledge agent says there are no references';
+  });
+
   t.section('Setup › AI Management');
   await t.step('the four screens draw', async () => {
     const r = await t.eval(async () => {
@@ -281,7 +300,7 @@ suite(async t => {
         openSetupScreen(k);
         for(let i = 0; i < 60; i++){ await new Promise(r => setTimeout(r, 100)); const tx = document.body.textContent; if(!/Loading/.test((document.querySelector('.card:nth-of-type(2)') || {}).textContent || '') && /Agents \(|Save tools|Save rules|By agent/.test(tx)) break; }
         const tx = document.body.textContent;
-        out[k] = {lxagents: /Agents \(9\)/, lxtools: /Save tools/, lxapprovals: /Save rules/, lxmonitor: /By agent/}[k].test(tx);
+        out[k] = {lxagents: /Agents \(12\)/, lxtools: /Save tools/, lxapprovals: /Save rules/, lxmonitor: /By agent/}[k].test(tx);
       }
       return out;
     });

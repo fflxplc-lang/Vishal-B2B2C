@@ -138,6 +138,31 @@ class LexiTest(unittest.TestCase):
         bad = analytics.compliance_check(BUNDLE, an, {'items': []})
         self.assertEqual(bad['status'], 'fail')
 
+    # ------------------------------------------- knowledge, reports, predictions --
+    def test_knowledge_report_and_predictive_agents(self):
+        for text, want in [('from the saved references, what is the term insurance policy number?', 'knowledge'),
+                           ('generate the same report as last month for Ravi, updated', 'reports'),
+                           ('forecast the HDFC Bank share price for next year', 'predictive')]:
+            a, _ = self.lx.route(cfg(), text)
+            self.assertEqual(a and a['id'], want, text)
+        d = Drive(self, {'boss.refs_search': {'passages': [{'title': 'Ravi \u2014 Profile \u203a insurance notes v2, part 1', 'text': 'The term insurance is with ZZ Life, policy number LX-777. Renewal every March.'}], 'refs': [{'id': 'REF-1', 'name': 'Ravi \u2014 Profile'}]}})
+        r = d.run(self.lx, self.start('from the saved references, what is the term insurance policy number?'))
+        self.assertEqual(r['status'], 'done')
+        self.assertIn('LX-777', json.dumps(r['answer']))
+        d = Drive(self, {'boss.report_plan': {'report': {'type': 'report', 'mode': 'update', 'runId': 'RRUN-1', 'templateName': 'Client Portfolio Report', 'subject': {'kind': 'client', 'id': 'C1', 'label': 'Ravi'}, 'lastAt': '2026-11-02T10:00:00Z'}}})
+        r = d.run(self.lx, self.start('generate the same report as last month for Ravi, updated'))
+        act = next(x for x in r['answer']['sections'] if x['kind'] == 'action')
+        self.assertEqual(act['action']['runId'], 'RRUN-1')
+        self.assertIn('compared with the one of 2026-11-02', r['answer']['text'])
+        research = {'name': 'HDFC Bank Limited', 'symbol': 'HDFCBANK.NS', 'overall': 'Positive', 'confidence': 'Medium', 'signals': [{'name': 'Trend', 'detail': 'uptrend', 'v': 1}],
+                    'performance': {'returnsPct': {'year': 12.5}, 'annVol': 21.0}, 'scenarios': [{'label': '1 year', 'p10': 650, 'p50': 760, 'p90': 900, 'pUp': 64}],
+                    'risks': ['No fundamentals from this source.'], 'limitations': ['Probabilities, not promises.'], 'disclosure': 'General research, not personal advice.'}
+        d = Drive(self, {'market.research': {'research': research}})
+        r = d.run(self.lx, self.start('forecast the HDFC Bank share price for next year'))
+        titles = [x['title'] for x in r['answer']['sections']]
+        self.assertTrue(any(t.startswith('Scenarios') for t in titles) and 'Disclosure' in titles)
+        self.assertIn('overall **Positive**', r['answer']['text'])
+
     # -------------------------------------------------------- Example B --
     def test_access_explained_and_request_prepared(self):
         d = Drive(self, {'boss.resolve_member': {'member': {'id': 'T2', 'name': 'Amit'}}, 'boss.resolve_module': {'module': {'key': 'CMS', 'label': 'Client Journey'}},
