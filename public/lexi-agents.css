@@ -1,0 +1,27 @@
+/* LEXI agents (lexi-agents.js): the chat card and Setup › AI Management. */
+.lx-card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card, #fff);max-width:100%}
+.lx-head{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px}
+.lx-agent{font-weight:700}
+.lx-st{font-size:11.5px;border-radius:10px;padding:2px 8px;border:1px solid var(--line);white-space:nowrap}
+.lx-ok{color:var(--ok, #15803d)} .lx-warn{color:#b45309} .lx-bad{color:var(--danger, #b91c1c)}
+.lx-text{font-size:13px;line-height:1.5}
+.lx-ai{margin:2px 0 6px}
+.lx-sec{margin:10px 0 0}
+.lx-sec-t{font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 4px}
+.lx-tbl td,.lx-tbl th{font-size:12px}
+.lx-kv{border-collapse:collapse;font-size:12.5px} .lx-kv td{padding:2px 12px 2px 0;vertical-align:top} .lx-kv td:first-child{color:var(--muted)}
+.lx-list{margin:0;padding-left:18px;font-size:12.5px}
+.lx-pre{white-space:pre-wrap;font:inherit;font-size:12.5px;background:var(--soft, #f6f7f9);border-radius:8px;padding:8px 10px;margin:0}
+.lx-bar{display:grid;grid-template-columns:minmax(90px,30%) 1fr auto;gap:8px;align-items:center;font-size:12px;margin:3px 0}
+.lx-bar-l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lx-bar-track{background:var(--line);border-radius:4px;height:10px;overflow:hidden;display:block}
+.lx-bar-fill{display:block;height:100%;background:var(--accent, #0F766E)}
+.lx-bar-v{white-space:nowrap;color:var(--muted)}
+.lx-approve{margin:10px 0 0;padding:10px 12px;border:1px solid #f59e0b;border-radius:8px;background:rgba(245,158,11,.07);font-size:13px}
+.lx-opts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
+.lx-val{margin:8px 0 0;font-size:12px} .lx-v{margin:2px 0} .lx-v-error{color:var(--danger, #b91c1c)} .lx-v-warn{color:#b45309} .lx-v-info{color:var(--muted)}
+.lx-steps{margin:8px 0 0;font-size:12px} .lx-steps summary{cursor:pointer;color:var(--muted)}
+.lx-step{margin:2px 0 2px 6px} .lx-s-failed,.lx-s-refused,.lx-s-rejected{color:var(--danger, #b91c1c)} .lx-s-skipped{color:var(--muted)}
+.lx-chk{display:inline-flex;gap:6px;align-items:center;margin:2px 12px 2px 0} .lx-chk input{width:auto}
+.lx-tools{margin:0 0 8px;padding-left:22px} .lx-tools li{margin:3px 0}
+.lx-tool-acts{margin-left:6px}

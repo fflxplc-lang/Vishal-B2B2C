@@ -113,6 +113,20 @@ const PROMPTS = [
 const PROMPT_KEYS = PROMPTS.map((p) => p.key);
 
 const PROFILES = ['Conservative', 'Moderate', 'Aggressive'];
+
+/* LEXI agents (lexi/catalog.json): the tools exist in code; the agents, their
+   tools, routing, roles, models, instructions, limits and the approval rules
+   are configuration, validated and versioned here like everything else. */
+let LEXI = { agents: [], tools: [], levels: {}, approvers: {} };
+try { LEXI = require('./lexi/catalog.json'); } catch (e) { /* no LEXI catalog: the agent sections stay empty */ }
+const LEXI_TOOL = Object.fromEntries((LEXI.tools || []).map((t) => [t.id, t]));
+const APPROVERS = ['none', 'user', 'manager', 'approver', 'admin'];
+const APPROVER_RANK = Object.fromEntries(APPROVERS.map((a, i) => [a, i]));
+const AGENT_LIMITS = { timeoutMs: 120000, retries: 1, maxSteps: 12, dailyRunsPerUser: 500 };
+function lexiDefaultAgents() {
+  return (LEXI.agents || []).map((a, i) => Object.assign({ enabled: true, model: [], useModel: true, fallback: '', priority: 100 + i,
+    knowledge: { categories: [], builtinSops: true }, limits: Object.assign({}, AGENT_LIMITS) }, JSON.parse(JSON.stringify(a))));
+}
 const KB_CATEGORIES = ['SOP', 'Policy', 'Workflow', 'Manual', 'Technical', 'Product', 'Compliance', 'Training', 'Note', 'Other'];
 const KB_ENGINES_DEFAULT = ['knowledge', 'conversation', 'financial', 'portfolio', 'market', 'business'];
 
@@ -126,6 +140,10 @@ function defaults() {
     finance: { targets: null, peBands: null },
     sources: { internal: {}, marketRefreshHours: 6, liveMarket: true },
     knowledge: { disabledBuiltin: [], maxChunks: 6 },
+    agents: { list: lexiDefaultAgents() },
+    agentTools: { tools: {} },
+    approvals: { levels: Object.fromEntries(Object.keys(LEXI.levels || {}).map((k) => [k, LEXI.levels[k].approval])) },
+    orchestrator: { enabled: true, modelRouting: true, modelCompose: true, chatRouting: 'auto' },
   };
 }
 const SECTIONS = Object.keys(defaults());
@@ -221,6 +239,75 @@ function validate(section, v, ctx) {
     if (v.maxChunks !== undefined && (!isFinite(n) || n < 1 || n > 12)) err('Excerpts per answer must be between 1 and 12.');
     out = { disabledBuiltin: (Array.isArray(v.disabledBuiltin) ? v.disabledBuiltin : []).map((x) => str(x, 60)).filter((x) => /^[\w-]+$/.test(x)).slice(0, 500),
       maxChunks: isFinite(n) && n >= 1 ? Math.round(n) : 6 };
+  } else if (section === 'agents') {
+    const list = Array.isArray(v.list) ? v.list : [];
+    if (list.length > 40) err('At most 40 agents.');
+    const ids = new Set();
+    out = { list: [] };
+    list.slice(0, 40).forEach((a, i) => {
+      if (!isObj(a)) return err('Agent ' + (i + 1) + ' is not an agent.');
+      const id = str(a.id, 40).toLowerCase().replace(/[^a-z0-9_]/g, '');
+      const name = str(a.name, 80).trim();
+      const label = name || id || 'Agent ' + (i + 1);
+      if (!id) return err(label + ': give it an id (letters, digits, _).');
+      if (ids.has(id)) return err('Two agents have the id "' + id + '".');
+      ids.add(id);
+      if (!name) err(id + ': give it a name.');
+      const tools = (Array.isArray(a.tools) ? a.tools : []).map(String).filter((t, j, arr) => arr.indexOf(t) === j).slice(0, 20);
+      tools.forEach((t) => { if (!LEXI_TOOL[t]) err(label + ': "' + t + '" is not a LEXI tool.'); });
+      if (!tools.length) err(label + ': choose at least one tool.');
+      const r = isObj(a.routing) ? a.routing : {};
+      const keywords = (Array.isArray(r.keywords) ? r.keywords : String(r.keywords || '').split(',')).map((k) => str(k, 60).trim().toLowerCase()).filter(Boolean).slice(0, 40);
+      const patterns = (Array.isArray(r.patterns) ? r.patterns : String(r.patterns || '').split('\n')).map((p) => str(p, 300).trim()).filter(Boolean).slice(0, 20);
+      patterns.forEach((p) => { try { new RegExp(p, 'i'); } catch (e) { err(label + ': the pattern "' + p.slice(0, 40) + '" is not valid (' + e.message + ').'); } });
+      const maxLevel = Number(a.maxLevel);
+      if (!(maxLevel >= 1 && maxLevel <= 5)) err(label + ': the permission level must be 1 to 5.');
+      const model = (Array.isArray(a.model) ? a.model : []).map((x) => String(x).toLowerCase()).filter((x, j, arr) => arr.indexOf(x) === j).slice(0, 4);
+      model.forEach((m) => { if (!ctx.isModel(m)) err(label + ': "' + m + '" is not a connected AI model.'); });
+      const lim = isObj(a.limits) ? a.limits : {};
+      const n = (k, lo, hi) => { const x = lim[k] === undefined || lim[k] === '' ? AGENT_LIMITS[k] : Number(lim[k]); if (!isFinite(x) || x < lo || x > hi) err(label + ': ' + k + ' must be between ' + lo + ' and ' + hi + '.'); return Math.round(isFinite(x) ? x : AGENT_LIMITS[k]); };
+      const kn = isObj(a.knowledge) ? a.knowledge : {};
+      out.list.push({ id, name: name || id, enabled: a.enabled !== false, description: str(a.description, 300), purpose: str(a.purpose, 600),
+        tools, routing: { keywords, patterns }, roles: [...new Set((Array.isArray(a.roles) ? a.roles : []).filter((x) => AUDIENCE.includes(x)))],
+        maxLevel: Math.max(1, Math.min(5, Math.round(maxLevel) || 2)), model, useModel: a.useModel !== false, instructions: str(a.instructions, 4000),
+        fallback: str(a.fallback, 40), priority: Math.max(1, Math.min(999, Number(a.priority) || 100)),
+        knowledge: { categories: (Array.isArray(kn.categories) ? kn.categories : []).filter((c) => KB_CATEGORIES.includes(c)), builtinSops: kn.builtinSops !== false },
+        limits: { timeoutMs: n('timeoutMs', 5000, 600000), retries: n('retries', 0, 3), maxSteps: n('maxSteps', 1, 20), dailyRunsPerUser: n('dailyRunsPerUser', 0, 10000) } });
+    });
+    out.list.forEach((a) => { if (a.fallback && !ids.has(a.fallback)) err(a.name + ': the fallback agent "' + a.fallback + '" does not exist.'); if (a.fallback === a.id) err(a.name + ': an agent cannot fall back to itself.'); });
+  } else if (section === 'agentTools') {
+    const t = isObj(v.tools) ? v.tools : {};
+    out = { tools: {} };
+    Object.keys(t).forEach((id) => {
+      const def = LEXI_TOOL[id];
+      if (!def) return err('"' + id + '" is not a LEXI tool.');
+      const x = isObj(t[id]) ? t[id] : {};
+      const level = x.level === undefined || x.level === '' ? def.level : Number(x.level);
+      if (!(level >= 1 && level <= 5)) return err(def.label + ': the level must be 1 to 5.');
+      /* A tool can be made stricter, never laxer than what it does. */
+      if (level < def.level) err(def.label + ': it cannot be set below level ' + def.level + ' — that is what it does.');
+      const approver = x.approver ? String(x.approver) : '';
+      if (approver && !APPROVERS.includes(approver)) err(def.label + ': unknown approver "' + approver + '".');
+      if (approver && level >= 3 && approver === 'none') err(def.label + ': a level ' + level + ' tool needs an approval.');
+      if (approver && level >= 5 && APPROVER_RANK[approver] < APPROVER_RANK.admin) err(def.label + ': a level 5 tool needs an administrator’s approval.');
+      if (approver && def.approver && APPROVER_RANK[approver] < APPROVER_RANK[def.approver]) err(def.label + ': it needs at least “' + LEXI.approvers[def.approver] + '”.');
+      out.tools[id] = { enabled: x.enabled !== false, level: Math.round(level), approver,
+        roles: Array.isArray(x.roles) ? [...new Set(x.roles.filter((r) => AUDIENCE.includes(r)))] : null };
+    });
+  } else if (section === 'approvals') {
+    const l = isObj(v.levels) ? v.levels : {};
+    out = { levels: {} };
+    ['1', '2', '3', '4', '5'].forEach((k) => {
+      const a = l[k] === undefined ? ((LEXI.levels || {})[k] || {}).approval || 'none' : String(l[k]);
+      if (!APPROVERS.includes(a)) return err('Level ' + k + ': unknown approver "' + a + '".');
+      if (Number(k) >= 3 && a === 'none') err('Level ' + k + ' actions always need an approval.');
+      if (k === '5' && a !== 'admin') err('Level 5 actions need an administrator’s approval.');
+      out.levels[k] = a;
+    });
+  } else if (section === 'orchestrator') {
+    const cr = v.chatRouting === undefined ? 'auto' : String(v.chatRouting);
+    if (['auto', 'mention'].indexOf(cr) < 0) err('Chat routing is “auto” or “mention”.');
+    out = { enabled: v.enabled !== false, modelRouting: v.modelRouting !== false, modelCompose: v.modelCompose !== false, chatRouting: cr === 'mention' ? 'mention' : 'auto' };
   } else return { errs: ['Unknown section.'] };
   return { errs, value: out };
 }
@@ -268,8 +355,8 @@ function install({ app, checkApiKey, signedInUser, access, storeList, dataDir, a
   const section = (k) => { const v = state.sections[k]; return v === undefined ? D[k] : v; };
 
   // ------------------------------------------------------------ who is asking --
-  function whoOf(req) {
-    const user = signedInUser(req);
+  function whoOf(req) { return whoOfUser(signedInUser(req)); }
+  function whoOfUser(user) {
     if (!user) return null;
     const p = access.principal(user);
     const m = (p && p.member) || {};
@@ -564,7 +651,8 @@ function install({ app, checkApiKey, signedInUser, access, storeList, dataDir, a
       ver: state.ver, sections: Object.fromEntries(SECTIONS.map((k) => [k, section(k)])), defaults: D,
       catalog: { engines: ENGINES, features: FEATURES, audience: AUDIENCE.map((a) => ({ key: a, label: AUDIENCE_LABEL[a] })), routeTargets: ROUTE_TARGETS,
         builtinRoutes: BUILTIN_ROUTES, tasks: TASKS, prompts: PROMPTS.concat(gateway.models().map((id) => ({ key: 'model:' + id, label: 'Model-specific instructions — ' + gateway.name(id), where: 'server', def: '' }))),
-        profiles: PROFILES, kbCategories: KB_CATEGORIES, models: gateway.models().map((id) => ({ id, name: gateway.name(id), usable: gateway.usable(id).ok })) },
+        profiles: PROFILES, kbCategories: KB_CATEGORIES, models: gateway.models().map((id) => ({ id, name: gateway.name(id), usable: gateway.usable(id).ok })),
+        lexi: { tools: LEXI.tools || [], levels: LEXI.levels || {}, approvers: LEXI.approvers || {}, defaultAgents: lexiDefaultAgents() } },
       prompts: Object.fromEntries(Object.keys(state.prompts).map((k) => [k, state.prompts[k]])),
       history: state.history.slice(-60).reverse().map((h) => ({ ver: h.ver, at: h.at, by: h.by, section: h.section, reason: h.reason, restoredFrom: h.restoredFrom || null })),
     };
@@ -682,6 +770,8 @@ function install({ app, checkApiKey, signedInUser, access, storeList, dataDir, a
   return {
     engineOn, featureCheck, featureCheckReq, sourceOn, taskChain, promptText, serverLayers, recordUsage, whoOf,
     kbSearch, kbBlock, finance: () => section('finance'), marketRefreshHours: () => section('sources').marketRefreshHours,
+    whoOfUser, AUDIENCE, APPROVERS,
+    lexi: () => ({ agents: section('agents').list, tools: section('agentTools').tools, approvals: section('approvals'), orchestrator: section('orchestrator') }),
     FEATURES, ENGINES,
   };
 }

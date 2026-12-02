@@ -13,3 +13,7 @@ pypdf>=4.0,<8
 python-docx>=1.1,<2
 lxml>=5.0,<7
 vaderSentiment>=3.3,<4
+# LEXI, the agent orchestrator (lexi/), runs in the same environment. Tested
+# with: fastapi 0.165.0, uvicorn 0.55.0.
+fastapi>=0.110,<1
+uvicorn>=0.29,<1

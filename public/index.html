@@ -29,6 +29,9 @@
 <!-- RIA AI report templates: a report made once, prepared again for anybody by asking. -->
 <script src="/report-templates.js"></script>
 <link rel="stylesheet" href="/report-templates.css">
+<!-- LEXI agents: the agent card in the RIA AI chat and Setup › AI Management (lexi-agents.js; the orchestrator is lexi/). -->
+<script src="/lexi-agents.js"></script>
+<link rel="stylesheet" href="/lexi-agents.css">
 <link rel="stylesheet" href="/skill-center.css">
 <link rel="stylesheet" href="/ria.css">
 <!-- The Live AUM book, as RIA AI's total AUM reads it (the server require()s the same file). -->
@@ -41354,6 +41357,7 @@ async function openNotification(id){
   if(!n) return;
   window._notifOpen = false;
   n.readAt = n.readAt || new Date().toISOString();
+  if(n.kind === 'lexiApproval' && window.Lexi){ render(); Lexi.openRun(n.arg); return; }
   if(n.view) navigate(n.view, n.arg || undefined); else render();
   const target = NOTIF_FOCUS[n.kind];
   if(target) setTimeout(()=>{
@@ -70567,6 +70571,7 @@ function aiScrollTurns(keepTop){
 function aiTurnHtml(t){
   const ti = ai.turns.indexOf(t);
   if((t.kind==='rpt' || t.kind==='rpt-pick') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
+  if(t.kind==='lexi' && window.Lexi) return Lexi.turnHtml(t, ti);
   /* Any answer can be kept as a report template and asked for again for somebody else. */
   const rtSave = window.RptTemplates && !t.live ? RptTemplates.saveButtonHtml(t, ti) : '';
   if(t.kind==='ria' && typeof riaChatCard === 'function') return riaChatCard(t) + (rtSave ? `<div class="ai-turn ai-bot" data-ti="${ti}">${rtSave}</div>` : '');
@@ -70717,9 +70722,11 @@ async function aiSend(){
       const awaiting = !!(ai.flow && ai.flow.step==='await_value');
       /* A report template asked for by name ("Client Portfolio Report for Ramesh"), or "same report for …". */
       const tplHit = !awaiting && window.RptTemplates ? RptTemplates.intent(q) : null;
-      const nav = tplHit || awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
-      const desk = tplHit || nav ? null : await riaDeskHandle(q);
-      quick = tplHit ? await RptTemplates.chatRun(tplHit, q) : desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
+      /* A LEXI agent: addressed by name ("@business …"), or one whose routing rules (Setup › AI Management) claim the request. */
+      const lxHit = !awaiting && !tplHit && window.Lexi ? await Lexi.intent(q) : null;
+      const nav = tplHit || lxHit || awaiting || riaDetectClientOnboarding(q) ? null : bossPageOpenIntent(q);
+      const desk = tplHit || lxHit || nav ? null : await riaDeskHandle(q);
+      quick = tplHit ? await RptTemplates.chatRun(tplHit, q) : lxHit ? await Lexi.chatRun(lxHit, q, ai.forceClient && ai.forceClient.id ? {clientId: ai.forceClient.id} : {}) : desk ? desk : nav ? bossOpenNow(q, nav) : riaTotalAumIntent(q) ? await riaTotalAumTurn() : null;
     }catch(e){ aiIgnoreStale(e); return; }
     if(conv !== (ai.conv || 0)) return;
     ai.busy = false;
@@ -91479,6 +91486,12 @@ const SETTINGS_CATEGORIES = [
     ['aicusage','Usage Monitoring','manageModuleSettings','tab','Requests, failures and fallbacks by model, feature and role.'],
     ['aiclogs','Logs & History','manageModuleSettings','tab','Configuration versions with restore, errors, and the AI audit trail.'],
   ]},
+  {id:'aimanage', label:'AI Management', icon:'\ud83e\udde0', tabs:[
+    ['lxagents','Agent Configuration','manageModuleSettings','tab','The LEXI agents — their tools in order, routing, who may use them, permission level, models, instructions and limits.'],
+    ['lxtools','Agent Tools','manageModuleSettings','tab','Every tool an agent can use: switch off, make stricter, or close to some roles.'],
+    ['lxapprovals','Agent Approvals','manageModuleSettings','tab','Who approves each permission level, and the actions waiting for an approval.'],
+    ['lxmonitor','Agent Monitoring','manageModuleSettings','tab','Runs, steps, failures, approvals and timing by agent and tool, and each run’s history.'],
+  ]},
   {id:'data', label:'Import / Export & Backup', icon:'\ud83d\uddc4\ufe0f', tabs:[
     ['export','Export','manageModuleSettings','tab','Take data out \u2014 one module, several, or everything at once.'],
     ['importback','Import','manageModuleSettings','tab','Put an exported file back \u2014 the same modules Export covers.'],
@@ -91528,6 +91541,7 @@ const SETTINGS_TAB_VIEWS = {
   aicmodels: ()=>renderAicModels(), aicengines: ()=>renderAicEngines(), aicrouting: ()=>renderAicRouting(), aicknowledge: ()=>renderAicKnowledge(),
   aicsources: ()=>renderAicSources(), aicfeatures: ()=>renderAicFeatures(), aicprompts: ()=>renderAicPrompts(), aicfinance: ()=>renderAicFinance(),
   aicintegrations: ()=>renderAicIntegrations(), aicusage: ()=>renderAicUsage(), aiclogs: ()=>renderAicLogs(),
+  lxagents: ()=>Lexi.renderAgents(), lxtools: ()=>Lexi.renderTools(), lxapprovals: ()=>Lexi.renderApprovals(), lxmonitor: ()=>Lexi.renderMonitor(),
   modulesetup: ()=>renderSettingsModules(),
   company: ()=>renderSettingsCompany(), branches: ()=>renderSettingsBranches(),
   departments: ()=>renderSettingsDepartments(),

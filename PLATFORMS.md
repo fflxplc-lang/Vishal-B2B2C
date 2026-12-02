@@ -350,3 +350,40 @@ A report made once is a template. Ask for it again — "**Client Portfolio Repor
 **Which data RIA AI uses.** RIA menu › Statements & Reports › *Data RIA AI Uses* (or ask "which data does RIA AI use?") lists every source and field: client profile, holdings, SIPs, transactions, goals, insurance, clients, leads, business, meetings, reviews and tasks. A source the person has no permission for is marked.
 
 Stored in `reportTemplates` (loaded with the other stores). Tests: `tests/suites/ria-report-templates.js`.
+
+## LEXI agents — Setup → AI Management (`lexi/`, `lexi-bridge.js`, `public/lexi-agents.js`)
+
+LEXI answers a request with one of nine agents: Portfolio Intelligence, Financial Advisor, Market Research, BOSS System, Business Intelligence, Document Intelligence, Communication, Workflow Automation and Compliance Review. Every agent is configuration, not code. It has its tools in order (its playbook), the requests it answers (keywords and patterns), who may use it, a permission level, its models, instructions, knowledge categories and limits. An administrator adds, edits, switches off and restores agents in Setup.
+
+**How a request runs**
+1. **Understand.** The agent's routing rules pick it. With no match, a model may pick, if that is allowed and one is connected. "@business …" or "@lexi …" addresses an agent directly. The request's entities are read: client, family, period ("previous month", "FY 2025-26"…), date, branch/RM/partner.
+2. **Plan.** The agent's tools, minus any that are switched off, closed to the person's role, or above the agent's level.
+3. **Retrieve.** Node runs every BOSS tool **as the person who asked**: clients, families, holdings, business and team are read through `access.js` and RIA's scoped readers.
+4. **Calculate.** The Python service (`lexi/analytics.py`) calculates deterministically: allocation against the policy target, drift, overlaps and concentration, financial health, the branch/RM/partner comparison with growth and outliers, recommendations, and the compliance review. The model never decides a figure. When a model is connected and allowed, it only words the answer from these facts.
+5. **Validate.** Failed, refused and skipped steps, missing data, compliance findings and assumptions (e.g. "no period named, so last month was used") are shown with the answer.
+6. **Approve.** A step at level 3 or above stops for approval before it runs.
+7. **Record.** Every run, step, timing, error, approval and answer is kept.
+
+**Permission levels.** L1 reads and answers. L2 analyses and reports. L3 prepares a task, change or recommendation. L4 executes an approved BOSS operation. L5 is sensitive. Who approves each level is set in **Agent Approvals**: the person who asked, their reporting manager, an advisor with *Approve Allocations*, or an administrator. L3+ always needs an approval and L5 an administrator's. A tool can be made stricter in **Agent Tools** but never set below what it does. Node executes an L3+ tool only with an approval **it issued itself**, for that run, that step and that tool, once. The orchestrator cannot approve anything.
+
+**The examples**
+- *"Analyze Ravi's complete family portfolio and suggest what changes are required."* Portfolio Intelligence returns: family value, invested amount, gain and XIRR; allocation against the risk profile's target; holdings, overlaps and concentration; financial health; draft recommendations; and the compliance review. Approving it needs an advisor. Once approved, BOSS raises a task for the client's RM to share the recommendations. A failed compliance review blocks approval. An unsuitable current portfolio counts as a failure only when no recommendation corrects it.
+- *"Why is my team member Amit unable to access the Client Journey module?"* BOSS System reads Amit's account, status, permission grid and partner level. It explains which View permissions are missing and where an administrator grants them, then prepares an access request. The request is raised (Setup › Access Requests, administrators notified) only once approved. A person may ask about themselves and people who report to them.
+- *"Compare the performance of all branches for the previous month."* Business Intelligence returns clients, new clients, AUM, monthly SIP, leads and business by branch (or RM or partner), ranked. It includes growth on the month before, charts, observations and unusual results. It uses only the records the person can see.
+- *"Create a follow-up task for Ravi for tomorrow and assign it to the mapped RM."* Workflow Automation prepares the task for the client's RM and shows it for approval. The task is created only when approved, and its id is reported only after BOSS confirms the saved record.
+
+**Who gets which agent.** Each agent lists the roles it is for: Administrators, Employees, Partner staff, Partner L1–L7. Portfolio Intelligence and Workflow Automation are not open to partner L1–L2, and Business Intelligence and Compliance Review are open only to employees and partner L5–L7. An agent not open to someone is neither offered to them nor run for them, even when asked for by name. A tool can be closed to roles in every agent at once.
+
+**Setup → AI Management**
+- **Agent Configuration**: the orchestrator switches (on, model routing, model wording, chat routing "auto" or "@mention only"), the agents table, the editor (tools in order, routing, roles, level, models tried first, instructions, knowledge, limits: time, retries, steps and runs per person per day, hand-over agent), and *Which agent would answer?*
+- **Agent Tools**: on/off, level, approver and roles per tool, and which agents use it.
+- **Agent Approvals**: the rules per level, and the queue of runs waiting for an approval the viewer may give, with Approve / Reject. Approvers are also notified in BOSS; the notification opens the run in the chat.
+- **Agent Monitoring**: runs by status; per agent (runs, completed, errors, waiting, approvals, average time, model calls); per tool (calls, failures, average time); recent runs, each openable with its steps and history.
+
+Agent settings are four sections of the AI configuration (`agents`, `agentTools`, `approvals`, `orchestrator`). The server validates them: tools must exist, patterns must compile, models must be connected, roles must be real, limits must be in range, and approval floors hold. Each change is versioned and audited, and can be restored from Setup › AI Control Center › Logs & History. The next request uses it.
+
+**The service.** BOSS starts `python -m uvicorn lexi.app:app` on 127.0.0.1, on a free port, with a random key, using the same Python environment as RIA (`ria/requirements.txt` now includes fastapi and uvicorn; deploy installs them). Settings: `CRM_LEXI=off` switches it off; `CRM_LEXI_PYTHON` sets the interpreter (default `CRM_RIA_PYTHON`, then `ria/.venv`); `CRM_LEXI_DATA_DIR` sets where runs are kept (default `lexi-data/` next to the database, newest 5000 kept). Approvals and actions are written to `lexi-audit.log`.
+
+Routes: `GET /api/lexi/status`, `POST /api/lexi/run`, `POST /api/lexi/runs/:id/approve`, `GET /api/lexi/runs` (own; `all=1` for administrators; `pending=1` for the approval queue), `GET /api/lexi/runs/:id`, `GET /api/lexi/metrics` (administrators).
+
+Tests: `lexi/tests/test_lexi.py` (`python -m unittest lexi.tests.test_lexi`, the orchestrator and calculations without Node) and `tests/suites/lexi-agents.js` (end to end: Examples A–D, roles, partner L1, data permissions, approvals, configuration, the chat card, Setup screens and monitoring).

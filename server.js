@@ -7317,6 +7317,22 @@ aiPlatform = require('./ai-platform').install({ app, checkApiKey, signedInUser, 
     ask: ({ system, question, req, task }, cb) => aiRoute({ connector: 'auto', system, messages: [{ role: 'user', content: question }],
       maxTokens: 600, temperature: 0.2, req, source: 'prompt-test', task }, cb),
   } });
+/* LEXI — THE AGENTS: the Python orchestrator (lexi/) plans and calculates;
+   every BOSS tool runs here as the person who asked, and nothing at level 3
+   or above runs without an approval this server issued (lexi-bridge.js). */
+const lexiBridge = require('./lexi-bridge').install({ app, checkApiKey, signedInUser, access, storeList,
+  saveList: (key, list) => {
+    const before = store[key];
+    const next = stampRows(storeList(key), list);
+    store[key] = JSON.stringify(next);
+    writeHistory(key, before, next, 'LEXI');
+    storeRevision++;
+    writeToDisk();
+    publishChange([key], 'server');
+  },
+  notify: notifyInApp, dataDir: path.dirname(DB_FILE), platform: () => aiPlatform, ria: riaBridge.scoped,
+  aiRoute, aiUsable, modelsUsable: () => gatewayState().usable.length > 0 });
+process.on('exit', () => lexiBridge.stop());
 /* The separate partner login is gone: partners sign in to BOSS itself
    (Setup › Partner Levels). An old link or bookmark lands on the one
    sign-in page rather than on nothing. */

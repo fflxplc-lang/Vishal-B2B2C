@@ -24,6 +24,10 @@ backups/
 # RIA AI engine: its local virtual environment and its data
 ria/.venv/
 ria/**/__pycache__/
+lexi/**/__pycache__/
+lexi/.data/
+lexi-data/
+lexi-audit.log
 ria-data/
 
 # Browser-suite scratch (servers, stores, logs)

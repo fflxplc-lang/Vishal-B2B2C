@@ -153,8 +153,8 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
   }
 
   /* ---- who is asking ------------------------------------------------------------- */
-  function who(req) {
-    const user = signedInUser(req);
+  function who(req) { return whoOfUser(signedInUser(req)); }
+  function whoOfUser(user) {
     if (!user) return { error: 401 };
     const p = access.principal(user);
     if (!p) return { error: 401 };
@@ -759,7 +759,11 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     call('POST', '/market/refresh', { who: SYSTEM, json: {} }).catch(() => {});
   }, 10 * 60 * 1000).unref();
 
-  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start, extract };
+  /* For LEXI (lexi-bridge.js): the same permission-scoped readers, so an agent
+     sees exactly what this person sees in RIA and in BOSS. */
+  const scoped = { whoOfUser, visibleRows, visibleClients, bundleFor, policyData, mayReadModule, clientName, storeValueSafe,
+    market: () => call('GET', '/market/status', { timeout: 20000 }).then((r) => (r.status === 200 ? jsonOf(r) : Promise.reject(new Error(jsonOf(r).error || 'HTTP ' + r.status)))) };
+  return { state: () => ({ state: svc.state, error: svc.error, python: PY }), stop, start, extract, scoped };
 }
 
 module.exports = { install, MODULE_OF };

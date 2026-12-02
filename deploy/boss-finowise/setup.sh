@@ -120,6 +120,8 @@ if [ -x $RIA_VENV/bin/python ]; then
   runuser -u $U -- $RIA_VENV/bin/python -m pip install -q --upgrade pip >/dev/null 2>&1 || true
   if runuser -u $U -- $RIA_VENV/bin/python -m pip install -q -r $APP/ria/requirements.txt; then
     echo "RIA engine: $($RIA_VENV/bin/python -c 'import pandas, sklearn; print("pandas", pandas.__version__, "· scikit-learn", sklearn.__version__)')"
+    # LEXI, the agent orchestrator, runs in the same environment (fastapi + uvicorn, in the same requirements).
+    echo "LEXI agents: $($RIA_VENV/bin/python -c 'import fastapi, uvicorn; print("fastapi", fastapi.__version__, "· uvicorn", uvicorn.__version__)' 2>/dev/null || echo 'not installed — LEXI agents will say so')"
   else
     echo "WARNING: the RIA engine's Python packages did not install; RIA Analysis will say so until they do."
   fi
