@@ -31,3 +31,5 @@
 .rk-pass-h{font-weight:600;font-size:12px;margin-bottom:2px}
 .rk-src{margin-top:8px;font-size:11.5px;color:var(--muted)}
 .rk-chk{display:block;font-size:13px;margin:2px 0}
+.rpt-trace{margin-top:8px;font-size:12px}
+.rpt-trace summary{cursor:pointer;color:var(--muted)}

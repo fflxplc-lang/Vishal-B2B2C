@@ -38077,6 +38077,7 @@ async function loadAllStores(){
   DB.importTemplates = await sget('importTemplates', []);
   // RIA AI report templates (report-templates.js).
   DB.reportTemplates = await sget('reportTemplates', []);
+  DB.reportRuns = await sget('reportRuns', []);   // every report prepared, with what it used (report-templates.js)
   DB.importConfigs = await sget('importConfigs', []);
   DB.systematicUploads = await sget('systematicUploads', []);
   /* Each upload's rows, in one request too, before maLoadRows asks for them. */
@@ -39957,7 +39958,7 @@ const LIVE_KEY_TO_DB = {
   queries:'queries', queryReplies:'queryReplies', supportQueries:'supportQueries',
   importHistory:'importHistory', importUndo:'importUndo', backupHistory:'backupHistory', errorLog:'errorLog',
   platformHoldings:'platformHoldings', platformSips:'platformSips', importBatches:'importBatches',
-  aumMonthly:'aumMonthly', assetUploads:'assetUploads', importTemplates:'importTemplates', reportTemplates:'reportTemplates', importConfigs:'importConfigs', systematicUploads:'systematicUploads', reviewEdits:'reviewEdits', reviewReports:'reviewReports', clientMerges:'clientMerges',
+  aumMonthly:'aumMonthly', assetUploads:'assetUploads', importTemplates:'importTemplates', reportTemplates:'reportTemplates', reportRuns:'reportRuns', importConfigs:'importConfigs', systematicUploads:'systematicUploads', reviewEdits:'reviewEdits', reviewReports:'reviewReports', clientMerges:'clientMerges',
   exportHistory:'exportHistory',
   hrAttendance:'hrAttendance', hrLeave:'hrLeave', hrSourceMaps:'hrSourceMaps', hrRegularizations:'hrRegularizations',
   insPolicies:'insPolicies',
@@ -70573,7 +70574,7 @@ function aiScrollTurns(keepTop){
 }
 function aiTurnHtml(t){
   const ti = ai.turns.indexOf(t);
-  if((t.kind==='rpt' || t.kind==='rpt-pick') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
+  if((t.kind==='rpt' || t.kind==='rpt-pick' || t.kind==='rpt-batch') && window.RptTemplates) return RptTemplates.turnHtml(t, ti);
   if(t.kind==='lexi' && window.Lexi) return Lexi.turnHtml(t, ti);
   if(t.kind==='rk-answer' && window.RiaKnow) return RiaKnow.turnHtml(t, ti);
   /* Any answer can be kept as a report template and asked for again for somebody else. */

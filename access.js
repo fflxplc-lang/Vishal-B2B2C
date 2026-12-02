@@ -66,7 +66,9 @@ const BUSINESS_ROWS = ['leads', 'clients', 'reviews', 'recommendations', 'meetin
   'communications', 'clientGoals', 'clientDocuments', 'clientFeedback', 'moms', 'callEntries', 'docLinks',
   'docSubmissions', 'insPolicies', 'platformHoldings', 'platformSips', 'reviewEdits', 'reviewReports',
   // Website FQ results: an RM with Own / Team scope sees those of their own leads.
-  'websiteFqResults'];
+  'websiteFqResults',
+  // RIA AI: every report prepared — by whoever prepared it (createdBy), and about a client only for those who may see the client.
+  'reportRuns'];
 /* What a partner also works in, row by row. */
 const PARTNER_ROWS = BUSINESS_ROWS.concat(['tasks', 'queries', 'queryReplies', 'supportQueries', 'approvals',
   'deleteRequests', 'projects', 'projectTasks', 'projectClients', 'notifications', 'workActivities', 'djtEntries',

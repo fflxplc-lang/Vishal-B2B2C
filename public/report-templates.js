@@ -59,6 +59,7 @@ const KINDS = {
   branch:  {label: 'A branch',            noun: 'branch'},
   rm:      {label: 'An RM / team member', noun: 'RM'},
   partner: {label: 'A partner',           noun: 'partner'},
+  department: {label: 'A department',     noun: 'department'},
   book:    {label: 'The whole book',      noun: ''},
 };
 
@@ -66,10 +67,11 @@ const KINDS = {
 function clientIdOf(r){ return r.clientId || r.client_id || ''; }
 function branchOf(r){
   if(r.branch || r.branchName) return r.branch || r.branchName;
+  if(r.userId && !clientIdOf(r)){ const m = (DB.team || []).find(t => t && t.id === r.userId); if(m) return m.branch || ''; }
   const c = clientOf(clientIdOf(r)); return c ? (c.branch || c.branchName || '') : '';
 }
 function ownerIdsOf(r){
-  const ids = [r.rmName, r.assignedTo, r.assignTo, r.owner, r.createdBy, r.loggedBy].filter(Boolean);
+  const ids = [r.rmName, r.assignedTo, r.assignTo, r.owner, r.createdBy, r.loggedBy, r.userId, r.memberId].filter(Boolean);
   const c = clientOf(clientIdOf(r)); if(c && c.rmName) ids.push(c.rmName);
   return ids;
 }
@@ -86,6 +88,7 @@ function about(subject, r, key){
   if(subject.kind === 'branch'){ const b = norm(branchOf(r)); return !!b && (b === norm(subject.label) || b.indexOf(norm(subject.label)) >= 0 || norm(subject.label).indexOf(b) >= 0); }
   if(subject.kind === 'rm') return ownerIdsOf(r).indexOf(subject.id) >= 0;
   if(subject.kind === 'partner') return partnerOf(r) === subject.id || r.id === subject.id;
+  if(subject.kind === 'department') return r.department === subject.label || ownerIdsOf(r).some(id => { const m = (DB.team || []).find(t => t && t.id === id); return m && m.department === subject.label; });
   return true;
 }
 
@@ -328,7 +331,7 @@ function stored(){ return Array.isArray(DB.reportTemplates) ? DB.reportTemplates
 function mine(t){ return t.createdBy === currentUser; }
 /* What this person can use: their own, the shared ones, and the starters not replaced by an edited copy. */
 function templates(){
-  const own = stored().filter(t => live(t) && (mine(t) || t.shared || (typeof isAdmin === 'function' && isAdmin(me()))));
+  const own = stored().filter(t => live(t) && (mine(t) || t.shared || t.standard || (typeof isAdmin === 'function' && isAdmin(me()))));
   const replaced = new Set(own.map(t => t.replaces).filter(Boolean));
   return own.concat(STARTERS.filter(s => !replaced.has(s.id)));
 }
@@ -338,6 +341,13 @@ async function persist(t){
   const i = list.findIndex(x => x.id === t.id);
   const row = Object.assign({}, t, {updatedAt: now, updatedBy: currentUser});
   delete row.builtIn;
+  /* Every saved change is a version; the earlier ones are kept (20) and can be put back. */
+  const was = i >= 0 ? list[i] : null;
+  if(was && JSON.stringify({n: was.name, k: was.kind, s: was.sections, f: was.family}) !== JSON.stringify({n: row.name, k: row.kind, s: row.sections, f: row.family})){
+    row.versions = (was.versions || []).concat([{v: was.version || 1, at: was.updatedAt || was.createdAt, by: was.updatedBy || was.createdBy, name: was.name, kind: was.kind, family: !!was.family, sections: was.sections}]).slice(-20);
+    row.version = (was.version || 1) + 1;
+  } else if(was){ row.version = was.version || 1; row.versions = was.versions || []; }
+  else row.version = row.version || 1;
   if(i >= 0) list[i] = row; else list.push(Object.assign({createdAt: now, createdBy: currentUser}, row));
   await save('reportTemplates');
   return row;
@@ -361,13 +371,14 @@ function inPeriod(src, r, period){
 function readSource(key, subject, period, sec){
   const src = SOURCES[key];
   if(!src) return {error: 'BOSS has no data called "' + key + '".'};
-  if(!mayRead(src)) return {error: 'You do not have permission to view ' + src.label + '.', denied: true};
+  if(!mayRead(src)){ const out = {error: 'You do not have permission to view ' + src.label + '.', denied: true}; traceRead(key, out, sec); return out; }
   let rows = src.rows(subject) || [];
   if(sec && sec.period) rows = rows.filter(r => inPeriod(src, r, period));
   if(sec && sec.where && src.fields[sec.where.field]){
     const g = src.fields[sec.where.field].get, w = sec.where;
     rows = rows.filter(r => { const v = String(g(r) == null ? '' : g(r)); return w.not !== undefined ? v !== w.not : w.is !== undefined ? v === w.is : true; });
   }
+  traceRead(key, {rows}, sec);
   return {src, rows};
 }
 function cell(f, v){
@@ -376,7 +387,8 @@ function cell(f, v){
   if(f.type === 'pct') return isFinite(Number(v)) ? Number(v).toFixed(1) + '%' : String(v);
   return String(v);
 }
-function buildSection(sec, subject, period){
+function buildSection(sec, subject, period){ const b = buildSection0(sec, subject, period); traceSection(sec, b); return b; }
+function buildSection0(sec, subject, period){
   if(sec.title && /\{\{/.test(sec.title)) sec = Object.assign({}, sec, {title: fillText(sec.title, subject, period).replace(/\s+/g, ' ').trim()});
   if(sec.type === 'note') return {type: 'note', title: sec.title || '', text: fillText(sec.text || '', subject, period)};
   if(sec.type === 'text'){
@@ -435,8 +447,12 @@ function fillText(text, subject, period){
   });
 }
 function buildReport(tpl, subject, period){
+  TRACE = {sources: {}, missing: [], validation: []};
   const sections = (tpl.sections || []).map(s => buildSection(s, subject, period));
-  return {
+  const trace = {templateId: tpl.id, templateName: tpl.name, templateVersion: tpl.version || 1, subject: subject ? {kind: subject.kind, id: subject.id || '', label: subject.label || '', family: !!subject.ids} : null,
+    period: period ? period.label : 'All dates', retrievedAt: new Date().toISOString(), sources: Object.values(TRACE.sources), missing: TRACE.missing, validation: TRACE.validation};
+  TRACE = null;
+  return {trace,
     templateId: tpl.id, name: tpl.name, kind: tpl.kind,
     subject: subject ? {kind: subject.kind, id: subject.id || '', label: subject.label || ''} : null,
     title: tpl.name + (subject && subject.label ? ' — ' + subject.label : ''),
@@ -465,6 +481,7 @@ function findSubjects(kind, q){
   if(kind === 'rm') return people().filter(t => t.name && (wordsIn(q, t.name) || (norm(t.name).split(' ')[0].length >= 4 && wordsIn(q, norm(t.name).split(' ')[0]))))
     .map(t => ({kind: 'rm', id: t.id, label: t.name}));
   if(kind === 'partner') return partners().filter(p => wordsIn(q, p.label)).map(p => ({kind: 'partner', id: p.id, label: p.label}));
+  if(kind === 'department') return departments().filter(d => wordsIn(q, d)).map(d => ({kind: 'department', id: d, label: d}));
   if(kind === 'client'){
     const hits = typeof riaNameHits === 'function' ? riaNameHits(q) : null;
     if(!hits || !hits.list || !hits.list.length) return [];
@@ -503,14 +520,16 @@ function intent(q){
   if(doc) return doc;
   if(DATA_RE.test(t) && !/\bfor\b/.test(t)) return {manage: 'data'};
   if(MANAGE_RE.test(t)) return {manage: 'list'};
+  if(UPDATE_RE.test(t)) return {update: true};
   const n = ' ' + norm(t) + ' ';
   let best = null, score = 0;
-  templates().forEach(tp => {
+  templates().filter(tp => !tp.archived).forEach(tp => {
     [tp.name].concat(tp.triggers || []).forEach(p => {
       const pn = norm(p); if(!pn || pn.length < 4) return;
       if(n.indexOf(' ' + pn + ' ') >= 0 && pn.length > score){ best = tp; score = pn.length; }
     });
   });
+  if(best && BATCH_RE.test(t)) return {tpl: best, batch: true};
   if(best) return {tpl: best};
   if(SAME_RE.test(t) && state.lastId && byId(state.lastId)) return {tpl: byId(state.lastId), same: true};
   /* The answer to "for which client should I prepare …?": just the name. */
@@ -526,6 +545,8 @@ const state = {lastId: '', lastSubject: null};
 /* Answer it: build the report, or run the saved question again. Returns {} when done. */
 async function chatRun(hit, q){
   if(hit.doc && !hit.tpl) return docRun(hit, q);
+  if(hit.update) return updateRun(q);
+  if(hit.batch) return batchRun(hit.tpl, q);
   if(hit.manage){ openManager(hit.manage === 'data' ? 'data' : 'list'); ai.turns.push({role: 'assistant', content: hit.manage === 'data'
     ? 'Here is every source and field RIA AI can use for answers and reports — open on the **Data RIA AI uses** tab.'
     : 'Your report templates are open. Pick one and press **Prepare**, or ask for it by name: "<template> for <client / branch / RM / partner>".'}); return {}; }
@@ -555,7 +576,7 @@ function exampleFor(kind){
   if(kind === 'partner'){ const p = partners()[0]; return p ? p.label : 'the partner'; }
   return '';
 }
-async function prepare(tpl, subject, period, q){
+async function prepare(tpl, subject, period, q, opts){
   state.lastId = tpl.id; state.lastSubject = subject && subject.kind !== 'book' ? subject : state.lastSubject;
   if(tpl.family && subject && subject.kind === 'client') subject = Object.assign({}, subject, {ids: familyIds(subject.id)});
   if(tpl.mode === 'question'){
@@ -565,6 +586,9 @@ async function prepare(tpl, subject, period, q){
     return {rerun: ask};
   }
   const rep = buildReport(tpl, subject, period);
+  const prev = opts && opts.previous;
+  if(prev) rep.sections.unshift(compareSection(prev, rep));
+  await keepRun(rep, tpl, subject, prev ? {previousRunId: prev.id} : null);
   ai.turns.push({role: 'assistant', kind: 'rpt', content: '', report: rep});
   if(typeof logAudit === 'function') logAudit('RIA', tpl.id, 'Report prepared from template', [{field: 'Template', oldValue: '', newValue: tpl.name},
     {field: 'For', oldValue: '', newValue: subject && subject.label ? subject.label : 'the whole book'}]).catch(() => {});
@@ -591,12 +615,14 @@ function rerun(question){
 function turnHtml(t, ti){
   if(t.kind === 'rpt-pick') return `<div class="ai-turn ai-bot" data-ti="${ti}"><div class="ai-bubble">${aiFormat(t.content)}</div>
     <div class="ria-list">${(t.options || []).map((o, k) => `<button class="ria-sub" onclick="RptTemplates.pick(${ti},${k})">${esc(o.label)}</button>`).join('')}</div></div>`;
+  if(t.kind === 'rpt-batch') return batchHtml(t, ti);
   if(t.kind !== 'rpt') return '';
   const r = t.report; if(!r) return '';
   return `<div class="ai-turn ai-bot" data-ti="${ti}"><div class="rpt-card">
     <div class="rpt-head"><div class="rpt-title">📑 ${esc(r.title)}</div>
       <div class="small-note" style="margin:2px 0 0">${esc(r.period)} · prepared ${esc(new Date(r.builtAt).toLocaleString('en-IN'))} for ${esc(r.builtBy)} · only records you may see</div></div>
     ${r.sections.map(sectionHtml).join('')}
+    ${traceHtml(r)}
     <div class="ria-acts" style="margin-top:8px">
       <button class="quick-chip" onclick="RptTemplates.download(${ti},'pdf')">📄 Download PDF</button>
       <button class="quick-chip" onclick="RptTemplates.download(${ti},'xlsx')">📊 Download Excel (.xlsx)</button>
@@ -619,7 +645,7 @@ function sectionHtml(s){
     return `<div class="rpt-sec">${h}${s.rows.length ? `<div class="table-wrap" style="max-height:300px;overflow:auto"><table><thead><tr>${s.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
       <tbody>${show.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}${s.totals ? `<tr class="rpt-total">${s.totals.map(v => `<td><b>${esc(v)}</b></td>`).join('')}</tr>` : ''}</tbody></table></div>
       <div class="small-note" style="margin:3px 0 0">${s.total} row${s.total === 1 ? '' : 's'}${s.rows.length > show.length ? ' · first ' + show.length + ' shown, every row in the download' : ''}${s.limited ? ' (top ' + s.rows.length + ' of ' + s.total + ')' : ''}${s.missing && s.missing.length ? ' · not in BOSS, left blank: ' + esc(s.missing.join(', ')) : ''}</div>`
-      : '<div class="small-note" style="margin:0">Nothing to show for this.</div>'}</div>`;
+      : '<div class="small-note" style="margin:0">Nothing to show for this.</div>'}${s.note ? `<div class="small-note" style="margin:3px 0 0">${esc(s.note)}</div>` : ''}</div>`;
   }
   return '';
 }
@@ -653,14 +679,7 @@ function download(ti, fmt){
     aiDownload(xlsxBuild(sheets), base + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     return {filename: base + '.xlsx', sheets: sheets.length};
   }
-  const blocks = [{t: 'band', text: r.title, sub: r.period}];
-  r.sections.forEach(s => {
-    if(s.type === 'kpis') blocks.push({t: 'cards', items: s.items.map(k => ({label: k.label, value: k.value}))});
-    else if(s.type === 'profile') blocks.push({t: 'panel', title: s.title || 'Details', rows: s.rows.map(([k, v]) => [k, v || '—'])});
-    else if(s.type === 'table'){ if(s.title) blocks.push({t: 'h3', text: s.title}); blocks.push({t: 'table', cols: s.cols.map((c, i) => ({label: c, w: i === 0 ? 2 : 1, bold: i === 0})), rows: s.rows.concat(s.totals ? [s.totals] : [])}); }
-    else if(s.type === 'chart' && s.items.length) blocks.push({t: 'bars', title: s.title, items: s.items.map(i => ({label: i.label, value: i.value})), money: s.money});
-    else if(s.type === 'text' || s.type === 'note') blocks.push({t: 'note', title: s.title, text: s.text});
-  });
+  const blocks = [{t: 'band', text: r.title, sub: r.period}].concat(pdfBlocks(r));
   const name = base + '.pdf';
   downloadPdf(blocks, name, {title: r.title, footer: typeof RIA_PDF_FOOT === 'string' ? RIA_PDF_FOOT : 'Prepared by RIA AI from live BOSS records.'});
   return {filename: name, blocks: blocks.length};
@@ -877,24 +896,32 @@ function openManager(tab){
 }
 function redraw(){ const m = document.getElementById('rtManager'); if(m) m.outerHTML = managerHtml(); }
 function managerHtml(){
-  const tabs = [['list', 'Templates'], ['upload', 'Upload a sample report'], ['data', 'Data RIA AI uses']];
+  const tabs = [['list', 'Templates'], ['history', 'Report history'], ['upload', 'Upload a sample report'], ['data', 'Data RIA AI uses']];
   return `<div id="rtManager">
     <div class="row" style="gap:6px;margin:0 0 10px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="btn sm ${ui.tab === k ? 'primary' : ''}" onclick="RptTemplates.tab('${k}')">${esc(l)}</button>`).join('')}</div>
-    ${ui.tab === 'list' ? listHtml() : ui.tab === 'upload' ? uploadHtml() : dataHtml()}</div>`;
+    ${ui.tab === 'list' ? listHtml() : ui.tab === 'history' ? historyHtml() : ui.tab === 'upload' ? uploadHtml() : dataHtml()}</div>`;
 }
 function listHtml(){
-  const all = templates();
+  const cats = Array.from(new Set(templates().map(t => t.category).filter(Boolean)));
+  const all = templates().filter(t => (ui.showArchived ? t.archived : !t.archived) && (!ui.cat || t.category === ui.cat));
+  const admin = typeof isAdmin === 'function' && isAdmin(me());
+  if(ui.versionsOf){ const t = byId(ui.versionsOf); if(t) return versionsHtml(t); }
   return `<div class="small-note" style="margin-top:0">Ask for any of these in the RIA chat — "<b>&lt;template name&gt; for &lt;client / branch / RM / partner&gt;</b>", with a period if you like ("last month", "FY 2025-26") — and it is prepared from live records. "Same report for …" repeats the last one.</div>
-    <div class="table-wrap"><table><thead><tr><th>Template</th><th>About</th><th>Made from</th><th>Shared</th><th></th></tr></thead><tbody>
-    ${all.map(t => `<tr data-rt="${esc(t.id)}"><td><b>${esc(t.name)}</b>${(t.triggers || []).length ? `<div class="small-note" style="margin:0">also: ${esc(t.triggers.join(', '))}</div>` : ''}</td>
-      <td>${esc((KINDS[t.kind] || {}).label || t.kind)}</td>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0"><select onchange="RptTemplates._ui.cat=this.value;RptTemplates.tab('list')"><option value="">All categories</option>${cats.map(c => `<option ${ui.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <label class="small-note"><input type="checkbox" ${ui.showArchived ? 'checked' : ''} onchange="RptTemplates._ui.showArchived=this.checked;RptTemplates.tab('list')"> show archived</label></div>
+    <div class="table-wrap"><table id="rtList"><thead><tr><th>Template</th><th>About</th><th>Category</th><th>Made from</th><th>Shared</th><th>Version</th><th></th></tr></thead><tbody>
+    ${all.map(t => { const owns = !t.builtIn && (mine(t) || admin); return `<tr data-rt="${esc(t.id)}"><td><b>${esc(t.name)}</b>${t.standard ? ' <span class="badge ok">Company standard</span>' : ''}${(t.tags || []).length ? `<div class="small-note" style="margin:0">${esc(t.tags.join(', '))}</div>` : ''}${(t.triggers || []).length ? `<div class="small-note" style="margin:0">also: ${esc(t.triggers.join(', '))}</div>` : ''}</td>
+      <td>${esc((KINDS[t.kind] || {}).label || t.kind)}</td><td>${esc(t.category || '—')}</td>
       <td>${t.builtIn ? 'BOSS starter' : t.mode === 'question' ? 'A saved RIA answer' : (t.origin && t.origin.file ? 'Sample: ' + esc(t.origin.file) : 'Sections')}</td>
-      <td>${t.builtIn ? 'Everyone' : t.shared ? 'Team' : 'Only you'}</td>
+      <td>${t.builtIn || t.standard ? 'Everyone' : t.shared ? 'Team' : 'Only you'}</td><td>${t.builtIn ? '—' : 'v' + (t.version || 1)}</td>
       <td><div class="row" style="gap:4px;justify-content:flex-end;flex-wrap:wrap">
         <button class="btn sm primary" onclick="RptTemplates.prepareFrom('${esc(t.id)}')">Prepare</button>
         ${t.mode === 'question' ? '' : `<button class="btn sm" onclick="RptTemplates.openEditor('${esc(t.id)}')">Edit</button>`}
-        ${!t.builtIn && (mine(t) || (typeof isAdmin === 'function' && isAdmin(me()))) ? `<button class="btn sm ghost" style="color:var(--danger)" onclick="RptTemplates.remove('${esc(t.id)}')">Delete</button>` : ''}
-      </div></td></tr>`).join('')}</tbody></table></div>`;
+        <button class="btn sm" onclick="RptTemplates.duplicate('${esc(t.id)}')">Duplicate</button>
+        ${(t.versions || []).length ? `<button class="btn sm ghost" onclick="RptTemplates._ui.versionsOf='${esc(t.id)}';RptTemplates.tab('list')">Versions</button>` : ''}
+        ${owns ? `<button class="btn sm ghost" onclick="RptTemplates.archive('${esc(t.id)}', ${!t.archived})">${t.archived ? 'Restore' : 'Archive'}</button>` : ''}
+        ${owns ? `<button class="btn sm ghost" style="color:var(--danger)" onclick="RptTemplates.remove('${esc(t.id)}')">Delete</button>` : ''}
+      </div></td></tr>`; }).join('')}</tbody></table></div>`;
 }
 function uploadHtml(){
   return `<div class="small-note" style="margin-top:0">Upload a report you already use — Excel, CSV, Word (.docx), PDF or text. RIA AI reads its sections and columns, matches each column to BOSS data, and keeps the layout. Then "<b>&lt;name&gt; for &lt;client&gt;</b>" prepares the same report for anybody, from live records.</div>
@@ -955,6 +982,10 @@ function editorHtml(){
       <div class="field"><label>The report is about</label><select id="rt_e_kind" onchange="RptTemplates.set('kind', this.value)">${Object.keys(KINDS).map(k => `<option value="${k}" ${k === d.kind ? 'selected' : ''}>${esc(KINDS[k].label)}</option>`).join('')}</select></div>
       <div class="field"><label>Other ways to ask for it</label><input id="rt_e_trig" value="${esc((d.triggers || []).join(', '))}" oninput="RptTemplates.set('triggers', this.value)" placeholder="comma separated"></div>
       <div class="field"><label><input type="checkbox" ${d.shared ? 'checked' : ''} onchange="RptTemplates.set('shared', this.checked)"> Share with the team</label></div>
+      <div class="field"><label>Category</label><input id="rt_e_cat" value="${esc(d.category || '')}" oninput="RptTemplates.set('category', this.value)" placeholder="Portfolio, Branch MIS, HR…"></div>
+      <div class="field"><label>Tags</label><input id="rt_e_tags" value="${esc((d.tags || []).join(', '))}" oninput="RptTemplates.set('tags', this.value)" placeholder="comma separated"></div>
+      ${typeof isAdmin === 'function' && isAdmin(me()) ? `<div class="field"><label><input type="checkbox" ${d.standard ? 'checked' : ''} onchange="RptTemplates.set('standard', this.checked)"> Company standard (everyone may use it)</label></div>` : ''}
+      ${d.kind === 'client' ? `<div class="field"><label><input type="checkbox" ${d.family ? 'checked' : ''} onchange="RptTemplates.set('family', this.checked)"> A family report (every member’s records)</label></div>` : ''}
     </div>
     ${d.origin && d.origin.file ? `<div class="small-note">Read from <b>${esc(d.origin.file)}</b>: ${d.sections.length} section(s). Each column is matched to BOSS data below — change any match that is wrong. A column BOSS has no data for is kept, and left blank.</div>` : ''}
     ${(d.sections || []).map((s, i) => sectionEditor(s, i)).join('')}
@@ -996,12 +1027,13 @@ function sectionEditor(s, i){
       <b>${esc({table: 'Table', kpis: 'Figures', chart: 'Chart', profile: 'Client details', text: 'Text'}[s.type] || s.type)}</b>
       <input value="${esc(s.title || '')}" placeholder="Section title" onchange="RptTemplates.secSet(${i}, 'title', this.value)" style="flex:1;min-width:160px">
       ${s.type === 'kpis' || s.type === 'text' ? '' : srcSel}
+      <label class="small-note" title="A required section with no data is flagged on the report"><input type="checkbox" ${s.required ? 'checked' : ''} onchange="RptTemplates.secSet(${i}, 'required', this.checked)"> required</label>
       <button class="btn sm ghost" title="Move up" onclick="RptTemplates.secMove(${i}, -1)">↑</button><button class="btn sm ghost" title="Move down" onclick="RptTemplates.secMove(${i}, 1)">↓</button>
       <button class="btn sm ghost" style="color:var(--danger)" onclick="RptTemplates.secDel(${i})">✕</button></div>${body}</div>`;
 }
 function redrawEditor(){ const e = document.getElementById('rtEditor'); if(e) e.outerHTML = editorHtml(); }
 const ed = {
-  set(k, v){ if(!ui.draft) return; ui.draft[k] = k === 'triggers' ? String(v).split(',').map(x => x.trim()).filter(Boolean) : v; },
+  set(k, v){ if(!ui.draft) return; ui.draft[k] = k === 'triggers' || k === 'tags' ? String(v).split(',').map(x => x.trim()).filter(Boolean) : v; },
   secSet(i, k, v){
     const s = ui.draft.sections[i]; if(!s) return;
     s[k] = v;
@@ -1549,10 +1581,370 @@ async function docRun(hit, q){
   return chatRun({tpl, doc: true}, q2.replace(/\s+/g, ' ').trim());
 }
 
+/* =====================================================================
+   EVERY MODULE, EVERY REPORT KEPT, AND THE SAME REPORT AGAIN.
+
+   - More of BOSS to report on: attendance, leave, training, calls, queries,
+     partners and the team — with a team member, a department, a branch, a
+     partner, a client (or family) or the whole book as the subject.
+   - What each report used is recorded with it: the template and its version,
+     the subject, every source read and how many records, the period, when
+     it was read, and what was missing or empty (required sections included).
+   - Every prepared report is kept (reportRuns, scoped by BOSS like the
+     records it came from). "The same report as last month, updated" prepares
+     it again from today's records in the same format and shows what changed.
+   - "… for all branches / every RM / the whole team / all clients of partner
+     X": one report per subject, each from that subject's own records.
+   ===================================================================== */
+function hrMember(id){ return (DB.team || []).find(t => t && t.id === id) || null; }
+const hhmm = v => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit'}); };
+Object.assign(SOURCES, {
+  attendance: {label: 'Attendance', date: r => r.date,
+    rows(subject){ return scopedList(DB.hrAttendance, r => r.userId).filter(r => about(subject, r)); },
+    fields: {
+      member: F('Team Member', r => tName(r.userId), 'text', ['employee', 'employee name', 'staff', 'name']),
+      date: F('Date', r => fmtDay(r.date), 'date', ['attendance date', 'day']),
+      firstIn: F('First In', r => hhmm(((r.sessions || [])[0] || {}).in), 'text', ['in time', 'punch in', 'check in']),
+      lastOut: F('Last Out', r => hhmm(((r.sessions || []).slice(-1)[0] || {}).out), 'text', ['out time', 'punch out', 'check out']),
+      hours: F('Hours Worked', r => { const m = typeof hrWorkedMinutes === 'function' ? hrWorkedMinutes(r) : (r.sessions || []).reduce((s, x) => s + (x.in && x.out ? (new Date(x.out) - new Date(x.in)) / 60000 : 0), 0); return Math.round(m / 6) / 10; }, 'num', ['hours', 'working hours', 'duration']),
+      status: F('Status', r => { try{ const s = typeof hrDayStatus === 'function' ? hrDayStatus(r.userId, r.date, r) : null; return (s && (s.label || s.status)) || (r.sessions && r.sessions.length ? 'Present' : ''); }catch(err){ return ''; } }, 'text', ['attendance status', 'present absent']),
+    }},
+  leave: {label: 'Leave', date: r => r.from,
+    rows(subject){ return scopedList(DB.hrLeave, r => r.userId).filter(r => about(subject, r)); },
+    fields: {
+      member: F('Team Member', r => tName(r.userId), 'text', ['employee', 'name']),
+      type: F('Leave Type', r => r.type || '', 'text', ['type', 'category']),
+      from: F('From', r => fmtDay(r.from), 'date', ['start', 'from date']),
+      to: F('To', r => fmtDay(r.to), 'date', ['end', 'to date']),
+      unit: F('Unit', r => r.unit || 'day', 'text', ['half day']),
+      status: F('Status', r => r.status || '', 'text', ['approval status']),
+      reason: F('Reason', r => r.reason || '', 'text', ['remarks']),
+    }},
+  training: {label: 'Training (Skill Development)', date: r => r.updatedAt || r.createdAt,
+    rows(subject){ return scopedList(DB.sdcProgress, r => r.userId).filter(r => about(subject, r)); },
+    fields: {
+      member: F('Team Member', r => tName(r.userId), 'text', ['employee', 'learner', 'name']),
+      course: F('Course', r => { const c = (DB.sdcCourses || []).find(x => x && x.id === r.courseId); return c ? c.title || c.name || c.id : r.courseId || ''; }, 'text', ['training', 'program', 'module']),
+      lessons: F('Lessons Done', r => (r.done || r.completed || r.lessonsDone || []).length || 0, 'num', ['completed lessons', 'lessons completed']),
+      progress: F('Progress %', r => { const c = (DB.sdcCourses || []).find(x => x && x.id === r.courseId); const n = c ? [].concat(...(c.modules || []).map(m => m.lessons || [])).length : 0; const d = (r.done || r.completed || r.lessonsDone || []).length; return n ? Math.round(100 * d / n) : ''; }, 'pct', ['completion', 'progress', 'completion %']),
+      updated: F('Last Activity', r => fmtDay(r.updatedAt || r.createdAt), 'date', ['last activity', 'updated']),
+    }},
+  calls: {label: 'Calls', perm: 'Calls', date: c => c.callDate || c.createdAt,
+    rows(subject){ return scopedList(DB.callEntries, r => r.loggedBy).filter(r => about(subject, r)); },
+    fields: {
+      date: F('Date', c => fmtDay(c.callDate || c.createdAt), 'date', ['call date']),
+      about: F('With', c => c.clientId ? cName(c.clientId) : c.leadId ? lName(c.leadId) : (c.name || ''), 'text', ['client', 'lead', 'contact', 'name']),
+      type: F('Call Type', c => c.callType || c.type || '', 'text', ['type', 'direction']),
+      outcome: F('Outcome', c => c.outcome || c.status || c.disposition || '', 'text', ['status', 'result', 'disposition']),
+      by: F('Logged By', c => tName(c.loggedBy), 'text', ['rm', 'caller', 'employee']),
+    }},
+  queries: {label: 'Queries (QMS)', perm: 'Queries', date: q => q.createdAt,
+    rows(subject){ return scopedList(DB.queries, r => r.assignTo).filter(r => about(subject, r)); },
+    fields: {
+      id: F('Ticket', q => q.id, 'text', ['ticket no', 'query id']),
+      client: F('Client', q => cName(q.clientId), 'text', ['client name', 'name']),
+      category: F('Category', q => q.category || q.type || '', 'text', ['type', 'issue']),
+      priority: F('Priority', q => q.priority || '', 'text', []),
+      status: F('Status', q => q.status || '', 'text', []),
+      assigned: F('Assigned To', q => tName(q.assignTo), 'text', ['owner', 'assignee', 'rm']),
+      raised: F('Raised On', q => fmtDay(q.createdAt), 'date', ['created', 'date']),
+    }},
+  partnerList: {label: 'Partners', perm: 'Partners', date: p => p.createdAt,
+    rows(subject){ return (DB.pjOnboarding || []).filter(live).filter(p => !subject || subject.kind === 'book' || about(subject, Object.assign({}, p, {partnerPobId: p.id, assignedTo: p.assignedTo}), 'partners')); },
+    fields: {
+      name: F('Partner', p => pName(p.id), 'text', ['partner name', 'name', 'associate']),
+      code: F('Partner Code', p => p.partnerCode || '', 'text', ['code', 'arn']),
+      status: F('Status', p => p.status || '', 'text', ['stage']),
+      rm: F('RM', p => tName(p.assignedTo), 'text', ['relationship manager']),
+      joined: F('Joined', p => fmtDay(p.createdAt), 'date', ['onboarded', 'date']),
+    }},
+  team: {label: 'Team members', date: t => t.joinedAt || t.createdAt,
+    rows(subject){ return people().filter(t => !subject || subject.kind === 'book' || about(subject, Object.assign({}, t, {userId: t.id}), 'team')); },
+    fields: {
+      name: F('Name', t => t.name || '', 'text', ['employee', 'employee name', 'member']),
+      designation: F('Designation', t => t.designation || t.role || '', 'text', ['role', 'title']),
+      department: F('Department', t => t.department || '', 'text', ['team', 'function']),
+      branch: F('Branch', t => t.branch || '', 'text', ['location']),
+      status: F('Status', t => t.status || 'Active', 'text', []),
+      joined: F('Joined', t => fmtDay(t.joinedAt || t.createdAt), 'date', ['date of joining', 'doj']),
+    }},
+});
+function departments(){ return Array.from(new Set(people().map(t => t.department).filter(Boolean))); }
+
+/* ---- what a report used, recorded as it is built ---- */
+let TRACE = null;
+function traceRead(key, got, sec){
+  if(!TRACE) return;
+  const src = SOURCES[key], k = key + (sec && sec.period ? ':period' : '');
+  const t = TRACE.sources[k] || (TRACE.sources[k] = {source: key, label: src ? src.label : key, rows: 0, period: !!(sec && sec.period), denied: false});
+  if(got.error){ t.denied = !!got.denied; t.error = got.error; } else t.rows = Math.max(t.rows, got.rows.length);
+}
+function traceSection(sec, built){
+  if(!TRACE) return;
+  const title = built.title || sec.title || SOURCES[sec.source] && SOURCES[sec.source].label || sec.type;
+  const empty = (built.type === 'table' && !built.rows.length) || (built.type === 'profile' && built.empty) || (built.type === 'chart' && !(built.items || []).length);
+  if(built.missing && built.missing.length) TRACE.missing.push(title + ': ' + built.missing.join(', '));
+  if(built.type === 'note' && sec.type !== 'note') TRACE.validation.push({level: 'error', text: title + ' — ' + built.text});
+  else if(empty) TRACE.validation.push({level: sec.required ? 'error' : 'warn', text: (sec.required ? 'Required section “' + title + '” has no data.' : title + ' — no data for this subject.')});
+}
+function numOf(v){
+  if(typeof v === 'number') return isFinite(v) ? v : null;
+  const s = String(v == null ? '' : v).trim();
+  if(!s || !/^[-+]?[₹\s\d,.]+%?$/.test(s) || !/\d/.test(s)) return null;
+  const n = Number(s.replace(/[₹,\s%]/g, '')); return isFinite(n) ? n : null;
+}
+/* The figures of a report, by name, to compare one run with another. */
+function metricsOf(rep){
+  const m = {}, money = [];
+  (rep.sections || []).forEach(s => {
+    const t = s.title || '';
+    if(s.type === 'kpis') s.items.forEach(k => { const n = k.raw != null ? Number(k.raw) : numOf(k.value); if(n != null && isFinite(n)){ m[(t || 'Summary') + ' › ' + k.label] = n; if(/₹/.test(k.value)) money.push((t || 'Summary') + ' › ' + k.label); } });
+    if(s.type === 'profile') s.rows.forEach(([k, v]) => { const n = numOf(v); if(n != null){ m[(t || 'Details') + ' › ' + k] = n; if(/₹/.test(v)) money.push((t || 'Details') + ' › ' + k); } });
+    if(s.type === 'table'){
+      m[(t || 'Table') + ' › rows'] = s.total;
+      if(s.totals) s.cols.forEach((c, i) => { if(!i) return; const n = numOf(s.totals[i]); if(n != null){ const key = (t || 'Table') + ' › ' + c + ' (total)'; m[key] = n; if(/₹/.test(s.totals[i])) money.push(key); } });
+    }
+  });
+  return {m, money};
+}
+function compareSection(prev, rep){
+  const a = (prev.metrics || {}), b = metricsOf(rep), money = new Set((prev.money || []).concat(b.money));
+  const keys = Object.keys(b.m).filter(k => a[k] != null);
+  const fmt = (k, v) => money.has(k) ? fmtMoney(v) : (Math.round(v * 100) / 100).toLocaleString('en-IN');
+  const rows = keys.map(k => { const d = b.m[k] - a[k]; return [k, fmt(k, a[k]), fmt(k, b.m[k]), (d > 0 ? '+' : '') + fmt(k, d), a[k] ? (d >= 0 ? '+' : '') + (Math.round(1000 * d / Math.abs(a[k])) / 10) + '%' : '']; })
+    .sort((x, y) => (x[3] === '+0' || x[3] === '0' ? 1 : 0) - (y[3] === '+0' || y[3] === '0' ? 1 : 0));
+  const newOnes = Object.keys(b.m).filter(k => a[k] == null).length, gone = Object.keys(a).filter(k => b.m[k] == null).length;
+  return {type: 'table', title: 'Compared with the report of ' + new Date(prev.at).toLocaleDateString('en-IN') + ' (' + (prev.templateName || '') + ' v' + (prev.templateVersion || 1) + ')',
+    cols: ['Measure', 'Then', 'Now', 'Change', 'Change %'], rows, raw: rows, total: rows.length, compare: true,
+    note: (newOnes ? newOnes + ' figure(s) are new this time. ' : '') + (gone ? gone + ' figure(s) of the earlier report have no value now.' : '')};
+}
+
+/* ---- every report kept ---- */
+function runs(){ return Array.isArray(DB.reportRuns) ? DB.reportRuns.filter(live) : []; }
+function slim(rep){
+  return Object.assign({}, rep, {sections: rep.sections.map(s => s.type === 'table' ? Object.assign({}, s, {rows: s.rows.slice(0, 60), raw: undefined, trimmed: s.rows.length > 60}) : s)});
+}
+async function keepRun(rep, tpl, subject, extra, noSave){
+  DB.reportRuns = Array.isArray(DB.reportRuns) ? DB.reportRuns : [];
+  const mx = metricsOf(rep);
+  const run = Object.assign({id: uid('RRUN'), at: rep.builtAt, createdBy: currentUser, byName: rep.builtBy, templateId: tpl.id, templateVersion: tpl.version || 1, templateName: tpl.name,
+    templateSpec: {name: tpl.name, kind: tpl.kind, family: !!tpl.family, mode: tpl.mode, sections: tpl.sections},
+    subject: rep.subject, clientId: subject && subject.kind === 'client' ? subject.id : undefined, period: rep.period, periodRange: rep.periodRange || null,
+    trace: rep.trace, metrics: mx.m, money: mx.money, report: slim(rep)}, extra || {});
+  DB.reportRuns.push(run);
+  const mineRuns = DB.reportRuns.filter(r => r.createdBy === currentUser);
+  if(mineRuns.length > 400){ const drop = new Set(mineRuns.slice(0, mineRuns.length - 400).map(r => r.id)); DB.reportRuns = DB.reportRuns.filter(r => !drop.has(r.id)); }
+  rep.runId = run.id;
+  if(!noSave){ try{ await save('reportRuns'); }catch(err){ /* the report is shown either way */ } }
+  return run;
+}
+function sameSubject(a, b){ return a && b && a.kind === b.kind && (a.id || a.label) === (b.id || b.label); }
+/* "The same report as last month, updated" */
+const UPDATE_RE = /\b(same|last|previous|earlier|pichl\w*|purani|old)\b.*\breports?\b.*\b(updat\w*|latest|again|refresh\w*|current|today|now|new|fresh|naya|nayi)\b|\b(update|refresh|redo|re-?run|regenerate)\b.*\b(last|previous|that|my|the|earlier)\b.*\breports?\b|\breports?\b.*\b(you|i|we) (prepared|made|generated|created)\b/i;
+function subjectIn(q){
+  const hits = typeof riaNameHits === 'function' ? riaNameHits(q) : null;
+  if(hits && hits.list && hits.list.length === 1) return {kind: 'client', id: hits.list[0].id, label: cName(hits.list[0].id)};
+  const b = branches().find(x => wordsIn(q, x)); if(b) return {kind: 'branch', id: b, label: b};
+  const p = partners().find(x => wordsIn(q, x.label)); if(p) return {kind: 'partner', id: p.id, label: p.label};
+  const t = people().find(x => x.name && wordsIn(q, x.name)); if(t) return {kind: 'rm', id: t.id, label: t.name};
+  if(/\b(this|is|isi|same)\s+(client|investor|family)\b/i.test(q) && typeof ai !== 'undefined' && ai.forceClient && ai.forceClient.id) return {kind: 'client', id: ai.forceClient.id, label: cName(ai.forceClient.id)};
+  return null;
+}
+async function updateRun(q){
+  const want = subjectIn(q) || (/\b(this|that|it|is|isi)\b/i.test(q) ? state.lastSubject : null);
+  const named = templates().find(t => wordsIn(q, t.name));
+  const list = runs().filter(r => (!want || sameSubject(r.subject, want)) && (!named || r.templateId === named.id)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const prev = list[0];
+  if(!prev){ ai.turns.push({role: 'assistant', content: 'I have no earlier report' + (want ? ' for **' + want.label + '**' : '') + (named ? ' from **' + named.name + '**' : '') + ' to prepare again. Ask for it by name — "' + (named ? named.name : 'Client Portfolio Report') + ' for …" — and it is kept from then on.'}); return {}; }
+  /* The format as it was then (the template may have changed since; its current version is used if it still exists). */
+  const tpl = byId(prev.templateId) || Object.assign({id: prev.templateId, version: prev.templateVersion}, prev.templateSpec);
+  const period = periodOf(q) || shiftPeriod(prev.periodRange, prev.at);
+  return prepare(tpl, prev.subject, period, q, {previous: prev});
+}
+/* "Last month's report, updated": the same length of period, moved to now. */
+function shiftPeriod(range, at){
+  if(!range || !range.from) return null;
+  const days = (Date.parse(range.to) - Date.parse(range.from)) / 86400000;
+  const gap = (Date.now() - Date.parse(at)) / 86400000;
+  if(gap < Math.max(5, days * 0.5)) return range;
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  if(days >= 27 && days <= 31){ const f = new Date(y, m - 1, 1), t = new Date(y, m, 0); const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); return {from: iso(f), to: iso(t), label: f.toLocaleString('en-IN', {month: 'long', year: 'numeric'})}; }
+  return range;
+}
+
+/* ---- one template, many subjects ---- */
+const BATCH_RE = /\b(all|every|each)\s+(?:of\s+)?(?:the\s+|my\s+|our\s+|other\s+)*(branches|branch|clients|rms?|relationship managers|partners|team members|employees|members|families|staff|departments?)\b|\b(entire|whole)\s+(team|department|staff)\b|\bfor everyone\b|\bsab(hi)?\s+(branch|clients|rm|partners)\b/i;
+function myPeople(){
+  if(typeof isAdmin === 'function' && isAdmin(me())) return people();
+  const all = people(), out = new Set([currentUser]);
+  let grew = true;
+  while(grew){ grew = false; all.forEach(t => { const mg = (Array.isArray(t.managerIds) && t.managerIds.length ? t.managerIds : [t.parentUserId]); if(!out.has(t.id) && mg.some(x => out.has(x))){ out.add(t.id); grew = true; } }); }
+  return all.filter(t => out.has(t.id));
+}
+function batchSubjects(tpl, q){
+  const m = BATCH_RE.exec(q) || [];
+  const what = String(m[2] || m[4] || m[5] || '').toLowerCase();
+  const other = /\bother\b/i.test(q) ? state.lastSubject : null;
+  let list = [], kind = tpl.kind;
+  if(/branch/.test(what) || (kind === 'branch' && !what)){ kind = 'branch'; list = branches().map(b => ({kind, id: b, label: b})); }
+  else if(/rm|relationship|team|employee|member|staff/.test(what)){ kind = 'rm'; list = myPeople().map(t => ({kind, id: t.id, label: t.name})); }
+  else if(/department/.test(what)){ kind = 'department'; list = departments().map(d => ({kind, id: d, label: d})); }
+  else if(/partner/.test(what)){ kind = 'partner'; list = partners().map(p => ({kind, id: p.id, label: p.label})); }
+  else if(/famil/.test(what)){ kind = 'client'; list = scoped('clients').filter(c => !c.familyHeadLookup || c.familyHeadLookup === c.id).map(c => ({kind, id: c.id, label: cName(c.id), family: true})); }
+  else if(/client/.test(what)){
+    kind = 'client';
+    const p = partners().find(x => wordsIn(q, x.label)), rm = people().find(x => x.name && wordsIn(q, x.name)), b = branches().find(x => wordsIn(q, x));
+    list = scoped('clients').filter(c => (!p || c.partnerPobId === p.id) && (!rm || c.rmName === rm.id) && (!b || norm(c.branch) === norm(b))).map(c => ({kind, id: c.id, label: cName(c.id), via: p ? 'partner ' + p.label : rm ? 'RM ' + rm.name : b ? 'branch ' + b : ''}));
+  }
+  if(other) list = list.filter(s => !sameSubject(s, other));
+  return {kind, list};
+}
+async function batchRun(tpl, q){
+  const {kind, list} = batchSubjects(tpl, q);
+  /* A per-person template reads a department (a group of people) the same way; any other change of kind changes what the figures mean. */
+  const fits = kind === tpl.kind || (['rm', 'department'].indexOf(kind) >= 0 && ['rm', 'department'].indexOf(tpl.kind) >= 0);
+  if(!fits){
+    ai.turns.push({role: 'assistant', content: '**' + tpl.name + '** is a report about ' + ((KINDS[tpl.kind] || {}).noun || 'the book') + 's, so it cannot be prepared for every ' + ((KINDS[kind] || {}).noun || kind) + ' — its figures would not mean the same thing. Choose a template made for ' + ((KINDS[kind] || {}).noun || kind) + 's.'});
+    return {};
+  }
+  if(!list.length){ ai.turns.push({role: 'assistant', content: 'There is nobody to prepare **' + tpl.name + '** for in what you can see.'}); return {}; }
+  const MAX = 100, use = list.slice(0, MAX), period = periodOf(q);
+  const reps = [];
+  for(const s of use){
+    const subject = (tpl.family || s.family) && s.kind === 'client' ? Object.assign({}, s, {ids: familyIds(s.id)}) : s;
+    const rep = buildReport(tpl, subject, period);
+    await keepRun(rep, tpl, subject, {batch: true}, true);
+    reps.push(rep);
+  }
+  try{ await save('reportRuns'); }catch(err){ /* shown either way */ }
+  state.lastId = tpl.id;
+  ai.turns.push({role: 'assistant', kind: 'rpt-batch', content: '', batch: {name: tpl.name, kind, period: period ? period.label : 'All dates', reports: reps, more: list.length - use.length, at: new Date().toISOString()}});
+  if(typeof logAudit === 'function') logAudit('RIA', tpl.id, 'Reports prepared in a batch', [{field: 'Template', oldValue: '', newValue: tpl.name}, {field: 'Subjects', oldValue: '', newValue: String(reps.length)}]).catch(() => {});
+  return {};
+}
+function headline(rep){ const k = rep.sections.find(s => s.type === 'kpis'); return k ? k.items.slice(0, 3).map(i => i.label + ' ' + i.value).join(' · ') : (rep.sections.find(s => s.type === 'table') || {}).total + ' row(s)'; }
+function batchHtml(t, ti){
+  const b = t.batch;
+  return `<div class="ai-turn ai-bot" data-ti="${ti}"><div class="rpt-card">
+    <div class="rpt-head"><div class="rpt-title">📑 ${esc(b.name)} — ${b.reports.length} ${esc((KINDS[b.kind] || {}).noun || '')} report(s)</div>
+      <div class="small-note" style="margin:2px 0 0">${esc(b.period)} · each from its own records only · every one kept in Report History${b.more ? ' · ' + b.more + ' more not prepared (at most 100 at once)' : ''}</div></div>
+    <div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>${esc(((KINDS[b.kind] || {}).noun || 'Subject').replace(/^./, c => c.toUpperCase()))}</th><th>Headline</th><th>Gaps</th><th></th></tr></thead><tbody>
+    ${b.reports.map((r, i) => `<tr><td><b>${esc(r.subject ? r.subject.label : '')}</b></td><td class="small-note">${esc(headline(r))}</td><td class="small-note">${(r.trace.validation || []).filter(v => v.level !== 'info').length || '—'}</td>
+      <td><button class="btn sm" onclick="RptTemplates.openBatchOne(${ti},${i})">Open</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="ria-acts" style="margin-top:8px"><button class="quick-chip" onclick="RptTemplates.batchDownload(${ti},'pdf')">📄 All as one PDF</button><button class="quick-chip" onclick="RptTemplates.batchDownload(${ti},'xlsx')">📊 Summary in Excel</button></div>
+  </div></div>`;
+}
+function openBatchOne(ti, i){ const t = ai.turns[ti]; const r = t && t.batch && t.batch.reports[i]; if(!r) return; ai.turns.push({role: 'assistant', kind: 'rpt', content: '', report: r}); aiDrawPanel(); }
+function batchDownload(ti, fmt){
+  const t = ai.turns[ti]; if(!t || !t.batch) return;
+  const b = t.batch, base = String(b.name).replace(/[^\w\d \-]+/g, '').trim().replace(/\s+/g, '_') + '_all_' + new Date().toISOString().slice(0, 10);
+  if(fmt === 'xlsx'){
+    const keys = Array.from(new Set([].concat(...b.reports.map(r => Object.keys(metricsOf(r).m))))).slice(0, 40);
+    aiDownload(xlsxBuild([{name: 'Summary', cols: ['Subject'].concat(keys), rows: b.reports.map(r => { const m = metricsOf(r).m; return [r.subject ? r.subject.label : ''].concat(keys.map(k => m[k] == null ? '' : m[k])); })}]), base + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return {filename: base + '.xlsx'};
+  }
+  const blocks = [];
+  b.reports.forEach(r => { blocks.push({t: 'band', text: r.title, sub: r.period}); blocks.push(...pdfBlocks(r)); });
+  downloadPdf(blocks, base + '.pdf', {title: b.name, footer: typeof RIA_PDF_FOOT === 'string' ? RIA_PDF_FOOT : 'Prepared by RIA AI from live BOSS records.'});
+  return {filename: base + '.pdf'};
+}
+function pdfBlocks(r){
+  const blocks = [];
+  r.sections.forEach(s => {
+    if(s.type === 'kpis') blocks.push({t: 'cards', items: s.items.map(k => ({label: k.label, value: k.value}))});
+    else if(s.type === 'profile') blocks.push({t: 'panel', title: s.title || 'Details', rows: s.rows.map(([k, v]) => [k, v || '—'])});
+    else if(s.type === 'table'){ if(s.title) blocks.push({t: 'h3', text: s.title}); blocks.push({t: 'table', cols: s.cols.map((c, i) => ({label: c, w: i === 0 ? 2 : 1, bold: i === 0})), rows: s.rows.concat(s.totals ? [s.totals] : [])}); }
+    else if(s.type === 'chart' && s.items.length) blocks.push({t: 'bars', title: s.title, items: s.items.map(i => ({label: i.label, value: i.value})), money: s.money});
+    else if(s.type === 'text' || s.type === 'note') blocks.push({t: 'note', title: s.title, text: s.text});
+  });
+  if(r.trace) blocks.push({t: 'note', title: 'How this report was prepared', text: traceText(r)});
+  return blocks;
+}
+function traceText(r){
+  const tr = r.trace || {};
+  return ['Template: ' + (tr.templateName || r.name) + ' (v' + (tr.templateVersion || 1) + ', ' + (tr.templateId || r.templateId) + ')',
+    'For: ' + (r.subject && r.subject.label ? r.subject.label + ' (' + r.subject.kind + ')' : 'the whole book'), 'Period: ' + r.period,
+    'Read: ' + new Date(tr.retrievedAt || r.builtAt).toLocaleString('en-IN') + ' by ' + r.builtBy,
+    'Sources: ' + (tr.sources || []).map(s => s.label + ' — ' + (s.error ? s.error : s.rows + ' record(s)' + (s.period ? ' in the period' : ''))).join('; '),
+    (tr.missing || []).length ? 'Not in BOSS (left blank): ' + tr.missing.join('; ') : '',
+    (tr.validation || []).length ? 'Checks: ' + tr.validation.map(v => v.text).join(' ') : 'Checks: every section has data.',
+    'Method: every figure is calculated by BOSS from the records listed, as on the date read; none is copied from another subject or an earlier report.'].filter(Boolean).join('\n');
+}
+function traceHtml(r){
+  const tr = r.trace; if(!tr) return '';
+  const bad = (tr.validation || []).filter(v => v.level === 'error').length, warn = (tr.validation || []).filter(v => v.level === 'warn').length;
+  return `<details class="rpt-trace"><summary>How this was prepared · ${(tr.sources || []).length} source(s)${bad ? ' · ' + bad + ' problem(s)' : ''}${warn ? ' · ' + warn + ' empty' : ''}${(tr.missing || []).length ? ' · fields not in BOSS' : ''}</summary>
+    <div class="small-note" style="white-space:pre-wrap;margin:4px 0 0">${esc(traceText(r))}</div></details>`;
+}
+
+/* ---- template management: versions, duplicate, archive; and the history of reports ---- */
+function versionsHtml(t){
+  const owns = mine(t) || (typeof isAdmin === 'function' && isAdmin(me()));
+  return `<button class="btn sm ghost" onclick="RptTemplates._ui.versionsOf=null;RptTemplates.tab('list')">← Templates</button>
+    <h3 style="margin:8px 0">${esc(t.name)} — versions</h3>
+    <div class="table-wrap"><table><thead><tr><th>Version</th><th>Saved</th><th>By</th><th>Sections</th><th></th></tr></thead><tbody>
+      <tr><td><b>v${t.version || 1}</b> (current)</td><td>${esc(new Date(t.updatedAt || t.createdAt).toLocaleString('en-IN'))}</td><td>${esc(tName(t.updatedBy || t.createdBy) || '')}</td><td>${(t.sections || []).map(x => esc(x.title || x.type)).join(', ')}</td><td></td></tr>
+      ${(t.versions || []).slice().reverse().map(v => `<tr><td>v${v.v}</td><td>${esc(new Date(v.at).toLocaleString('en-IN'))}</td><td>${esc(tName(v.by) || '')}</td><td class="small-note">${(v.sections || []).map(x => esc(x.title || x.type)).join(', ')}</td>
+        <td>${owns ? `<button class="btn sm" onclick="RptTemplates.restoreVersion('${esc(t.id)}', ${v.v})">Put back</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+async function restoreVersion(id, v){
+  const t = stored().find(x => x.id === id), old = t && (t.versions || []).find(x => x.v === v);
+  if(!old || !confirm('Put version ' + v + ' of "' + t.name + '" back? The current version is kept in the history.')) return;
+  await persist(Object.assign({}, t, {name: old.name, kind: old.kind, family: old.family, sections: JSON.parse(JSON.stringify(old.sections))}));
+  redraw();
+}
+async function duplicate(id){
+  const t = byId(id); if(!t) return;
+  let name = t.name + ' (copy)', n = 2;
+  while(templates().some(x => norm(x.name) === norm(name))) name = t.name + ' (copy ' + (n++) + ')';
+  const row = JSON.parse(JSON.stringify(t));
+  Object.assign(row, {id: uid('RPT'), name, shared: false, standard: false, version: 1, versions: [], replaces: undefined, origin: Object.assign({}, t.origin || {}, {duplicateOf: t.id})});
+  delete row.builtIn; delete row.createdAt; delete row.createdBy;
+  await persist(row);
+  redraw();
+}
+async function archive(id, on){
+  const t = stored().find(x => x.id === id); if(!t) return;
+  t.archived = !!on; t.archivedAt = on ? new Date().toISOString() : null;
+  await save('reportTemplates');
+  redraw();
+}
+function historyHtml(){
+  const list = runs().slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 300);
+  if(!list.length) return '<div class="small-note">No report has been prepared yet. Every report prepared from now on is kept here — with the template version, the data it used and what was missing.</div>';
+  return `<div class="small-note" style="margin-top:0">Every report prepared, kept with what it used. Only reports you may see are listed. <b>Prepare again</b> makes it from today’s records in the same format and shows what changed.</div>
+    <div class="table-wrap"><table id="rtHistory"><thead><tr><th>Prepared</th><th>Report</th><th>For</th><th>Period</th><th>By</th><th>Checks</th><th></th></tr></thead><tbody>
+    ${list.map(r => { const v = (r.trace && r.trace.validation) || []; const bad = v.filter(x => x.level === 'error').length, warn = v.filter(x => x.level === 'warn').length;
+      return `<tr><td class="small-note">${esc(new Date(r.at).toLocaleString('en-IN'))}</td><td><b>${esc(r.templateName)}</b> <span class="small-note">v${r.templateVersion || 1}${r.batch ? ' · batch' : ''}${r.previousRunId ? ' · updated' : ''}</span></td>
+        <td>${esc(r.subject ? r.subject.label || '—' : 'Whole book')}</td><td class="small-note">${esc(r.period)}</td><td class="small-note">${esc(r.byName || '')}</td>
+        <td class="small-note">${bad ? bad + ' problem(s)' : warn ? warn + ' empty' : 'complete'}</td>
+        <td style="white-space:nowrap"><button class="btn sm" onclick="RptTemplates.openRun('${esc(r.id)}')">Open</button> <button class="btn sm primary" onclick="RptTemplates.againRun('${esc(r.id)}')">Prepare again</button></td></tr>`; }).join('')}
+    </tbody></table></div>`;
+}
+function openRun(id){
+  const r = runs().find(x => x.id === id); if(!r) return;
+  closeModal();
+  if(typeof ai !== 'undefined' && !ai.open && typeof aiTogglePanel === 'function') aiTogglePanel();
+  ai.turns.push({role: 'assistant', private: true, content: '📑 The report as it was prepared on ' + new Date(r.at).toLocaleString('en-IN') + ' (kept, not recalculated).'});
+  ai.turns.push({role: 'assistant', kind: 'rpt', content: '', report: Object.assign({}, r.report, {sections: r.report.sections.map(s => s.type === 'table' && !s.raw ? Object.assign({}, s, {raw: s.rows}) : s)})});
+  aiDrawPanel();
+}
+async function againRun(id){
+  const r = runs().find(x => x.id === id); if(!r) return;
+  closeModal();
+  if(typeof ai !== 'undefined' && !ai.open && typeof aiTogglePanel === 'function') aiTogglePanel();
+  const tpl = byId(r.templateId) || Object.assign({id: r.templateId, version: r.templateVersion}, r.templateSpec);
+  ai.turns.push({role: 'user', content: 'Prepare again: ' + r.templateName + (r.subject && r.subject.label ? ' — ' + r.subject.label : '')});
+  await prepare(tpl, r.subject, shiftPeriod(r.periodRange, r.at), '', {previous: r});
+  aiDrawPanel();
+}
+
 window.RptTemplates = Object.assign({
   SOURCES, STARTERS, KINDS, templates, byId, intent, chatRun, prepare, pick, rerun, buildReport, turnHtml, saveButtonHtml, canSave,
   saveAnswer, saveAnswerGo, download, openManager, tab(k){ ui.tab = k; redraw(); }, upload, readSample, gridSections, matchField,
   prepareFrom, remove, openEditor, saveDraft, preview, detectSubject, placeholder, findSubjects, periodOf, state, _ui: ui,
-  onTop, keepFile, docIntent, docInPlay, templateFromDoc, fromLines, finFacts, adviceOf, familyIds, planOf,
+  onTop, keepFile, docIntent, docInPlay, templateFromDoc, openBatchOne, batchDownload, runs, updateRun, batchRun, metricsOf, compareSection,
+  duplicate, archive, restoreVersion, openRun, againRun, traceText, fromLines, finFacts, adviceOf, familyIds, planOf,
 }, ed);
 })();
