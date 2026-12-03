@@ -76,6 +76,13 @@ function fixtures(){
     {FOLIO_NO:'5550002/22', INV_NAME:'VIJAY TESTVERMA', PRODCODE:'P15', SCHEME:'Kappa Multi Asset Allocation Fund - Growth', CLOS_BAL:'1000.000', NAV:'70.0000', RUPEE_BAL:'70000.00',
      PAN:'CCCPT3333C', EMAIL:'vijay.test@example.com', CITY:'THANE', PINCODE:'400610', STATE:'MAHARASHTRA', REP_DATE: ymd(new Date(Date.now() - 864e5))},
   ]));
+  // The next CAMS AUM report: a new folio, the P15 folio at zero (redeemed), and the H02 folio missing.
+  fs.writeFileSync(path.join(dir, 'WBRAUM2.dbf'), dbf(aumFields, [
+    {FOLIO_NO:'5550003/33', INV_NAME:'ASHA TESTPERSON', PRODCODE:'H05', SCHEME:'Kappa Small Cap Fund - Regular Plan - Growth', CLOS_BAL:'100.000', NAV:'500.0000', RUPEE_BAL:'50000.00',
+     PAN:'AAAPT1111A', REP_DATE: ymd(new Date())},
+    {FOLIO_NO:'5550002/22', INV_NAME:'VIJAY TESTVERMA', PRODCODE:'P15', SCHEME:'Kappa Multi Asset Allocation Fund - Growth', CLOS_BAL:'0.000', NAV:'71.0000', RUPEE_BAL:'0.00',
+     PAN:'CCCPT3333C', REP_DATE: ymd(new Date())},
+  ]));
   // CAMS WBR49 — SIP/STP registrations (dBase).
   const sipFields = [{name:'PRODUCT', type:'C', len:8}, {name:'SCHEME', type:'C', len:60}, {name:'FOLIO_NO', type:'C', len:20}, {name:'INV_NAME', type:'C', len:40},
     {name:'AUT_TRNTYP', type:'C', len:4}, {name:'AUTO_TRNO', type:'N', len:10}, {name:'AUTO_AMOUN', type:'N', len:15, dec:6}, {name:'FROM_DATE', type:'D', len:8},
@@ -217,6 +224,21 @@ suite(async t => {
     const b = await book();
     if(r[0].ok || Math.round(b.aum) !== 1924151) throw new Error(JSON.stringify(r) + ' ' + b.aum);
     return r[0].error;
+  });
+
+  t.section('the next CAMS report: what is no longer held stops counting');
+  await t.step('a folio at zero closes its holding, a folio missing from the newer report stops counting; other fund houses are untouched', async () => {
+    const before = await book();
+    const r = await upload('mf-cams', 'aum', 'WBRAUM2.dbf');
+    if(!r[0].ok || !/1 folio with a zero balance: each closes that holding/.test(r[0].notes) || !/the same as the file’s own total/.test(r[0].notes)) throw new Error(JSON.stringify(r));
+    const b = await book();
+    // H05 ₹50,000 (new) + B92 ₹8,46,320.68 (another fund house, unchanged); H02 (missing) and P15 (zero) no longer count.
+    if(Math.round(b.camsAum) !== 896321) throw new Error('CAMS AUM ' + b.camsAum + ' (was ' + before.camsAum + ')');
+    const rec = await t.eval(() => { const o = maRtaReconcile().find(x => x.rta === 'CAMS'); return {counted: Math.round(o.countedValue), stale: o.stale.map(x => x.identifier), staleValue: o.staleValue, closed: o.closed, book: Math.round(o.book)}; });
+    if(rec.counted !== 896321 || rec.stale.join() !== '5550001/11' || rec.staleValue !== 600000 || rec.closed !== 1 || rec.book !== 896321) throw new Error(JSON.stringify(rec));
+    const card = await t.eval(() => { maNav('upload'); return (document.getElementById('maRtaRecon') || {}).textContent || ''; });
+    if(!/Reconcile with the registrar/.test(card) || !/✓/.test(card)) throw new Error(card.slice(0, 300));
+    return 'CAMS ₹' + Math.round(before.camsAum) + ' → ₹' + Math.round(b.camsAum) + '; ₹6,00,000 from the older report no longer counted; 1 folio closed by a zero balance';
   });
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});

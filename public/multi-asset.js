@@ -1015,10 +1015,6 @@ function maState(){
   };
   /* A holding removed by hand is a newer row marked removed: it wins the
      "newest" contest for its holding, and then shows as nothing. */
-  const detail = newest(holdRows.filter(r=>r.level !== 'summary'), idKey).filter(r=>!r.removed);
-  const scopeKey = r => r._c.ck + '|' + r.product + '|' + r.platform_key;
-  const withDetail = new Set(detail.map(scopeKey));
-  const summary = newest(holdRows.filter(r=>r.level === 'summary'), scopeKey).filter(r=>!withDetail.has(scopeKey(r)) && !r.removed);
   /* The same holding or SIP written two ways — one file gave the ISIN and
      "Multi - Asset … Regular Plan - Growth Option", another no ISIN and
      "Multi Asset … Reg Plan Gr" — on the same folio is one, not two: the
@@ -1032,14 +1028,72 @@ function maState(){
     rows.forEach(r=>{ const k = keyOf(r); if(k === null) return; const s = r._u.seq || 0; if(!best.has(k) || s > best.get(k).s) best.set(k, {s, r}); });
     return rows.filter(r=>{ const k = keyOf(r); return k === null || best.get(k).r === r; });
   };
-  const holdings = sameAs(detail).concat(summary);
+  /* The newest of each holding first, a closing or removed row included, so it also stands for the same holding written another way. */
+  const detailAll = sameAs(newest(holdRows.filter(r=>r.level !== 'summary'), idKey));
+  /* A registrar's (CAMS / KFintech) AUM report is its whole book for a fund house on its date: a
+     holding seen only in an older report of the same registrar and fund house is no longer held. */
+  const rtaKey = r => { const x = r.extra || {}; if(!x.rta || x.format !== 'rta_aum') return null;
+    return x.rta + '|' + String(x.amc || String(x.schemeCode || '').replace(/\d.*$/, '') || '').toUpperCase(); };
+  const rtaDate = r => String(r.as_of || r._u.snapshotDate || String(r._u.at || '').slice(0, 10) || '');
+  const rtaLatest = new Map();
+  holdRows.forEach(r=>{ const k = rtaKey(r); if(!k) return; const d = rtaDate(r); if(!rtaLatest.has(k) || d > rtaLatest.get(k)) rtaLatest.set(k, d); });
+  const staleRta = detailAll.filter(r=>!r.removed && rtaKey(r) && rtaDate(r) < rtaLatest.get(rtaKey(r)));
+  const staleSet = new Set(staleRta);
+  const detail = detailAll.filter(r=>!r.removed && !staleSet.has(r));
+  const scopeKey = r => r._c.ck + '|' + r.product + '|' + r.platform_key;
+  const withDetail = new Set(detail.map(scopeKey));
+  const summary = newest(holdRows.filter(r=>r.level === 'summary'), scopeKey).filter(r=>!withDetail.has(scopeKey(r)) && !r.removed);
+  const holdings = detail.concat(summary);
   const sips = sameAs(newest(sipRows, idKey).filter(r=>!r.removed), r=>String(r.start_date || '') + '|' + String(r.sip_amount || ''));
   const cur = new Set(holdings.concat(sips).map(r=>r._u.id));
   MA.cache = {uploadsRef: DB.assetUploads, clientsRef: DB.clients, nUp: (DB.assetUploads || []).length,
-    nCl: (DB.clients || []).length, at: Date.now(), all, holdings, sips, currentUploads: cur};
+    nCl: (DB.clients || []).length, at: Date.now(), all, holdings, sips, currentUploads: cur, staleRta, rtaLatest};
   return MA.cache;
 }
 function maInvalidate(){ MA.cache = null; }
+/* RECONCILE WITH THE REGISTRAR: what BOSS counts for CAMS / KFintech against the
+   newest reports, and the holdings of older reports that no longer count. */
+function maRtaReconcile(){
+  const s = maState(), out = {};
+  const add = (rta) => out[rta] = out[rta] || {rta, counted: 0, countedValue: 0, clients: new Set(), stale: [], staleValue: 0, dates: new Set(), closed: 0, files: new Set()};
+  s.holdings.forEach(r=>{ const x = r.extra || {}; if(!x.rta || x.format !== 'rta_aum') return; const o = add(x.rta); o.counted++; o.countedValue += Number(r.current_value) || 0;
+    if(r._c.clientId) o.clients.add(r._c.clientId); if(r.as_of) o.dates.add(r.as_of); o.files.add(r._u.file || ''); });
+  (s.staleRta || []).forEach(r=>{ const o = add(r.extra.rta); o.stale.push(r); o.staleValue += Number(r.current_value) || 0; });
+  s.all.forEach(r=>{ const x = r.extra || {}; if(x.rta && x.format === 'rta_aum' && r.closed) add(x.rta).closed++; });
+  /* What the dashboard is adding up now (the book as last written). */
+  const book = {};
+  (DB.platformHoldings || []).filter(h=>h && !h.deletedAt).forEach(h=>{ const pl = typeof impPlatformLabel === 'function' ? impPlatformLabel(h.platform) : h.platform; book[pl] = (book[pl] || 0) + (Number(h.current) || 0); });
+  return Object.values(out).map(o=>Object.assign(o, {clients: o.clients.size, dates: Array.from(o.dates).sort(), files: Array.from(o.files).filter(Boolean), book: book[o.rta] || 0}));
+}
+function maRtaReconcileHtml(){
+  let list = [];
+  try { list = maRtaReconcile(); } catch(e){ return ''; }
+  if(!list.length) return '';
+  return `<div class="card" id="maRtaRecon"><div class="section-title" style="margin-top:0">Reconcile with the registrar</div>
+    <div class="small-note" style="margin:0 0 6px">The registrars’ AUM reports, as BOSS counts them. A folio at zero in the newest report closes that holding, and a holding found only in an older report of the same registrar and fund house is no longer counted. Your Excel total of the newest file should equal <b>Counted now</b>.</div>
+    <div class="table-wrap"><table><thead><tr><th>Registrar</th><th>Report date(s)</th><th>Counted now</th><th>Holdings / clients</th><th>No longer counted (older reports)</th><th>Closed by a zero balance</th><th>On the dashboard</th></tr></thead><tbody>
+    ${list.map(o=>`<tr><td><b>${esc(o.rta)}</b></td><td class="small-note">${esc(o.dates.slice(-3).map(d=>fmtDate(d)).join(', ') || '—')}</td>
+      <td><b>${money(o.countedValue)}</b></td><td>${o.counted} / ${o.clients}</td>
+      <td>${o.stale.length ? `${money(o.staleValue)} in ${o.stale.length} holding${o.stale.length === 1 ? '' : 's'} <a href="#" onclick="maRtaStaleList('${esc(o.rta)}');return false">see them</a>` : '—'}</td>
+      <td>${o.closed || '—'}</td>
+      <td>${Math.round(o.book) === Math.round(o.countedValue) ? money(o.book) + ' ✓' : `<span class="badge warn">${money(o.book)}</span> <button class="btn sm" onclick="maRtaApplyNow()">Bring the dashboard in line</button>`}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+function maRtaStaleList(rta){
+  const o = maRtaReconcile().find(x=>x.rta === rta); if(!o) return;
+  openModal('Not in the latest ' + esc(rta) + ' report', `<div class="small-note" style="margin-top:0">These holdings appear only in older ${esc(rta)} reports, so they are no longer counted. Upload the newer report if one is missing, or leave them out of the total.</div>
+    <div class="table-wrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>Client</th><th>Folio</th><th>Scheme</th><th>Value then</th><th>Report date</th><th>File</th></tr></thead><tbody>
+    ${o.stale.slice().sort((a, b)=>(Number(b.current_value) || 0) - (Number(a.current_value) || 0)).slice(0, 500).map(r=>`<tr><td>${esc(r.client_name || '')}</td><td>${esc(r.identifier || '')}</td><td>${esc(r.security_name || '')}</td>
+      <td>${money(Number(r.current_value) || 0)}</td><td>${esc(r.as_of ? fmtDate(r.as_of) : '—')}</td><td class="small-note">${esc(r._u.file || '')}</td></tr>`).join('')}</tbody></table></div>`,
+    `<button class="btn primary" onclick="closeModal()">Close</button>`, {wide: true});
+}
+/* Rewrite the book from what the registrars' newest reports say (holdings already imported). */
+async function maRtaApplyNow(){
+  if(!confirm('Rewrite the CAMS / KFintech holdings on the dashboard from the newest reports? Holdings only in older reports, and folios at zero, stop counting. Nothing is deleted — the older reports stay in the history.')) return;
+  maInvalidate();
+  await maSyncCrm({});
+  if(typeof render === 'function') render();
+}
 
 /* Who may see which client. A row tied to a BOSS client follows that
    client's visibility, the same as everywhere else in BOSS; a row tied to
@@ -1194,6 +1248,8 @@ async function maCreateUpload(body){
     /* A known platform report carries more than the common fields: its
        sleeves, the rest of its columns, and the source row verbatim. */
     MA_KEEP_OBJECTS.forEach(k=>{ if(h[k] && typeof h[k] === 'object') r[k] = h[k]; });
+    /* A registrar's zero balance closes the holding (maRtaLayout): kept as such, never as a holding. */
+    if(h.closed){ r.removed = true; r.closed = true; }
     if(!r.asset_class || r.asset_class === 'Unclassified' || (prod !== 'MF' && r.asset_class === 'Mutual Fund') || prod === MA_LOANS)
       r.asset_class = MA_DEFAULT_ASSET[prod];
     return r;
@@ -1216,7 +1272,7 @@ async function maCreateUpload(body){
   rows = rows.filter(r=>!unchanged.has(r._c.ck));
   if(!rows.length && input.length) return {skipped: true, unchanged: true, unchangedClients,
     message: 'Nothing changed: the dashboard already has this data.'};
-  const people = new Set(rows.filter(r=>r.client_name !== MA_UNASSIGNED).map(r=>r._c.ck));
+  const people = new Set(rows.filter(r=>r.client_name !== MA_UNASSIGNED && !r.closed).map(r=>r._c.ck));
   const matched = new Set(rows.filter(r=>r._c.clientId).map(r=>r._c.clientId));
   const unmatched = Array.from(new Set(rows.filter(r=>!r._c.clientId).map(r=>r._c.name)));
   const snap = maSnapshotDate(body.snapshotDate, rows);
@@ -1226,7 +1282,7 @@ async function maCreateUpload(body){
     platform, product: prod, kind, version: prev + 1, snapshotDate: snap, batchId: body.batchId || '',
     file: String(body.file || '').split(/[\\/]/).pop().slice(0, 200), format: body.format || '', size: Number(body.size) || 0,
     sha256: body.sha256 || null, status: body.status || 'Processed', notes: String(body.notes || '').slice(0, 1000),
-    rowsCount: rows.length, clientsCount: people.size, matchedClients: matched.size, unmatched: unmatched.slice(0, 200),
+    rowsCount: rows.filter(r=>!r.closed).length, closedCount: rows.filter(r=>r.closed).length || undefined, clientsCount: people.size, matchedClients: matched.size, unmatched: unmatched.slice(0, 200),
     unchangedClients, hasFile: false, at: new Date().toISOString(), by: currentUser};
   /* Rows first, under their own key: an upload whose rows did not land
      must not be listed as though they had. */
@@ -1243,7 +1299,7 @@ async function maCreateUpload(body){
   DB.assetUploads = (DB.assetUploads || []).concat([up]);
   await save('assetUploads');
   maInvalidate();
-  return {upload: up, isNew: prev === 0, version: prev + 1, snapshotDate: snap, rowsCount: rows.length,
+  return {upload: up, isNew: prev === 0, version: prev + 1, snapshotDate: snap, rowsCount: rows.filter(r=>!r.closed).length,
     clientsCount: people.size, matchedClients: matched.size, unmatched, unchangedClients};
 }
 
@@ -1373,6 +1429,9 @@ async function maSyncCrm(opts){
     const ids = new Set(opts.uploadIds);
     scope = scope || new Set();
     s.all.forEach(r=>{ if(r._u && ids.has(r._u.id) && r._c.clientId) scope.add(r._c.clientId); });
+    /* A registrar's file also speaks for the clients missing from it: everyone with a holding from that registrar is re-checked. */
+    const rtas = new Set(s.all.filter(r=>r._u && ids.has(r._u.id) && r.extra && r.extra.rta).map(r=>r.extra.rta));
+    if(rtas.size) s.all.forEach(r=>{ if(r.extra && rtas.has(r.extra.rta) && r._c.clientId) scope.add(r._c.clientId); });
   }
   const inScope = h => !scope || scope.has(h.clientId);
   const rowsUnknown = id => { const u = (DB.assetUploads || []).find(x=>x && x.id === id); if(!u || u.deletedAt) return false;
@@ -2292,7 +2351,7 @@ function maRtaLayout(read, heads, kind){
     });
   } catch(e){ /* nothing uploaded yet */ }
   const rows = [], notes = [];
-  let zero = 0, noName = 0;
+  let zero = 0, noName = 0, fileTotal = 0;
   const unnamedCodes = new Set();
   const left = {};
   let asOn = '';
@@ -2323,9 +2382,14 @@ function maRtaLayout(read, heads, kind){
       const units = num(r, C.units), nav = num(r, C.nav);
       let value = num(r, C.value);
       if(value === null && units !== null && nav !== null) value = units * nav;
-      if(!(value > 0) && !(units > 0)){ zero++; return; }
       const d = date(r, C.asOn);
       if(d && d > asOn) asOn = d;
+      fileTotal += value > 0 ? value : 0;
+      /* A zero balance is the registrar saying the folio is now empty: it closes
+         the holding, so a value from an earlier file stops counting (it used to
+         be left out, and the earlier value went on counting). */
+      if(!(value > 0) && !(units > 0)){ zero++; rows.push(Object.assign(base, {quantity: 0, current_price: nav, current_value: 0, isin: val(r, C.isin) || null,
+        as_of: d || null, asset_class: 'Mutual Fund', extra, removed: true, closed: true})); return; }
       rows.push(Object.assign(base, {quantity: units, current_price: nav, current_value: value === null ? null : maRound(value, 2),
         isin: val(r, C.isin) || null, as_of: d || null, asset_class: 'Mutual Fund', extra}));
       return;
@@ -2350,16 +2414,18 @@ function maRtaLayout(read, heads, kind){
     rows.push(rec);
   });
   if(isAum && asOn) rows.forEach(x=>{ if(!x.as_of) x.as_of = asOn; });
-  const people = new Set(rows.map(x=>x.pan || x.cid || maKey(x.client_name))).size;
+  const open = rows.filter(x=>!x.closed);
+  const people = new Set(open.map(x=>x.pan || x.cid || maKey(x.client_name))).size;
   if(isMaster){
     notes.push('Read as the ' + rta + ' investor master: ' + rows.length + ' folios of ' + people + ' investors. It carries no values, so it fills in the '
       + 'client records (PAN, mobile, e-mail, address) and adds no holdings');
     return {fmt: {id: 'rta_master', label: rta + ' — Investor master'}, rows, failed: noName, detailsOnly: true, kind, notes};
   }
   const label = rta + ' — ' + (isAum ? 'Folio-wise AUM' : 'SIP registrations') + code;
-  notes.push('Read as the ' + label + ': ' + rows.length + (isAum ? ' holdings' : ' SIPs') + ' of ' + people + ' investors'
+  notes.push('Read as the ' + label + ': ' + open.length + (isAum ? ' holdings' : ' SIPs') + ' of ' + people + ' investors'
     + (isAum && asOn ? ', as on ' + fmtDate(asOn) : ''));
-  if(isAum){ const tot = rows.reduce((n, x)=>n + (Number(x.current_value) || 0), 0); notes.push('total value ' + money(tot)); }
+  if(isAum){ const tot = open.reduce((n, x)=>n + (Number(x.current_value) || 0), 0);
+    notes.push('total value ' + money(tot) + (Math.round(tot) !== Math.round(fileTotal) ? ' (the file’s own total is ' + money(fileTotal) + ')' : ' — the same as the file’s own total')); }
   if(isSip){
     const live = rows.filter(x=>x.live);
     notes.push(live.length + ' live, adding ' + money(live.reduce((n, x)=>n + (Number(x.monthly_amount) || 0), 0)) + ' a month to Live SIP');
@@ -2371,7 +2437,8 @@ function maRtaLayout(read, heads, kind){
     const viaFolio = rows.filter(x=>x.cid && !x.pan).length;
     if(viaFolio) notes.push(viaFolio + ' SIP' + (viaFolio === 1 ? '' : 's') + ' matched to their client by folio number (the file carries no PAN)');
   }
-  if(zero) notes.push(zero + ' folio' + (zero === 1 ? '' : 's') + ' with a zero balance left out');
+  if(zero) notes.push(zero + ' folio' + (zero === 1 ? '' : 's') + ' with a zero balance: each closes that holding, so a value from an earlier file no longer counts');
+  if(isAum) notes.push('A holding of an earlier ' + rta + ' file that is not in this one (for the same fund house) stops counting from this report date — see “Reconcile with the registrar” on the upload page');
   if(learnt) notes.push(learnt + ' scheme name' + (learnt === 1 ? '' : 's') + ' learnt for reports that give only the code');
   if(unnamedCodes.size) notes.push(unnamedCodes.size + ' scheme code' + (unnamedCodes.size === 1 ? '' : 's') + ' had no name in this file and none learnt yet, so '
     + (unnamedCodes.size === 1 ? 'it is' : 'they are') + ' shown by AMC and code (e.g. “' + Array.from(unnamedCodes).slice(0, 3).join(', ')

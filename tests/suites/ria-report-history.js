@@ -62,7 +62,9 @@ suite(async t => {
         {id: 'PFH-HI-2', clientId: 'CMS-HI-2', schemeName: 'ZZ Large Cap Fund', invested: 200000, current: 260000}, {id: 'PFH-HI-3', clientId: 'CMS-HI-3', schemeName: 'ZZ Gilt Fund', invested: 50000, current: 52000}]);
       await save('platformHoldings');
       DB.businessEntries = (DB.businessEntries || []).concat([{id: 'BE-HI-1', clientId: 'CMS-HI-1', amount: 40000, entryDate: today, createdBy: rmId, createdAt: now}]); await save('businessEntries');
-      DB.hrAttendance = (DB.hrAttendance || []).concat([{id: 'HRA-HI-1', userId: 'TM-HI-1', date: today, sessions: [{in: today + 'T03:30:00.000Z', out: today + 'T12:30:00.000Z'}]}]); await save('hrAttendance');
+      // Yesterday's day: today's punch-in is refused before the punch-in window opens (08:45 IST), whatever time the suite runs.
+      const yday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+      DB.hrAttendance = (DB.hrAttendance || []).concat([{id: 'HRA-HI-1', userId: 'TM-HI-1', date: yday, sessions: [{in: yday + 'T03:30:00.000Z', out: yday + 'T12:30:00.000Z'}]}]); await save('hrAttendance');
       return 'ok';
     }, rm.id);
   });

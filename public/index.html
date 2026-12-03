@@ -84156,7 +84156,7 @@ function renderSettingsImportMaps(){
   /* Platform reports brought in before the upload replaced the old import
      screen keep their history here, and can still be taken out. */
   const sec = MA_SECTIONS.some(([id])=>id === window._impMapSection) ? window._impMapSection : 'upload';
-  return maSectionBar(sec) + maSectionHtml(sec)
+  return maSectionBar(sec) + (sec === 'upload' && typeof maRtaReconcileHtml === 'function' ? maRtaReconcileHtml() : '') + maSectionHtml(sec)
     + (sec === 'upload' && (DB.importBatches || []).length ? `
     <div class="section-title">Earlier platform report imports</div>
     <div class="table-wrap"><table><thead><tr>
