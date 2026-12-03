@@ -1055,15 +1055,18 @@ function maInvalidate(){ MA.cache = null; }
    newest reports, and the holdings of older reports that no longer count. */
 function maRtaReconcile(){
   const s = maState(), out = {};
-  const add = (rta) => out[rta] = out[rta] || {rta, counted: 0, countedValue: 0, clients: new Set(), stale: [], staleValue: 0, dates: new Set(), closed: 0, files: new Set()};
+  const add = (rta) => out[rta] = out[rta] || {rta, counted: 0, countedValue: 0, clients: new Set(), stale: [], staleValue: 0, dates: new Set(), closed: 0, files: new Set(), amcs: {}};
+  /* By fund house too: a CAMS file is often one fund house's, and its own total is to be compared with that fund house's line. */
+  const amcOf = x => { const c = String(x.amc || String(x.schemeCode || '').replace(/\d.*$/, '') || '').toUpperCase(); return (typeof MA_CAMS_AMC !== 'undefined' && MA_CAMS_AMC[c]) || c || '—'; };
   s.holdings.forEach(r=>{ const x = r.extra || {}; if(!x.rta || x.format !== 'rta_aum') return; const o = add(x.rta); o.counted++; o.countedValue += Number(r.current_value) || 0;
+    const a = o.amcs[amcOf(x)] = o.amcs[amcOf(x)] || {amc: amcOf(x), value: 0, holdings: 0, date: ''}; a.value += Number(r.current_value) || 0; a.holdings++; if((r.as_of || '') > a.date) a.date = r.as_of || '';
     if(r._c.clientId) o.clients.add(r._c.clientId); if(r.as_of) o.dates.add(r.as_of); o.files.add(r._u.file || ''); });
   (s.staleRta || []).forEach(r=>{ const o = add(r.extra.rta); o.stale.push(r); o.staleValue += Number(r.current_value) || 0; });
   s.all.forEach(r=>{ const x = r.extra || {}; if(x.rta && x.format === 'rta_aum' && r.closed) add(x.rta).closed++; });
   /* What the dashboard is adding up now (the book as last written). */
   const book = {};
   (DB.platformHoldings || []).filter(h=>h && !h.deletedAt).forEach(h=>{ const pl = typeof impPlatformLabel === 'function' ? impPlatformLabel(h.platform) : h.platform; book[pl] = (book[pl] || 0) + (Number(h.current) || 0); });
-  return Object.values(out).map(o=>Object.assign(o, {clients: o.clients.size, dates: Array.from(o.dates).sort(), files: Array.from(o.files).filter(Boolean), book: book[o.rta] || 0}));
+  return Object.values(out).map(o=>Object.assign(o, {amcs: Object.values(o.amcs).sort((a, b)=>b.value - a.value), clients: o.clients.size, dates: Array.from(o.dates).sort(), files: Array.from(o.files).filter(Boolean), book: book[o.rta] || 0}));
 }
 function maRtaReconcileHtml(){
   let list = [];
@@ -1076,7 +1079,8 @@ function maRtaReconcileHtml(){
       <td><b>${money(o.countedValue)}</b></td><td>${o.counted} / ${o.clients}</td>
       <td>${o.stale.length ? `${money(o.staleValue)} in ${o.stale.length} holding${o.stale.length === 1 ? '' : 's'} <a href="#" onclick="maRtaStaleList('${esc(o.rta)}');return false">see them</a>` : '—'}</td>
       <td>${o.closed || '—'}</td>
-      <td>${Math.round(o.book) === Math.round(o.countedValue) ? money(o.book) + ' ✓' : `<span class="badge warn">${money(o.book)}</span> <button class="btn sm" onclick="maRtaApplyNow()">Bring the dashboard in line</button>`}</td></tr>`).join('')}
+      <td>${Math.round(o.book) === Math.round(o.countedValue) ? money(o.book) + ' ✓' : `<span class="badge warn">${money(o.book)}</span> <button class="btn sm" onclick="maRtaApplyNow()">Bring the dashboard in line</button>`}</td></tr>
+      ${o.amcs.length > 1 ? `<tr><td></td><td colspan="6" class="small-note">By fund house (compare one fund house’s file with its line): ${o.amcs.map(a=>`<b>${esc(a.amc)}</b> ${money(a.value)} · ${a.holdings} holding${a.holdings === 1 ? '' : 's'}${a.date ? ', ' + esc(fmtDate(a.date)) : ''}`).join(' &nbsp;·&nbsp; ')}</td></tr>` : ''}`).join('')}
     </tbody></table></div></div>`;
 }
 function maRtaStaleList(rta){

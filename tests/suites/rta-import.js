@@ -237,7 +237,7 @@ suite(async t => {
     const rec = await t.eval(() => { const o = maRtaReconcile().find(x => x.rta === 'CAMS'); return {counted: Math.round(o.countedValue), stale: o.stale.map(x => x.identifier), staleValue: o.staleValue, closed: o.closed, book: Math.round(o.book)}; });
     if(rec.counted !== 896321 || rec.stale.join() !== '5550001/11' || rec.staleValue !== 600000 || rec.closed !== 1 || rec.book !== 896321) throw new Error(JSON.stringify(rec));
     const card = await t.eval(() => { maNav('upload'); return (document.getElementById('maRtaRecon') || {}).textContent || ''; });
-    if(!/Reconcile with the registrar/.test(card) || !/✓/.test(card)) throw new Error(card.slice(0, 300));
+    if(!/Reconcile with the registrar/.test(card) || !/✓/.test(card) || !/By fund house/.test(card)) throw new Error(card.slice(0, 300));
     return 'CAMS ₹' + Math.round(before.camsAum) + ' → ₹' + Math.round(b.camsAum) + '; ₹6,00,000 from the older report no longer counted; 1 folio closed by a zero balance';
   });
   } finally {
