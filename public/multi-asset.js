@@ -1034,10 +1034,12 @@ function maState(){
      holding seen only in an older report of the same registrar and fund house is no longer held. */
   const rtaKey = r => { const x = r.extra || {}; if(!x.rta || x.format !== 'rta_aum') return null;
     return x.rta + '|' + String(x.amc || String(x.schemeCode || '').replace(/\d.*$/, '') || '').toUpperCase(); };
-  const rtaDate = r => String(r.as_of || r._u.snapshotDate || String(r._u.at || '').slice(0, 10) || '');
+  /* Only a report date written in the file says which report is the newest; a file with none
+     (CAMS WBR9C) is compared by the day it was uploaded and never makes a dated report look old. */
+  const rtaDate = r => String(r.as_of || String(r._u.at || '').slice(0, 10) || '');
   const rtaLatest = new Map();
-  holdRows.forEach(r=>{ const k = rtaKey(r); if(!k) return; const d = rtaDate(r); if(!rtaLatest.has(k) || d > rtaLatest.get(k)) rtaLatest.set(k, d); });
-  const staleRta = detailAll.filter(r=>!r.removed && rtaKey(r) && rtaDate(r) < rtaLatest.get(rtaKey(r)));
+  holdRows.forEach(r=>{ const k = rtaKey(r); if(!k || !r.as_of) return; const d = String(r.as_of); if(!rtaLatest.has(k) || d > rtaLatest.get(k)) rtaLatest.set(k, d); });
+  const staleRta = detailAll.filter(r=>!r.removed && rtaKey(r) && rtaLatest.has(rtaKey(r)) && rtaDate(r) < rtaLatest.get(rtaKey(r)));
   const staleSet = new Set(staleRta);
   const detail = detailAll.filter(r=>!r.removed && !staleSet.has(r));
   const scopeKey = r => r._c.ck + '|' + r.product + '|' + r.platform_key;
@@ -1046,6 +1048,13 @@ function maState(){
   const holdings = detail.concat(summary);
   const sips = sameAs(newest(sipRows, idKey).filter(r=>!r.removed), r=>String(r.start_date || '') + '|' + String(r.sip_amount || ''));
   const cur = new Set(holdings.concat(sips).map(r=>r._u.id));
+  /* A registrar file whose every folio counts through another file read for the same holdings (WBR9 and
+     WBR9C carry the same folios) is in use too — its details went into the clients — not "Earlier". */
+  const heldKey = r => r._c.ck + '|' + maKey(r.identifier) + '|' + maSchemeKey(r.security_name);
+  const counted = new Set(holdings.filter(r=>r.extra && r.extra.rta).map(heldKey));
+  const byUp = new Map();
+  holdRows.forEach(r=>{ if(!r.extra || !r.extra.rta || r.closed) return; const k = r._u.id; if(!byUp.has(k)) byUp.set(k, []); byUp.get(k).push(r); });
+  byUp.forEach((rows, id)=>{ if(!cur.has(id) && rows.length && rows.every(r=>counted.has(heldKey(r)))) cur.add(id); });
   MA.cache = {uploadsRef: DB.assetUploads, clientsRef: DB.clients, nUp: (DB.assetUploads || []).length,
     nCl: (DB.clients || []).length, at: Date.now(), all, holdings, sips, currentUploads: cur, staleRta, rtaLatest};
   return MA.cache;

@@ -106,6 +106,16 @@ function fixtures(){
      PAN_PEKRN:'DDDPT4444D', BANK_NAME:'Test Bank of India', AC_NO:'360500000000001', IFSC_CODE:'UBIN0000001', INV_DOB:'19710701', MOBILE_NO:'+919000000004',
      CLOS_BAL:'1540.137000', RUPEE_BAL:'846320.680000'},
   ]));
+  // CAMS WBR9 — investor-wise AUM with the report date and scheme names (the layout of the firm's own file): one folio shared with WBR9C, one of its own.
+  const wbr9Fields = [{name:'FOLIOCHK', type:'C', len:15}, {name:'INV_NAME', type:'C', len:40}, {name:'ADDRESS1', type:'C', len:30}, {name:'CITY', type:'C', len:20}, {name:'PINCODE', type:'C', len:6},
+    {name:'PRODUCT', type:'C', len:8}, {name:'SCH_NAME', type:'C', len:60}, {name:'REP_DATE', type:'D', len:8}, {name:'CLOS_BAL', type:'N', len:15, dec:3}, {name:'RUPEE_BAL', type:'N', len:15, dec:2},
+    {name:'SUBBROK', type:'C', len:10}, {name:'REINV_FLAG', type:'C', len:15}];
+  fs.writeFileSync(path.join(dir, 'WBR9.dbf'), dbf(wbr9Fields, [
+    {FOLIOCHK:'7770001', INV_NAME:'Neel Testgupta', ADDRESS1:'SA 2 TEST ROAD', CITY:'VARANASI', PINCODE:'221002', PRODUCT:'B92', SCH_NAME:'Kappa Large Cap Fund - Regular Growth',
+     REP_DATE: ymd(new Date(Date.now() - 2 * 864e5)), CLOS_BAL:'1540.137', RUPEE_BAL:'846320.68', SUBBROK:'', REINV_FLAG:'Not Applicable'},
+    {FOLIOCHK:'7770002', INV_NAME:'Neel Testgupta', ADDRESS1:'SA 2 TEST ROAD', CITY:'VARANASI', PINCODE:'221002', PRODUCT:'B105G', SCH_NAME:'Kappa Gilt Fund - Growth',
+     REP_DATE: ymd(new Date(Date.now() - 2 * 864e5)), CLOS_BAL:'100.000', RUPEE_BAL:'25000.00', SUBBROK:'', REINV_FLAG:'Not Applicable'},
+  ]));
   // CAMS WBR2-style transactions: refused, but they teach the scheme name behind B92.
   fs.writeFileSync(path.join(dir, 'WBR2.dbf'), dbf([{name:'FOLIO_NO', type:'C', len:15}, {name:'PRODCODE', type:'C', len:8}, {name:'SCHEME', type:'C', len:60},
     {name:'INV_NAME', type:'C', len:40}, {name:'TRXNTYPE', type:'C', len:4}, {name:'TRXNNO', type:'N', len:10}, {name:'UNITS', type:'N', len:15, dec:4}, {name:'AMOUNT', type:'N', len:15, dec:2}], [
@@ -226,16 +236,29 @@ suite(async t => {
     return r[0].error;
   });
 
+  t.section('WBR9 and WBR9C together');
+  await t.step('WBR9 (dated, named) and WBR9C (undated, codes only) both count: the shared folio once, the other folio too; neither shows as “Earlier”', async () => {
+    const before = await book();
+    const r = await upload('mf-cams', 'aum', 'WBR9.dbf');
+    if(!r[0].ok) throw new Error(JSON.stringify(r));
+    const b = await book();
+    const st = await t.eval(() => { const s = maState(); const ups = (DB.assetUploads || []).filter(u => !u.deletedAt && /WBR9/.test(u.file));
+      return {ups: ups.map(u => u.file + ':' + (s.currentUploads.has(u.id) ? 'in use' : 'earlier')), f1: s.holdings.filter(h => h.identifier === '7770001').length, f2: s.holdings.filter(h => h.identifier === '7770002').length}; });
+    // 7770001 (₹8,46,320.68) is the same holding in both files: counted once; 7770002 (₹25,000) is new.
+    if(Math.round(b.camsAum - before.camsAum) !== 25000 || st.f1 !== 1 || st.f2 !== 1 || st.ups.some(x => /earlier/.test(x))) throw new Error(JSON.stringify({before: before.camsAum, after: b.camsAum, st}));
+    return 'CAMS +₹25,000 (the shared folio counted once); ' + st.ups.join(', ');
+  });
+
   t.section('the next CAMS report: what is no longer held stops counting');
   await t.step('a folio at zero closes its holding, a folio missing from the newer report stops counting; other fund houses are untouched', async () => {
     const before = await book();
     const r = await upload('mf-cams', 'aum', 'WBRAUM2.dbf');
     if(!r[0].ok || !/1 folio with a zero balance: each closes that holding/.test(r[0].notes) || !/the same as the file’s own total/.test(r[0].notes)) throw new Error(JSON.stringify(r));
     const b = await book();
-    // H05 ₹50,000 (new) + B92 ₹8,46,320.68 (another fund house, unchanged); H02 (missing) and P15 (zero) no longer count.
-    if(Math.round(b.camsAum) !== 896321) throw new Error('CAMS AUM ' + b.camsAum + ' (was ' + before.camsAum + ')');
+    // H05 ₹50,000 (new) + B92 ₹8,46,320.68 and B105G ₹25,000 (another fund house, unchanged); H02 (missing) and P15 (zero) no longer count.
+    if(Math.round(b.camsAum) !== 921321) throw new Error('CAMS AUM ' + b.camsAum + ' (was ' + before.camsAum + ')');
     const rec = await t.eval(() => { const o = maRtaReconcile().find(x => x.rta === 'CAMS'); return {counted: Math.round(o.countedValue), stale: o.stale.map(x => x.identifier), staleValue: o.staleValue, closed: o.closed, book: Math.round(o.book)}; });
-    if(rec.counted !== 896321 || rec.stale.join() !== '5550001/11' || rec.staleValue !== 600000 || rec.closed !== 1 || rec.book !== 896321) throw new Error(JSON.stringify(rec));
+    if(rec.counted !== 921321 || rec.stale.join() !== '5550001/11' || rec.staleValue !== 600000 || rec.closed !== 1 || rec.book !== 921321) throw new Error(JSON.stringify(rec));
     const card = await t.eval(() => { maNav('upload'); return (document.getElementById('maRtaRecon') || {}).textContent || ''; });
     if(!/Reconcile with the registrar/.test(card) || !/✓/.test(card) || !/By fund house/.test(card)) throw new Error(card.slice(0, 300));
     return 'CAMS ₹' + Math.round(before.camsAum) + ' → ₹' + Math.round(b.camsAum) + '; ₹6,00,000 from the older report no longer counted; 1 folio closed by a zero balance';
