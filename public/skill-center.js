@@ -114,6 +114,10 @@ function sdcMetaText(c){
   return s.modules + ' Module' + (s.modules===1?'':'s') + ' • ' + s.lessons + ' Lesson' + (s.lessons===1?'':'s') + ' • ' + sdcDur(s.minutes);
 }
 function sdcMediaUrl(id){ return id ? '/api/sdc/media/' + encodeURIComponent(id) : ''; }
+/* A video kept in OneDrive, streamed through BOSS (skill-center-server.js); the file never comes here. */
+function sdcOdUrl(id){ return id ? '/api/sdc/od/' + encodeURIComponent(id) : ''; }
+/* Whether a lesson has a video of its own: uploaded here, or picked from OneDrive. */
+function sdcHasVideo(l){ return !!(l && (l.videoId || l.odItemId)); }
 /* The picture a course shows: its own cover, else the first video's thumbnail. */
 function sdcCoverUrl(c){
   if(c.coverId) return sdcMediaUrl(c.coverId);
@@ -554,9 +558,9 @@ function sdcViewerHtml(c, x){
 function sdcPlayerHtml(c, l, next){
   const url = String(l.videoUrl || '').trim();
   const poster = l.posterId ? sdcMediaUrl(l.posterId) : '';
-  const yt = !l.videoId && url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{6,})/);
+  const yt = !sdcHasVideo(l) && url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{6,})/);
   if(yt) return `<div class="sdc-player"><iframe src="https://www.youtube-nocookie.com/embed/${esc(yt[1])}" title="${esc(l.title)}" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
-  const src = l.videoId ? sdcMediaUrl(l.videoId) : (/^https?:\/\/.+\.(mp4|webm|ogv|ogg|mov)(\?.*)?$/i.test(url) ? url : '');
+  const src = l.videoId ? sdcMediaUrl(l.videoId) : l.odItemId ? sdcOdUrl(l.odItemId) : (/^https?:\/\/.+\.(mp4|webm|ogv|ogg|mov)(\?.*)?$/i.test(url) ? url : '');
   if(!src){
     return `<div class="sdc-player empty">${poster ? `<img class="poster" src="${esc(poster)}" alt="">` : ''}
       <div class="sdc-player-empty"><span class="play">${SDC_SVG.play}</span>
@@ -876,6 +880,7 @@ async function sdcAttachVideo(mi, li, file){
     if(!posterId && probe.poster){
       try { posterId = (await sdcUploadMedia(probe.poster, 'image', (file.name || 'video') + '.jpg')).id; } catch(e){ posterId = ''; }
     }
+    delete l.odItemId; delete l.odFolder;            // an uploaded file replaces a OneDrive pick
     Object.assign(l, {type: 'Video', videoId: up.id, videoName: file.name || 'video', videoSize: up.size, videoMime: up.mime,
       videoSeconds: probe.seconds ? Math.round(probe.seconds) : 0, posterId: posterId || l.posterId || ''});
     if(probe.seconds) l.minutes = Math.max(1, Math.round(probe.seconds / 60));
@@ -890,6 +895,53 @@ async function sdcAttachVideo(mi, li, file){
     delete S.uploads[l.id];
     if(sdcState().mode === 'builder') render();
   }
+}
+/* ---- ☁ Pick from OneDrive: the course-video folder set in Setup → Connections → Microsoft 365 ---- */
+const SDC_OD = {mi: 0, li: 0, item: '', data: null, busy: false, err: ''};
+function sdcOdOpen(mi, li){
+  Object.assign(SDC_OD, {mi, li, item: '', data: null, err: ''});
+  openModal('Pick a video from OneDrive', '<div id="sdcOdBox">Opening OneDrive…</div>', '<button class="btn" onclick="closeModal()">Cancel</button>', {wide: true});
+  sdcOdLoad('');
+}
+async function sdcOdLoad(item){
+  SDC_OD.item = item || ''; SDC_OD.busy = true; sdcOdDraw();
+  try {
+    const r = await fetch('/api/sdc/onedrive/browse' + (item ? '?item=' + encodeURIComponent(item) : ''), {headers: apiHeaders()});
+    const j = await r.json().catch(()=>({}));
+    if(!r.ok || !j.ok) throw new Error(j.message || 'OneDrive could not be read.');
+    SDC_OD.data = j; SDC_OD.err = '';
+  } catch(e){ SDC_OD.err = e.message; SDC_OD.data = null; }
+  SDC_OD.busy = false; sdcOdDraw();
+}
+function sdcOdDraw(){
+  const box = document.getElementById('sdcOdBox'); if(!box) return;
+  if(SDC_OD.busy && !SDC_OD.data){ box.innerHTML = '<div class="muted">Reading OneDrive…</div>'; return; }
+  if(SDC_OD.err){ box.innerHTML = `<div class="sdc-od-err">${esc(SDC_OD.err)}</div>${sdcMayManage() ? '<div class="muted" style="margin-top:6px;font-size:12px">An administrator connects it in Setup → Connections → Microsoft 365 (Files.Read.All permission, the OneDrive user and the course-video folder).</div>' : ''}`; return; }
+  const d = SDC_OD.data; if(!d) return;
+  const crumbs = [`<a href="#" onclick="sdcOdLoad('');return false">${esc(d.folder)}</a>`].concat((d.here.crumbs || []).map(c=>esc(c)));
+  const items = d.items || [];
+  box.innerHTML = `<div class="sdc-od-crumbs">📁 ${crumbs.join(' › ')}${d.parent ? ` <a href="#" class="sdc-btn sm ghost" style="margin-left:8px" onclick="sdcOdLoad('${esc(d.parent)}');return false">↑ Up</a>` : ''}</div>
+    ${items.length ? `<div class="sdc-od-list">${items.map(x=>x.folder
+      ? `<div class="sdc-od-row"><span>📁 <a href="#" onclick="sdcOdLoad('${esc(x.id)}');return false"><b>${esc(x.name)}</b></a></span><span class="muted">${x.children == null ? '' : x.children + ' item' + (x.children === 1 ? '' : 's')}</span><span></span></div>`
+      : `<div class="sdc-od-row"><span>🎬 ${esc(x.name)}</span><span class="muted">${esc(sdcFmtBytes(x.size))}${x.modified ? ' · ' + esc(new Date(x.modified).toLocaleDateString('en-IN')) : ''}</span><span><button class="sdc-btn sm primary" onclick="sdcOdPick('${esc(x.id)}')">Use this video</button></span></div>`).join('')}</div>`
+      : '<div class="muted">No videos or folders here.</div>'}
+    <div class="muted" style="margin-top:8px;font-size:12px">MP4 and WEBM play in every browser; MOV only in some. The file stays in OneDrive — BOSS streams it to whoever may see the course.</div>`;
+}
+async function sdcOdPick(id){
+  const x = ((SDC_OD.data || {}).items || []).find(i=>i.id === id); if(!x) return;
+  const d = window._sdcDraft, l = d && d.modules[SDC_OD.mi] && d.modules[SDC_OD.mi].lessons[SDC_OD.li];
+  if(!l) return;
+  ['videoId', 'videoMime'].forEach(k=>delete l[k]);
+  delete l.videoUrl;
+  Object.assign(l, {type: 'Video', odItemId: x.id, odFolder: [SDC_OD.data.folder].concat(SDC_OD.data.here.crumbs || []).join(' / '), videoName: x.name, videoSize: x.size || 0, videoSeconds: 0});
+  if(!l.title) l.title = String(x.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  if(!l.posterCustom) delete l.posterId;
+  d._dirty = true;
+  closeModal(); render();
+  /* Its length, read from the start of the stream (a course manager may play a file no saved course uses yet). */
+  const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true; v.src = sdcOdUrl(x.id);
+  const t = setTimeout(()=>{ v.removeAttribute('src'); v.load(); }, 15000);
+  v.addEventListener('loadedmetadata', ()=>{ clearTimeout(t); if(isFinite(v.duration) && v.duration > 0 && l.odItemId === x.id){ l.videoSeconds = Math.round(v.duration); l.minutes = Math.max(1, Math.round(v.duration / 60)); d._dirty = true; if(sdcState().mode === 'builder') render(); } v.removeAttribute('src'); v.load(); }, {once: true});
 }
 function sdcPickVideo(mi, li, input){ const f = input.files && input.files[0]; if(f) sdcAttachVideo(mi, li, f); input.value = ''; }
 async function sdcPickPoster(mi, li, input){
@@ -912,7 +964,7 @@ async function sdcPickCover(input){
 function sdcRemoveVideo(mi, li){
   const l = window._sdcDraft.modules[mi].lessons[li];
   if(!confirm('Remove the video from "' + (l.title || 'this lesson') + '"? The lesson stays.')) return;
-  ['videoId', 'videoName', 'videoSize', 'videoMime', 'videoSeconds'].forEach(k=>delete l[k]);
+  ['videoId', 'videoName', 'videoSize', 'videoMime', 'videoSeconds', 'odItemId', 'odFolder'].forEach(k=>delete l[k]);
   if(!l.posterCustom) delete l.posterId;
   window._sdcDraft._dirty = true; render();
 }
@@ -1002,6 +1054,13 @@ function sdcVideoEditorHtml(l, mi, li){
   if(up) return `<div class="sdc-vup busy"><div class="sdc-vup-row"><span class="sdc-vup-ico">${SDC_SVG.upload}</span>
       <span class="who"><b>Uploading ${esc(up.name)}</b><small id="sdcUpTxt_${esc(l.id)}">${up.pct}%</small></span></div>
       <div class="sdc-bar"><i id="sdcUpBar_${esc(l.id)}" style="width:${up.pct}%"></i></div></div>`;
+  if(l.odItemId) return `<div class="sdc-vup has">
+      <span class="sdc-lthumb lg ${l.posterId ? 'has-img' : ''}">${l.posterId ? `<img src="${esc(sdcMediaUrl(l.posterId))}" alt="">` : ''}<span class="ico">${SDC_SVG.playSm}</span>
+        ${l.videoSeconds ? `<span class="len">${esc(sdcClock(l.videoSeconds))}</span>` : ''}</span>
+      <span class="who"><b>☁ ${esc(l.videoName || 'Video in OneDrive')}</b><small>${esc(['In OneDrive' + (l.odFolder ? ' · ' + l.odFolder : ''), l.videoSize ? sdcFmtBytes(l.videoSize) : '', l.videoSeconds ? sdcClock(l.videoSeconds) : ''].filter(Boolean).join(' · '))} · plays here, stays in OneDrive</small>
+        <span class="acts"><button class="sdc-btn sm" onclick="sdcOdOpen(${mi}, ${li})">Pick another</button>
+          <label class="sdc-btn sm">${l.posterCustom ? 'Replace thumbnail' : 'Upload thumbnail'}<input type="file" accept="image/jpeg,image/png,image/webp" hidden onchange="sdcPickPoster(${mi}, ${li}, this)"></label>
+          <button class="sdc-btn sm ghost danger" onclick="sdcRemoveVideo(${mi}, ${li})">Remove</button></span></span></div>`;
   if(l.videoId) return `<div class="sdc-vup has">
       <span class="sdc-lthumb lg ${l.posterId ? 'has-img' : ''}">${l.posterId ? `<img src="${esc(sdcMediaUrl(l.posterId))}" alt="">` : ''}<span class="ico">${SDC_SVG.playSm}</span>
         ${l.videoSeconds ? `<span class="len">${esc(sdcClock(l.videoSeconds))}</span>` : ''}</span>
@@ -1012,6 +1071,7 @@ function sdcVideoEditorHtml(l, mi, li){
   return `<div class="sdc-vup">
       <label class="sdc-drop"><input type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime" hidden onchange="sdcPickVideo(${mi}, ${li}, this)">
         <span class="sdc-vup-ico">${SDC_SVG.upload}</span><b>Upload a video</b><small>MP4, WEBM, OGG or MOV · up to ${SDC_VIDEO_MAX_MB} MB · its length and a thumbnail are taken from the file</small></label>
+      <button class="sdc-btn" style="margin-top:8px" onclick="sdcOdOpen(${mi}, ${li})">☁ Pick from OneDrive</button> <span class="muted" style="font-size:12px">the video stays in OneDrive and plays here — no upload, no space on the server</span>
       <div class="sdc-field" style="margin-top:10px"><label>…or link a hosted video</label><input value="${esc(l.videoUrl || '')}" placeholder="YouTube link, or an address ending .mp4 / .webm"
         oninput="sdcLesSet(${mi}, ${li}, 'videoUrl', this.value)"></div></div>`;
 }
@@ -1036,8 +1096,8 @@ function sdcStepCurriculum(d){
             <button class="sdc-ibtn" title="Move up" ${li===0?'disabled':''} onclick="sdcMoveLesson(${mi}, ${li}, -1)">↑</button>
             <button class="sdc-ibtn" title="Move down" ${li===m.lessons.length-1?'disabled':''} onclick="sdcMoveLesson(${mi}, ${li}, 1)">↓</button>
             <button class="sdc-ibtn danger" title="Delete lesson" onclick="sdcDelLesson(${mi}, ${li})">✕</button></span></div>
-        ${sdcType(l) === 'Video' && !S.expand[l.id] ? `<div class="sdc-blesson-vid">${l.videoId ? `🎬 ${esc(l.videoName || 'Video attached')}${l.videoSeconds ? ' · ' + esc(sdcClock(l.videoSeconds)) : ''}` : l.videoUrl ? '🔗 Linked video' : S.uploads[l.id] ? 'Uploading… ' + S.uploads[l.id].pct + '%' : '<span class="muted">No video yet</span>'}
-          <button class="sdc-btn sm ghost" onclick="sdcExpand('${l.id}')">${l.videoId || l.videoUrl ? 'Change' : 'Add video'}</button></div>` : ''}
+        ${sdcType(l) === 'Video' && !S.expand[l.id] ? `<div class="sdc-blesson-vid">${sdcHasVideo(l) ? `${l.odItemId ? '☁' : '🎬'} ${esc(l.videoName || 'Video attached')}${l.videoSeconds ? ' · ' + esc(sdcClock(l.videoSeconds)) : ''}` : l.videoUrl ? '🔗 Linked video' : S.uploads[l.id] ? 'Uploading… ' + S.uploads[l.id].pct + '%' : '<span class="muted">No video yet</span>'}
+          <button class="sdc-btn sm ghost" onclick="sdcExpand('${l.id}')">${sdcHasVideo(l) || l.videoUrl ? 'Change' : 'Add video'}</button></div>` : ''}
         ${S.expand[l.id] ? `<div class="sdc-blesson-more">
           ${sdcType(l) === 'Video' ? `<div class="full">${sdcVideoEditorHtml(l, mi, li)}</div>` : ''}
           <div class="sdc-field full"><label>Content summary</label><input value="${esc(l.summary || '')}" placeholder="What this lesson covers, in a sentence" oninput="sdcLesSet(${mi}, ${li}, 'summary', this.value)"></div>
@@ -1063,7 +1123,7 @@ function sdcPublishProblems(d){
 }
 function sdcStepPublish(d){
   const S = sdcState(), s = sdcStats(d), probs = sdcPublishProblems(d);
-  const noVideo = sdcLessons(d).filter(x=>sdcType(x.l)==='Video' && !x.l.videoId && !x.l.videoUrl).length;
+  const noVideo = sdcLessons(d).filter(x=>sdcType(x.l)==='Video' && !sdcHasVideo(x.l) && !x.l.videoUrl).length;
   const checks = [
     ['Course has a title', !!String(d.title || '').trim()],
     ['Description written', !!String(d.description || d.subtitle || '').trim()],
@@ -1079,7 +1139,7 @@ function sdcStepPublish(d){
     <div class="sdc-summary"><div><b>${s.modules}</b><span>Modules</span></div><div><b>${s.videos}</b><span>Videos</span></div><div><b>${sdcDur(s.minutes)}</b><span>Estimated time</span></div></div>
     <ul class="sdc-check">${checks.map(([l, ok])=>`<li class="${ok ? '' : 'no'}"><span class="b">${ok ? '✓' : '•'}</span>${esc(l)}</li>`).join('')}</ul>
     <div class="sdc-outline">${(d.modules || []).map((m, mi)=>`<div class="m"><span>Module ${mi + 1}: ${esc(m.title || 'Untitled')}</span><span>${sdcDur((m.lessons||[]).reduce((n, l)=>n + (Number(l.minutes)||0), 0))}</span></div>
-      ${(m.lessons || []).map(l=>`<div><span>${SDC_TYPES[sdcType(l)].icon} ${esc(l.title || 'Untitled lesson')}${sdcType(l)==='Video' && !l.videoId && !l.videoUrl ? ' <span class="sdc-chip draft">no video yet</span>' : ''}</span><span class="muted">${esc(sdcLessonLen(l))}</span></div>`).join('')}`).join('')}</div>
+      ${(m.lessons || []).map(l=>`<div><span>${SDC_TYPES[sdcType(l)].icon} ${esc(l.title || 'Untitled lesson')}${sdcType(l)==='Video' && !sdcHasVideo(l) && !l.videoUrl ? ' <span class="sdc-chip draft">no video yet</span>' : ''}</span><span class="muted">${esc(sdcLessonLen(l))}</span></div>`).join('')}`).join('')}</div>
     ${probs.length ? `<div class="sdc-preview-bar"><span>To publish, the course still needs ${esc(probs.join(', '))}. You can save it as a draft meanwhile.</span></div>`
       : noVideo ? `<div class="sdc-preview-bar"><span>${noVideo} video lesson${noVideo===1?' has':'s have'} no video yet. Learners will see "Video coming soon" there until you upload ${noVideo===1?'it':'them'}.</span></div>` : ''}
     <div class="sdc-build-foot"><button class="sdc-btn" onclick="sdcStepTo(2)">← Curriculum</button>

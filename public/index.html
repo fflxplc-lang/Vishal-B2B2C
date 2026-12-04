@@ -69400,8 +69400,8 @@ const CONNECTOR_CATALOG = [
      'Other (custom)':     {},
    }},
   {id:'outlook', kind:'graph', name:'Microsoft 365 / Outlook', channel:'Calendar & Mailbox',
-   desc:'Creates Teams meeting links from the scheduler, and is the mailbox the Certificate of Review is copied to.',
-   setupNote:'Register an application in Entra ID (Azure AD), give it the <b>OnlineMeetings.ReadWrite.All</b> and <b>User.Read.All</b> application permissions, grant admin consent, then create a client secret and paste its <b>Value</b> below. The mailbox is the user principal name meetings are created under.',
+   desc:'Creates Teams meeting links from the scheduler, is the mailbox the Certificate of Review is copied to, and plays Skill Development videos kept in OneDrive.',
+   setupNote:'Register an application in Entra ID (Azure AD), give it the <b>OnlineMeetings.ReadWrite.All</b> and <b>User.Read.All</b> application permissions (and <b>Files.Read.All</b> to play Skill Development videos kept in OneDrive), grant admin consent, then create a client secret and paste its <b>Value</b> below. The mailbox is the user principal name meetings are created under.',
    providers:{'Microsoft 365':{}}},
   {id:'txnplatform', kind:'https', name:'Transaction Platform', channel:'Transactions',
    desc:'Pulls live AUM, folios and transaction status from your RTA or transaction platform.',
@@ -69761,7 +69761,10 @@ function connectorForm(def, c){
            + connField(id,'tenantId','Directory (tenant) ID', v.tenantId, {placeholder:'00000000-0000-0000-0000-000000000000', help:'Entra ID → Overview.'})
            + connField(id,'clientId','Application (client) ID', v.clientId, {placeholder:'00000000-0000-0000-0000-000000000000', help:'The app registration you made for the CRM.'})
            + connField(id,'clientSecret','Client Secret', '', {type:'password', help: has.clientSecret? 'A secret is stored. Leave blank to keep it, or type a new one to replace it.' : 'Certificates & secrets → the Value column, not the Secret ID.'})
-           + connField(id,'userId','Mailbox (user principal name)', v.userId, {placeholder:'advisor@yourfirm.com', help:'Meetings are created on this mailbox, and the Certificate of Review is copied to it.'});
+           + connField(id,'userId','Mailbox (user principal name)', v.userId, {placeholder:'advisor@yourfirm.com', help:'Meetings are created on this mailbox, and the Certificate of Review is copied to it.'})
+           + `<div class="section-title" style="font-size:13px">Course videos in OneDrive</div>`
+           + connField(id,'oneDriveUser','OneDrive for course videos (user principal name)', v.oneDriveUser, {placeholder: v.userId || 'training@yourfirm.com', help:'Whose OneDrive holds the Skill Development videos. Left blank, the mailbox above. Needs the Files.Read.All application permission.'})
+           + connField(id,'oneDriveFolder','Folder of course videos', v.oneDriveFolder, {placeholder:'BOSS/Course Videos', help:'The folder (and its sub-folders) the course builder may pick videos from. Left blank, the whole OneDrive.'});
   }else if(def.kind==='smtp'){
     fields += `<div class="field-grid">
                  ${connField(id,'host','SMTP Host', v.host, {placeholder:'smtp.office365.com'})}
@@ -76433,7 +76436,7 @@ function readConnectorForm(id){
   const put = k=>{ const x = val(k); if(x!==undefined) config[k] = x; };
   put('provider');
   if(def.kind==='graph'){
-    ['tenantId','clientId','userId'].forEach(put);
+    ['tenantId','clientId','userId','oneDriveUser','oneDriveFolder'].forEach(put);
     const cs = val('clientSecret'); if(cs!==undefined) secrets.clientSecret = cs;
   }else if(def.kind==='selfhosted'){
     ['baseUrl','model'].forEach(put);

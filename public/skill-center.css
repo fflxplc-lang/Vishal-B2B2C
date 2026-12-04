@@ -456,3 +456,9 @@ html.dark .sdc-acc-mode.on{border-color:#7DD3FC}
 .sdc-acc-mode{text-align:left;font-weight:400}
 .sdc-player-empty b,.sdc-player-empty span{color:#fff}
 .sdc-player-empty span{opacity:.85}
+/* ☁ Pick from OneDrive (skill-center.js) */
+.sdc-od-crumbs{font-size:13px;margin:0 0 8px}
+.sdc-od-list{border:1px solid var(--line,#e5e7eb);border-radius:10px;max-height:420px;overflow:auto}
+.sdc-od-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line,#e5e7eb);font-size:13px}
+.sdc-od-row:last-child{border-bottom:0}
+.sdc-od-err{color:var(--danger,#b91c1c);font-size:13px}

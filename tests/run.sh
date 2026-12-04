@@ -50,6 +50,8 @@ startsrv(){
       CRM_MARKET_URL="http://127.0.0.1:$(($PORT + 317))" \
       CRM_NAV_HISTORY_URL="http://127.0.0.1:$(($PORT + 318))" \
       CRM_MARKET_CACHE_SECONDS=0 \
+      CRM_MS_LOGIN_URL="http://127.0.0.1:$(($PORT + 323))" \
+      CRM_MS_GRAPH_URL="http://127.0.0.1:$(($PORT + 323))/v1.0" \
       exec node server.js ) > "$WORK/server.log" 2>&1 &
   SRV=$!
   for _ in $(seq 1 120); do

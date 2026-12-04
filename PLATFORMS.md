@@ -456,3 +456,23 @@ Each is a versioned section of the AI configuration (`marketBoard`, `predict`, `
 - *Predictive Analytics* runs the research and logs the forecast.
 
 Tests: `tests/suites/ria-references.js`, `ria-report-history.js`, `ria-report-from-sample.js`, `market-intel.js`, `lexi-agents.js`, `lexi/tests/test_lexi.py`.
+
+
+## Skill Development — course videos kept in OneDrive (`skill-center-server.js`, `public/skill-center.js`)
+
+A video lesson can play a video that **stays in OneDrive**: nothing is uploaded and nothing is stored on the BOSS server.
+
+**Setting it up (once).**
+1. In Entra ID, give the existing BOSS app registration (the one behind **Setup → Connections → Microsoft 365**) the **Files.Read.All** application permission, with admin consent.
+2. On that connection, fill in **OneDrive for course videos**: the user whose OneDrive holds the videos. Left blank, it is the mailbox.
+3. Fill in **Folder of course videos**, for example `BOSS/Course Videos`. Left blank, it is the whole OneDrive.
+
+**Adding a video.** In the course builder, a video lesson has **☁ Pick from OneDrive**. It browses that folder and its sub-folders, showing only folders and video files (MP4, M4V, WEBM, OGG, MOV), and **Use this video** attaches the file. Its length is read from the stream. "Pick another" and "Remove" work as for an uploaded video, and a thumbnail can still be uploaded.
+
+**Playing it.** The lesson plays in the page's own player from `/api/sdc/od/<item>`. BOSS streams the file from OneDrive with byte ranges, so seeking works.
+- Only someone who may see a course using the file can play it; a file no saved course uses yet is for course managers only.
+- Only course managers may browse, and nothing outside the course-video folder can be browsed or played.
+- OneDrive's own download address stays on the server and never reaches the browser. When that address expires, BOSS fetches a fresh one.
+- The video travels through the BOSS server while it plays, so it uses server bandwidth but no storage.
+
+Tests: `tests/suites/skill-onedrive.js`, with a mock Microsoft sign-in, Graph API and file host on `PORT+323` (`CRM_MS_LOGIN_URL`, `CRM_MS_GRAPH_URL`).

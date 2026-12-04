@@ -7331,7 +7331,9 @@ require('./partner-portal').install({ app, storeList, storeValue, putList, write
 /* SKILL DEVELOPMENT CENTER — per-course access and the lesson videos
    (skill-center-server.js). */
 const sdcServer = require('./skill-center-server').install({ app, checkApiKey, signedInUser, storeList, storeValue,
-  dataDir: path.dirname(DB_FILE) });
+  dataDir: path.dirname(DB_FILE),
+  // Lesson videos kept in OneDrive play through the Microsoft 365 connection (Setup → Connections).
+  microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
 /* RIA AI — DATA ANALYSIS: the Python analysis service and its routes
    (ria-bridge.js, ria/). */
 const riaBridge = require('./ria-bridge').install({ app, checkApiKey, signedInUser, access, rawStore: (k) => store[k], storeList,
