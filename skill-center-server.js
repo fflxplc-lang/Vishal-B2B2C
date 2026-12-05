@@ -221,11 +221,14 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
   }
   const drive = (k) => GRAPH + '/users/' + encodeURIComponent(k.user) + '/drive';
   const pathUrl = (k, rel) => { const p = [k.folder, rel].filter(Boolean).join('/'); return p ? drive(k) + '/root:/' + p.split('/').map(encodeURIComponent).join('/') + ':' : drive(k) + '/root'; };
-  async function graph(k, url) {
+  async function graph(k, url, again) {
     const t = await token(k);
     const r = await call(url, { headers: { Authorization: 'Bearer ' + t } });
-    if (r.status === 404) { const e = new Error('Not found in OneDrive' + (k.folder ? ' (folder “' + k.folder + '”)' : '') + '.'); e.status = 404; throw e; }
-    if (r.status === 403 || r.status === 401) { const e = new Error('Microsoft refused: the app registration needs the Files.Read.All application permission, with admin consent.'); e.status = 403; throw e; }
+    /* A token issued before a permission was granted does not carry it: on a refusal, a fresh token is asked for once. */
+    if ((r.status === 403 || r.status === 401) && !again) { tok = { key: '', value: '', until: 0 }; return graph(k, url, true); }
+    const why = r.json && r.json.error ? ' (Microsoft: ' + [r.json.error.code, r.json.error.message].filter(Boolean).join(' — ').slice(0, 200) + ')' : '';
+    if (r.status === 404) { const e = new Error('Not found in OneDrive' + (k.folder ? ' — check that ' + k.user + ' has OneDrive and a folder “' + k.folder + '”' : ' — check that ' + k.user + ' has OneDrive') + '.' + why); e.status = 404; throw e; }
+    if (r.status === 403 || r.status === 401) { const e = new Error('Microsoft refused: the app registration needs the Files.Read.All application permission, with admin consent.' + why); e.status = 403; throw e; }
     if (r.status >= 400) { const e = new Error('OneDrive answered ' + r.status + (r.json && r.json.error ? ': ' + r.json.error.message : '')); e.status = 502; throw e; }
     return r.json;
   }
