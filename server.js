@@ -4187,14 +4187,27 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
       message: 'No client secret is stored. Paste the secret VALUE (not its ID) from Certificates & secrets, then save.' });
     return graphToken(config, secrets, (err, token) => {
       if (err) return finish({ ok: false, message: err });
-      if (!config.userId) return finish({ ok: true,
-        message: 'Microsoft 365 issued a token, so the tenant, application and secret are right. Add the mailbox (a user principal name, like you@firm.com) to create meeting links.' });
+      /* The course-video folder too, when one is set: the test answers for the whole connection. */
+      const odUser = String(config.oneDriveUser || config.userId || '').trim(), odFolder = String(config.oneDriveFolder || '').trim().replace(/^\/+|\/+$/g, '');
+      const checkOneDrive = (msg) => {
+        if (!config.oneDriveUser && !config.oneDriveFolder) return finish({ ok: true, message: msg });
+        if (!odUser) return finish({ ok: false, message: msg + ' For course videos, say whose OneDrive holds them.' });
+        const graphBase = String(process.env.CRM_MS_GRAPH_URL || 'https://graph.microsoft.com/v1.0').replace(/\/+$/, '');
+        httpsProbe({
+          url: graphBase + '/users/' + encodeURIComponent(odUser) + '/drive/' + (odFolder ? 'root:/' + odFolder.split('/').map(encodeURIComponent).join('/') + ':' : 'root'),
+          headers: { Authorization: 'Bearer ' + token },
+        }, (r) => finish(r.ok
+          ? { ok: true, message: msg + ' Course videos: the OneDrive of ' + odUser + (odFolder ? ' and its folder “' + odFolder + '”' : '') + ' can be read.' }
+          : { ok: false, message: msg + ' But the course-video ' + (odFolder ? 'folder “' + odFolder + '” in the OneDrive of ' : 'OneDrive of ') + odUser + ' could not be read — '
+              + (/40[13]/.test(String(r.message)) ? 'the app registration needs the Files.Read.All application permission, with admin consent.' : /404/.test(String(r.message)) ? 'check that this user has OneDrive and that the folder exists with exactly this name.' : r.message) }));
+      };
+      if (!config.userId) return checkOneDrive('Microsoft 365 issued a token, so the tenant, application and secret are right. Add the mailbox (a user principal name, like you@firm.com) to create meeting links.');
       httpsProbe({
         url: 'https://graph.microsoft.com/v1.0/users/' + encodeURIComponent(config.userId),
         headers: { Authorization: 'Bearer ' + token },
-      }, (r) => finish(r.ok
-        ? { ok: true, message: 'Connected. Microsoft 365 issued a token and the mailbox ' + config.userId + ' was found.' }
-        : { ok: false, message: 'A token was issued, but the mailbox could not be read — ' + r.message }));
+      }, (r) => r.ok
+        ? checkOneDrive('Connected. Microsoft 365 issued a token and the mailbox ' + config.userId + ' was found.')
+        : finish({ ok: false, message: 'A token was issued, but the mailbox could not be read — ' + r.message }));
     });
   }
 
