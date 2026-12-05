@@ -228,7 +228,16 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     if ((r.status === 403 || r.status === 401) && !again) { tok = { key: '', value: '', until: 0 }; return graph(k, url, true); }
     const why = r.json && r.json.error ? ' (Microsoft: ' + [r.json.error.code, r.json.error.message].filter(Boolean).join(' — ').slice(0, 200) + ')' : '';
     if (r.status === 404) { const e = new Error('Not found in OneDrive' + (k.folder ? ' — check that ' + k.user + ' has OneDrive and a folder “' + k.folder + '”' : ' — check that ' + k.user + ' has OneDrive') + '.' + why); e.status = 404; throw e; }
-    if (r.status === 403 || r.status === 401) { const e = new Error('Microsoft refused: the app registration needs the Files.Read.All application permission, with admin consent.' + why); e.status = 403; throw e; }
+    if (r.status === 403 || r.status === 401) {
+      /* Microsoft answers a user with no OneDrive (not licensed for it, or never opened) with a 403 "generalException";
+         a missing permission comes back as accessDenied / Authorization_RequestDenied. */
+      const code = String((r.json && r.json.error && r.json.error.code) || '');
+      const noDrive = /generalException|notFound|mysite|ResourceNotFound|itemNotFound/i.test(code + ' ' + ((r.json && r.json.error && r.json.error.message) || ''));
+      const e = new Error(noDrive
+        ? 'Microsoft could not open the OneDrive of ' + k.user + '. It has none yet: the account needs a Microsoft 365 licence that includes OneDrive, and must have opened OneDrive once (a shared mailbox or an alias such as noreply has no OneDrive). Use a licensed user’s address in Setup → Connections → Microsoft 365 → “OneDrive for course videos”.' + why
+        : 'Microsoft refused: the app registration needs the Files.Read.All application permission, with admin consent.' + why);
+      e.status = 403; throw e;
+    }
     if (r.status >= 400) { const e = new Error('OneDrive answered ' + r.status + (r.json && r.json.error ? ': ' + r.json.error.message : '')); e.status = 502; throw e; }
     return r.json;
   }

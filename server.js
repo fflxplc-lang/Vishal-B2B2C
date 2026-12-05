@@ -4199,7 +4199,8 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
         }, (r) => finish(r.ok
           ? { ok: true, message: msg + ' Course videos: the OneDrive of ' + odUser + (odFolder ? ' and its folder “' + odFolder + '”' : '') + ' can be read.' }
           : { ok: false, message: msg + ' But the course-video ' + (odFolder ? 'folder “' + odFolder + '” in the OneDrive of ' : 'OneDrive of ') + odUser + ' could not be read — '
-              + (/40[13]/.test(String(r.message)) ? 'the app registration needs the Files.Read.All application permission, with admin consent.' : /404/.test(String(r.message)) ? 'check that this user has OneDrive and that the folder exists with exactly this name.' : r.message) }));
+              + (/generalException|mysite|ResourceNotFound/i.test(String(r.message)) ? 'this user has no OneDrive yet: it needs a Microsoft 365 licence that includes OneDrive and must have opened OneDrive once (a shared mailbox or an alias such as noreply has none).'
+                : /40[13]/.test(String(r.message)) ? 'the app registration needs the Files.Read.All application permission, with admin consent.' : /404/.test(String(r.message)) ? 'check that this user has OneDrive and that the folder exists with exactly this name.' : r.message) }));
       };
       if (!config.userId) return checkOneDrive('Microsoft 365 issued a token, so the tenant, application and secret are right. Add the mailbox (a user principal name, like you@firm.com) to create meeting links.');
       httpsProbe({
