@@ -72,7 +72,21 @@ mkdir -p $HOME_DIR/data $HOME_DIR/backups $HOME_DIR/media
 say "Code"
 # Keep a copy of the data before touching the code (last 20 kept).
 if [ -f $HOME_DIR/data/data.json ]; then
-  tar -czf $HOME_DIR/backups/data-$(date +%Y%m%d-%H%M%S).tgz -C $HOME_DIR data
+  # BOSS keeps running while this copy is made and writes to data/ all the time
+  # (saves, AI history, alerts). GNU tar reports a file that changed while it was
+  # read with exit status 1 — the copy is still made — and under `set -e` that
+  # used to stop the whole deploy at "== Code". Status 1 is accepted; only a real
+  # failure (2 and up: disk full, unreadable folder) stops here.
+  BK=$HOME_DIR/backups/data-$(date +%Y%m%d-%H%M%S).tgz
+  set +e
+  tar --warning=no-file-changed --ignore-failed-read -czf "$BK" -C $HOME_DIR data
+  TAR_RC=$?
+  set -e
+  if [ $TAR_RC -gt 1 ]; then
+    echo "The data backup failed (tar exit $TAR_RC) — nothing was changed. Check the disk space ($HOME_DIR/backups) and run this again."
+    exit 1
+  fi
+  [ $TAR_RC -eq 1 ] && echo "Data backed up to $BK (a file changed while it was copied; BOSS was running — the copy is kept)." || echo "Data backed up to $BK"
   ls -1t $HOME_DIR/backups/data-*.tgz | tail -n +21 | xargs -r rm -f
 fi
 if [ -n "$ZIP" ]; then
