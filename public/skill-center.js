@@ -572,14 +572,13 @@ function sdcPlayerHtml(c, l, next){
   }
   return `<div class="sdc-player" id="sdcPlayer">
     <video id="sdcVideo" data-lesson="${esc(l.id)}" controls playsinline preload="metadata" ${poster ? `poster="${esc(poster)}"` : ''}
-      controlslist="nodownload nofullscreen" disablepictureinpicture src="${esc(src)}" data-base="${esc(l.videoId || l.odItemId ? src : '')}"></video>
+      controlslist="nodownload nofullscreen" disablepictureinpicture src="${esc(src)}"></video>
     <span class="sdc-vdur" id="sdcVdur">${esc(sdcLessonLen(l))}</span>
     <div class="sdc-vtools" id="sdcVtools">
-      <button type="button" class="sdc-vtool" id="sdcQBtn" title="Quality and speed" aria-haspopup="menu" onclick="sdcQToggle(event)">${SDC_SVG.gear}<span class="sdc-qtag" id="sdcQTag" hidden></span></button>
+      <button type="button" class="sdc-vtool" id="sdcQBtn" title="Playback speed" aria-haspopup="menu" onclick="sdcQToggle(event)">${SDC_SVG.gear}<span class="sdc-qtag" id="sdcQTag" hidden></span></button>
       <button type="button" class="sdc-vtool" title="Full screen" onclick="sdcFull()">${SDC_SVG.full}</button>
     </div>
     <div class="sdc-qmenu" id="sdcQMenu" role="menu" hidden></div>
-    <div class="sdc-qtoast" id="sdcQToast" hidden></div>
     <div class="sdc-ended" id="sdcEnded" hidden>
       <div class="sdc-ended-card"><div class="tick">✓</div><b>${sdcState().preview ? 'Finished (preview — not recorded)' : 'Lesson complete'}</b>
         ${next ? `<span>Up next · ${esc(next.l.title || 'Next lesson')}</span>` : '<span>That was the last lesson of the course.</span>'}
@@ -602,17 +601,9 @@ function sdcWirePlayer(){
      uploaded stands in for it. */
   const length = () => (isFinite(v.duration) && v.duration > 0) ? v.duration : Number((lesson || {}).videoSeconds) || 0;
   /* A OneDrive video that will not play says why, in the player, instead of sitting at 0:00. */
-  /* A copy that fails falls back to the original; an original this browser cannot play (HEVC) to a copy;
-     a OneDrive video that still will not play says why, in the player, instead of sitting at 0:00. */
-  v.addEventListener('error', ()=>{
-    const q = v._q;
-    if(q && q.cur !== 'orig'){ q.ready = q.ready.filter(p=>p !== q.cur); sdcQSet(v, 'orig'); return; }
-    if(q && q.ready.length && !q.origBad){ q.origBad = true; sdcQSet(v, q.ready[0]); return; }
-    if(lesson && lesson.odItemId && !v._sdcExplained){ v._sdcExplained = true; sdcOdExplain(lesson.odItemId, document.getElementById('sdcPlayer')); }
-  });
-  sdcQWire(v);
+  if(lesson && lesson.odItemId) v.addEventListener('error', ()=>sdcOdExplain(lesson.odItemId, document.getElementById('sdcPlayer')), {once: true});
+  sdcSpeedWire(v);
   v.addEventListener('loadedmetadata', ()=>{
-    if(v._sdcSwitch) return;
     const d = length();
     const badge = document.getElementById('sdcVdur');
     if(badge && d) badge.textContent = sdcClock(d);
@@ -638,113 +629,34 @@ function sdcWirePlayer(){
   v.addEventListener('ended', onEnd);
   v.addEventListener('sdcend', onEnd);
 }
-/* ---- Quality and speed, chosen while watching (like YouTube) ----
-   The original is never changed: the server makes smaller copies beside it
-   (skill-video-quality.js) and says which are ready. Auto picks by the
-   player's size and the connection, and steps down when the video keeps
-   stopping to load. The choice is remembered on this browser. */
+/* ---- Playback speed, chosen while watching ----
+   Done in the browser (nothing is made or kept on the server), remembered
+   on this browser. Full screen is on the player itself, so the menu works
+   there too. */
 const SDC_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 function sdcPref(k, d){ try { const v = localStorage.getItem('sdc.' + k); return v == null ? d : v; } catch(e){ return d; } }
 function sdcPrefSet(k, v){ try { localStorage.setItem('sdc.' + k, String(v)); } catch(e){} }
-function sdcQWire(v){
+function sdcSpeedWire(v){
   const speed = Number(sdcPref('speed', 1));
   if(SDC_SPEEDS.includes(speed)) v.defaultPlaybackRate = v.playbackRate = speed;
-  v._q = {base: v.dataset.base || '', can: false, ready: [], pending: [], source: null, cur: 'orig', stalls: [], cap: Infinity, polls: 0};
+  sdcSpeedTag(v);
   const pl = document.getElementById('sdcPlayer');
   let t = 0;
   const wake = ()=>{ if(!pl) return; pl.classList.add('awake'); clearTimeout(t); t = setTimeout(()=>pl.classList.remove('awake'), 2500); };
   if(pl){ pl.addEventListener('mousemove', wake); pl.addEventListener('touchstart', wake, {passive: true}); }
   v.addEventListener('dblclick', sdcFull);
-  /* Auto: two waits for data within half a minute → one step down. */
-  v.addEventListener('waiting', ()=>{
-    const q = v._q;
-    if(!q || v.seeking || v.currentTime < 1 || sdcPref('quality', 'auto') !== 'auto') return;
-    const now = Date.now(); q.stalls = q.stalls.filter(x=>now - x < 30000).concat(now);
-    if(q.stalls.length < 2) return;
-    const curP = q.cur === 'orig' ? (q.source && q.source.p) || Infinity : q.cur;
-    const lower = q.ready.filter(p=>p < curP).sort((a, b)=>b - a)[0];
-    if(!lower) return;
-    q.stalls = []; q.cap = lower;
-    sdcQSet(v, lower);
-    sdcQToast('Lower quality (' + lower + 'p) for smoother playback');
-  });
-  if(v._q.base) sdcQLoad(v);
 }
-async function sdcQLoad(v){
-  const q = v._q;
-  if(!q || !q.base || !v.isConnected) return;
-  let r = null;
-  try { r = await (await fetch(q.base + '?qualities=1', {headers: apiHeaders()})).json(); } catch(e){ r = null; }
-  if(!r || !v.isConnected) return;
-  q.can = !!r.can; q.ready = (r.ready || []).map(Number).filter(Boolean); q.pending = r.pending || []; q.source = r.source || null; q.why = r.why || '';
-  if(q.source && q.source.playable === false) q.origBad = true;
-  /* The original already failed here (HEVC) and a copy is now ready: play the copy instead of the message. */
-  if(v.error && q.cur === 'orig' && q.ready.length){ document.querySelectorAll('#sdcPlayer .sdc-od-fail').forEach(x=>x.remove()); q.origBad = true; sdcQSet(v, q.ready[0]); }
-  else if(v.paused || sdcPref('quality', 'auto') !== 'auto') sdcQSet(v, sdcQPick(v), true);
-  sdcQDraw(v);
-  if(q.pending.length && q.polls++ < 40) setTimeout(()=>sdcQLoad(v), 15000);
-}
-/* Which version to play for the remembered choice. */
-function sdcQPick(v){
-  const q = v._q, mode = sdcPref('quality', 'auto');
-  const srcP = (q.source && q.source.p) || Infinity;
-  if(mode === 'orig') return 'orig';
-  if(mode !== 'auto'){
-    const want = Number(mode);
-    if(q.ready.includes(want)) return want;
-    const lower = q.ready.filter(p=>p <= want).sort((a, b)=>b - a)[0];
-    return lower || (q.origBad && q.ready.length ? q.ready[q.ready.length - 1] : 'orig');
-  }
-  const c = navigator.connection || {}, dl = Number(c.downlink) || 0;
-  let cap = c.saveData ? 360 : dl ? (dl < 1 ? 360 : dl < 2 ? 480 : dl < 5 ? 720 : Infinity) : Infinity;
-  cap = Math.min(cap, q.cap);
-  const box = v.getBoundingClientRect();
-  const need = Math.max(box.height, box.width * 9 / 16) * (window.devicePixelRatio || 1);
-  const all = q.ready.concat(q.origBad ? [] : [srcP]).sort((a, b)=>a - b);
-  if(!all.length) return 'orig';
-  const pool = all.filter(p=>p <= cap);
-  const use = pool.length ? (pool.find(p=>p >= need * 0.9) || pool[pool.length - 1]) : all[0];
-  return use === srcP ? 'orig' : use;
-}
-function sdcQSet(v, target, initial){
-  const q = v._q;
-  if(!q || !q.base || target === q.cur) { sdcQDraw(v); return; }
-  const url = target === 'orig' ? q.base : q.base + '?q=' + target;
-  q.cur = target;
-  if(initial && v.readyState < 1 && !v.error){ v.src = url; sdcQDraw(v); return; }
-  const t = v.currentTime, playing = !v.paused && !v.ended, rate = v.playbackRate;
-  v._sdcSwitch = true;
-  v.src = url;
-  v.addEventListener('loadedmetadata', ()=>{
-    try { if(t) v.currentTime = t; } catch(e){}
-    v.playbackRate = rate; v._sdcSwitch = false;
-    if(playing){ const pr = v.play(); if(pr && pr.catch) pr.catch(()=>{}); }
-  }, {once: true});
-  sdcQDraw(v);
-}
-function sdcQLabel(v, x){
-  const q = v._q, p = x === 'orig' ? (q.source && q.source.p) : x;
-  return x === 'orig' ? 'Original' + (p ? ' · ' + p + 'p' : '') : x + 'p';
+function sdcSpeedTag(v){
+  const tag = document.getElementById('sdcQTag');
+  if(!tag) return;
+  const r = v.playbackRate || 1;
+  tag.textContent = r === 1 ? '' : r + '×'; tag.hidden = r === 1;
 }
 function sdcQDraw(v){
-  const q = v._q, tag = document.getElementById('sdcQTag'), menu = document.getElementById('sdcQMenu');
-  if(!q) return;
-  if(tag){ const t = q.cur === 'orig' ? '' : q.cur + 'p'; tag.textContent = t; tag.hidden = !t; }
+  const menu = document.getElementById('sdcQMenu');
   if(!menu || menu.hidden) return;
-  const mode = sdcPref('quality', 'auto'), speed = v.playbackRate || 1;
-  const row = (val, label, on, note, off) => `<button type="button" role="menuitemradio" aria-checked="${on}" class="sdc-qrow${on ? ' on' : ''}" ${off ? 'disabled' : `onclick="sdcQChoose('${val}')"`}><span class="tick">${on ? '✓' : ''}</span><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ''}</button>`;
-  let html = '<div class="sdc-qhead">Quality</div>';
-  if(q.base){
-    html += row('auto', 'Auto', mode === 'auto', mode === 'auto' ? sdcQLabel(v, q.cur) : '');
-    html += row('orig', sdcQLabel(v, 'orig'), mode === 'orig', q.origBad ? 'may not play in this browser' : '');
-    const ladder = q.ready.concat(q.pending.filter(p=>typeof p === 'number' && !q.ready.includes(p))).sort((a, b)=>b - a);
-    ladder.forEach(p=>{ html += row(String(p), p + 'p', mode === String(p), q.ready.includes(p) ? '' : 'preparing…', !q.ready.includes(p)); });
-    if(q.pending.length && !ladder.some(p=>!q.ready.includes(p))) html += '<div class="sdc-qnote">Smaller versions are being prepared…</div>';
-    else if(!q.can && q.why && sdcMayManage()) html += '<div class="sdc-qnote">' + esc(q.why) + '</div>';
-    else if(q.can && !q.ready.length && !q.pending.length && q.source) html += '<div class="sdc-qnote">This video is already small; only the original is offered.</div>';
-  } else html += '<div class="sdc-qnote">This video plays from another site at its own quality.</div>';
-  html += '<div class="sdc-qhead">Speed</div><div class="sdc-qspeeds">' + SDC_SPEEDS.map(x=>`<button type="button" class="${Math.abs(x - speed) < 0.01 ? 'on' : ''}" onclick="sdcQSpeed(${x})">${x === 1 ? 'Normal' : x + '×'}</button>`).join('') + '</div>';
-  menu.innerHTML = html;
+  const speed = v.playbackRate || 1;
+  menu.innerHTML = '<div class="sdc-qhead">Speed</div><div class="sdc-qspeeds">' + SDC_SPEEDS.map(x=>`<button type="button" class="${Math.abs(x - speed) < 0.01 ? 'on' : ''}" onclick="sdcQSpeed(${x})">${x === 1 ? 'Normal' : x + '×'}</button>`).join('') + '</div>';
 }
 function sdcQToggle(ev){
   if(ev) ev.stopPropagation();
@@ -753,33 +665,17 @@ function sdcQToggle(ev){
   menu.hidden = !menu.hidden;
   if(!menu.hidden){
     sdcQDraw(v);
-    if(v._q && v._q.base && !v._q.pending.length) sdcQLoad(v);
     const close = (e)=>{ if(menu.contains(e.target) || (e.target.closest && e.target.closest('#sdcQBtn'))) return; menu.hidden = true; document.removeEventListener('click', close, true); };
     setTimeout(()=>document.addEventListener('click', close, true), 0);
   }
-}
-function sdcQChoose(val){
-  const v = document.getElementById('sdcVideo');
-  if(!v || !v._q) return;
-  sdcPrefSet('quality', val);
-  if(val === 'auto') v._q.cap = Infinity;
-  sdcQSet(v, sdcQPick(v));
-  sdcQDraw(v);
 }
 function sdcQSpeed(x){
   const v = document.getElementById('sdcVideo');
   if(!v) return;
   v.defaultPlaybackRate = v.playbackRate = x;
   sdcPrefSet('speed', x);
-  sdcQDraw(v);
+  sdcSpeedTag(v); sdcQDraw(v);
 }
-function sdcQToast(msg){
-  const t = document.getElementById('sdcQToast');
-  if(!t) return;
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(t._h); t._h = setTimeout(()=>{ t.hidden = true; }, 3500);
-}
-/* Full screen on the player itself, so the quality menu works there too. */
 function sdcFull(){
   const pl = document.getElementById('sdcPlayer'), v = document.getElementById('sdcVideo');
   if(!pl) return;
@@ -1057,7 +953,6 @@ async function sdcAttachVideo(mi, li, file){
     delete l.videoUrl;
     if(!l.title) l.title = String(file.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
     d._dirty = true;
-    fetch(sdcMediaUrl(up.id) + '?qualities=1', {headers: apiHeaders()}).catch(()=>{});   // smaller copies start now
     return up;
   } catch(e){
     alert('The video could not be uploaded: ' + e.message);
@@ -1109,7 +1004,6 @@ async function sdcOdPick(id){
   if(!l.posterCustom) delete l.posterId;
   d._dirty = true;
   closeModal(); render();
-  fetch(sdcOdUrl(x.id) + '?qualities=1', {headers: apiHeaders()}).catch(()=>{});
   sdcOdCheck(x.id).then(r=>{
     if(l.odItemId !== x.id) return;
     l.odCheck = {ok: !!r.ok, problem: r.problem || '', warn: r.warn || '', codec: r.codec || '', container: r.container || ''};
