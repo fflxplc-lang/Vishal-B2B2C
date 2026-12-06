@@ -11,6 +11,8 @@
         anybody else may not; the OneDrive download address never reaches a
         browser
      5. a download address that has expired is fetched again
+     6. as OneDrive for Business answers: no download address when fields are
+        named ($select), and a file with none is reached through /content
    A mock Microsoft sign-in, Graph and file host on PORT+323; a two-second
    WEBM recorded in the browser stands in for the video. */
 const http = require('http');
@@ -60,11 +62,15 @@ const ms = http.createServer((req, res) => {
   graphCalls.push(u.pathname);
   const base = '/v1.0/users/' + encodeURIComponent('learning@zz.test') + '/drive';
   if(u.pathname === base + '/root:/BOSS/Course%20Videos:') return json(200, items.ROOT1);
-  let m = u.pathname.match(new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/items/([^/]+)(/children)?$'));
+  let m = u.pathname.match(new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/items/([^/]+)(/children|/content)?$'));
   if(!m || !items[m[1]]) return json(404, {error: {message: 'itemNotFound'}});
-  if(m[2]) return json(200, {value: (children[m[1]] || []).map(id => items[id])});
+  if(m[2] === '/children') return json(200, {value: (children[m[1]] || []).map(id => items[id])});
+  /* /content answers with a redirect to the download address. */
+  if(m[2] === '/content'){ res.statusCode = 302; res.setHeader('Location', DL + m[1]); return res.end(); }
   const it = Object.assign({}, items[m[1]]);
-  if(it.file) it['@microsoft.graph.downloadUrl'] = DL + it.id;
+  /* As OneDrive for Business does: an answer that names its fields ($select) carries no download address,
+     and some files (the phone recording here) carry none at all — only /content gives it. */
+  if(it.file && !u.searchParams.has('$select') && it.id !== 'VHEV') it['@microsoft.graph.downloadUrl'] = DL + it.id;
   return json(200, it);
 });
 

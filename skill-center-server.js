@@ -199,7 +199,7 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       const lib = u.protocol === 'http:' ? http : https;
       const req = lib.request(u, { method: opts.method || 'GET', headers: opts.headers || {}, timeout: opts.timeout || 15000 }, (res) => {
         /* OneDrive's download address can hand on to where the file really is: follow it (never with our token). */
-        if (opts.stream && [301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && (opts.hops || 0) < 5) {
+        if (opts.stream && opts.follow !== false && [301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && (opts.hops || 0) < 5) {
           res.resume();
           const next = new URL(res.headers.location, url).toString();
           const h = Object.assign({}, opts.headers || {}); delete h.Authorization;
@@ -294,17 +294,26 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
           .sort((a, b) => (b.folder - a.folder) || String(a.name).localeCompare(String(b.name))) });
     } catch (e) { res.status(e.status || 502).json({ ok: false, message: e.message }); }
   });
+  /* When the file's answer carries no download address, its /content address sends one as a redirect (read, not followed). */
+  async function contentAddress(k, id, again) {
+    const t = await token(k);
+    const up = await call(drive(k) + '/items/' + encodeURIComponent(id) + '/content', { stream: true, follow: false, headers: { Authorization: 'Bearer ' + t } });
+    up.destroy();
+    if ((up.statusCode === 401 || up.statusCode === 403) && !again) { tok = { key: '', value: '', until: 0 }; return contentAddress(k, id, true); }
+    return [301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location ? new URL(up.headers.location, GRAPH).toString() : '';
+  }
   /* The short-lived download address of a file, kept a few minutes; refreshed when OneDrive says it has expired. */
   const links = new Map();
   async function link(k, id, fresh) {
     const hit = links.get(id);
     if (!fresh && hit && hit.until > Date.now()) return hit;
-    const j = await graph(k, drive(k) + '/items/' + encodeURIComponent(id) + '?$select=id,name,size,file,parentReference,@microsoft.graph.downloadUrl');
+    /* No $select: OneDrive for Business leaves the download address out of an answer that names its fields. */
+    const j = await graph(k, drive(k) + '/items/' + encodeURIComponent(id));
     const r = await root(k);
     if (!inside(r, j)) { const e = new Error('That file is outside the course-video folder.'); e.status = 403; throw e; }
     if (!isVideo(j)) { const e = new Error('That file is not a video.'); e.status = 415; throw e; }
-    const url = j['@microsoft.graph.downloadUrl'];
-    if (!url) { const e = new Error('OneDrive gave no download address for it.'); e.status = 502; throw e; }
+    const url = j['@microsoft.graph.downloadUrl'] || await contentAddress(k, id);
+    if (!url) { const e = new Error('OneDrive gave no download address for it (neither on the file nor from its /content address).'); e.status = 502; throw e; }
     const out = { url, mime: (j.file && j.file.mimeType) || 'video/mp4', size: j.size || 0, name: j.name, until: Date.now() + 10 * 60000 };
     links.set(id, out);
     if (links.size > 500) links.delete(links.keys().next().value);
