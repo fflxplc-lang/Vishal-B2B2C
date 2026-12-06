@@ -198,6 +198,13 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       const u = new URL(url);
       const lib = u.protocol === 'http:' ? http : https;
       const req = lib.request(u, { method: opts.method || 'GET', headers: opts.headers || {}, timeout: opts.timeout || 15000 }, (res) => {
+        /* OneDrive's download address can hand on to where the file really is: follow it (never with our token). */
+        if (opts.stream && [301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && (opts.hops || 0) < 5) {
+          res.resume();
+          const next = new URL(res.headers.location, url).toString();
+          const h = Object.assign({}, opts.headers || {}); delete h.Authorization;
+          return call(next, Object.assign({}, opts, { headers: h, hops: (opts.hops || 0) + 1 })).then(resolve, reject);
+        }
         if (opts.stream) return resolve(res);
         const chunks = []; res.on('data', (d) => chunks.push(d));
         res.on('end', () => { const body = Buffer.concat(chunks).toString('utf8'); let json = null; try { json = JSON.parse(body); } catch (e) { /* not json */ }
@@ -306,6 +313,35 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
   /* GET /api/sdc/od/:itemId — the video, streamed from OneDrive with byte ranges. Like /api/sdc/media/:id, no
      API key header (a <video> cannot send one): the sign-in gate has checked the session, and here whoever may
      see a course that uses the file may play it; a file no saved course uses yet is for course managers. */
+  /* What a file is, read from its first bytes (and its last, when the index sits at the end): whether a browser can play it. */
+  async function peek(l, range) {
+    const up = await call(l.url, { stream: true, timeout: 30000, headers: { Range: range } });
+    const chunks = []; let n = 0;
+    await new Promise((resolve) => { up.on('data', (d) => { chunks.push(d); n += d.length; if (n > 600000) { up.destroy(); resolve(); } }); up.on('end', resolve); up.on('error', resolve); up.on('close', resolve); });
+    return { status: up.statusCode, type: String(up.headers['content-type'] || ''), range: up.headers['content-range'] || '', buf: Buffer.concat(chunks) };
+  }
+  async function check(k, id) {
+    const l = await link(k, id, true);
+    const head = await peek(l, 'bytes=0-524287');
+    const out = { ok: true, name: l.name, size: l.size, mime: l.mime, upstream: head.status, ranges: head.status === 206 };
+    if (head.status >= 400) return Object.assign(out, { ok: false, problem: 'OneDrive did not send the file (' + head.status + ').' });
+    const b = head.buf;
+    let text = b.toString('latin1');
+    if (b.length >= 4 && b.readUInt32BE(0) === 0x1A45DFA3) out.container = 'WEBM / Matroska';
+    else if (b.length >= 12 && b.toString('latin1', 4, 8) === 'ftyp') { const brand = b.toString('latin1', 8, 12); out.container = brand === 'qt  ' ? 'MOV (QuickTime)' : 'MP4 (' + brand.trim() + ')'; }
+    else out.container = 'unknown';
+    if (!/moov/.test(text) && l.size > b.length && head.status === 206) {
+      const tail = await peek(l, 'bytes=' + Math.max(0, l.size - 524288) + '-' + (l.size - 1));
+      text += tail.buf.toString('latin1');
+      out.indexAtEnd = true;
+    }
+    out.codec = /hvc1|hev1/.test(text) ? 'HEVC (H.265)' : /avc1|avc3/.test(text) ? 'H.264' : /av01/.test(text) ? 'AV1' : /vp09/.test(text) ? 'VP9' : out.container.startsWith('WEBM') ? 'VP8 / VP9' : 'unknown';
+    if (out.codec === 'HEVC (H.265)') { out.ok = false; out.problem = 'The video is HEVC (H.265), which Chrome, Edge and Firefox on most computers cannot play. Save or export it as MP4 with H.264 (most screen recorders and HandBrake offer it) and pick it again.'; }
+    else if (out.container === 'MOV (QuickTime)') out.warn = 'A MOV file plays in some browsers only. MP4 with H.264 plays everywhere.';
+    else if (out.container === 'unknown') { out.ok = false; out.problem = 'This does not look like a video file a browser can play (' + (l.mime || 'unknown type') + ').'; }
+    if (!out.ranges) out.warn = (out.warn ? out.warn + ' ' : '') + 'OneDrive did not send byte ranges, so seeking may not work.';
+    return out;
+  }
   app.get('/api/sdc/od/:id', async (req, res) => {
     const id = String(req.params.id || '');
     if (!odItemOk(id)) return res.status(404).end();
@@ -316,7 +352,12 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       if (!coursesUsing(id).some((c) => maySee(c, user, m, false))) return res.status(403).end();
     }
     const k = odConf();
-    if (!k.ok) return res.status(503).type('text/plain').send(k.why);
+    if (!k.ok) return (req.query || {}).check ? res.status(503).json({ ok: false, problem: k.why }) : res.status(503).type('text/plain').send(k.why);
+    /* ?check=1: why a video does not play, in words (the player and the course builder ask). */
+    if ((req.query || {}).check) {
+      try { return res.set('Cache-Control', 'no-store').json(await check(k, id)); }
+      catch (e) { return res.status(200).json({ ok: false, problem: e.message }); }
+    }
     try {
       let l = await link(k, id), up;
       const ask = (x) => call(x.url, { stream: true, timeout: 30000, headers: req.headers.range ? { Range: req.headers.range } : {} });

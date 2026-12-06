@@ -462,3 +462,5 @@ html.dark .sdc-acc-mode.on{border-color:#7DD3FC}
 .sdc-od-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line,#e5e7eb);font-size:13px}
 .sdc-od-row:last-child{border-bottom:0}
 .sdc-od-err{color:var(--danger,#b91c1c);font-size:13px}
+.sdc-od-fail{position:absolute;inset:auto 12px 56px 12px;background:rgba(15,23,42,.88);color:#fff;border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:4px;font-size:13px;z-index:3}
+.sdc-od-fail .muted{color:#cbd5e1;font-size:12px}

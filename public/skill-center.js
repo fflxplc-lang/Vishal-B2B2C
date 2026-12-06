@@ -593,6 +593,8 @@ function sdcWirePlayer(){
      plays with an unknown duration; the length measured when it was
      uploaded stands in for it. */
   const length = () => (isFinite(v.duration) && v.duration > 0) ? v.duration : Number((lesson || {}).videoSeconds) || 0;
+  /* A OneDrive video that will not play says why, in the player, instead of sitting at 0:00. */
+  if(lesson && lesson.odItemId) v.addEventListener('error', ()=>sdcOdExplain(lesson.odItemId, document.getElementById('sdcPlayer')), {once: true});
   v.addEventListener('loadedmetadata', ()=>{
     const d = length();
     const badge = document.getElementById('sdcVdur');
@@ -938,10 +940,29 @@ async function sdcOdPick(id){
   if(!l.posterCustom) delete l.posterId;
   d._dirty = true;
   closeModal(); render();
+  sdcOdCheck(x.id).then(r=>{
+    if(l.odItemId !== x.id) return;
+    l.odCheck = {ok: !!r.ok, problem: r.problem || '', warn: r.warn || '', codec: r.codec || '', container: r.container || ''};
+    if(!r.ok || r.warn){ d._dirty = true; if(sdcState().mode === 'builder') render(); }
+  });
   /* Its length, read from the start of the stream (a course manager may play a file no saved course uses yet). */
   const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true; v.src = sdcOdUrl(x.id);
   const t = setTimeout(()=>{ v.removeAttribute('src'); v.load(); }, 15000);
   v.addEventListener('loadedmetadata', ()=>{ clearTimeout(t); if(isFinite(v.duration) && v.duration > 0 && l.odItemId === x.id){ l.videoSeconds = Math.round(v.duration); l.minutes = Math.max(1, Math.round(v.duration / 60)); d._dirty = true; if(sdcState().mode === 'builder') render(); } v.removeAttribute('src'); v.load(); }, {once: true});
+}
+async function sdcOdCheck(id){
+  try { const r = await fetch(sdcOdUrl(id) + '?check=1', {headers: apiHeaders()}); return await r.json(); }
+  catch(e){ return {ok: false, problem: 'BOSS could not reach the video: ' + e.message}; }
+}
+async function sdcOdExplain(id, box){
+  if(!box) return;
+  const r = await sdcOdCheck(id);
+  const msg = r.problem || (r.ok ? 'The file looks playable (' + [r.container, r.codec].filter(Boolean).join(', ') + '), but this browser stopped. Try reloading the page, or another browser.' : 'The video could not be played.');
+  const div = document.createElement('div');
+  div.className = 'sdc-od-fail';
+  div.innerHTML = '<b>This video could not be played.</b><span>' + esc(msg) + '</span>' + (r.warn ? '<span class="muted">' + esc(r.warn) + '</span>' : '')
+    + (sdcMayManage() && r.name ? '<span class="muted">' + esc(r.name) + ' · ' + esc([r.container, r.codec, r.size ? sdcFmtBytes(r.size) : ''].filter(Boolean).join(' · ')) + '</span>' : '');
+  box.appendChild(div);
 }
 function sdcPickVideo(mi, li, input){ const f = input.files && input.files[0]; if(f) sdcAttachVideo(mi, li, f); input.value = ''; }
 async function sdcPickPoster(mi, li, input){
@@ -964,7 +985,7 @@ async function sdcPickCover(input){
 function sdcRemoveVideo(mi, li){
   const l = window._sdcDraft.modules[mi].lessons[li];
   if(!confirm('Remove the video from "' + (l.title || 'this lesson') + '"? The lesson stays.')) return;
-  ['videoId', 'videoName', 'videoSize', 'videoMime', 'videoSeconds', 'odItemId', 'odFolder'].forEach(k=>delete l[k]);
+  ['videoId', 'videoName', 'videoSize', 'videoMime', 'videoSeconds', 'odItemId', 'odFolder', 'odCheck'].forEach(k=>delete l[k]);
   if(!l.posterCustom) delete l.posterId;
   window._sdcDraft._dirty = true; render();
 }
@@ -1057,7 +1078,8 @@ function sdcVideoEditorHtml(l, mi, li){
   if(l.odItemId) return `<div class="sdc-vup has">
       <span class="sdc-lthumb lg ${l.posterId ? 'has-img' : ''}">${l.posterId ? `<img src="${esc(sdcMediaUrl(l.posterId))}" alt="">` : ''}<span class="ico">${SDC_SVG.playSm}</span>
         ${l.videoSeconds ? `<span class="len">${esc(sdcClock(l.videoSeconds))}</span>` : ''}</span>
-      <span class="who"><b>☁ ${esc(l.videoName || 'Video in OneDrive')}</b><small>${esc(['In OneDrive' + (l.odFolder ? ' · ' + l.odFolder : ''), l.videoSize ? sdcFmtBytes(l.videoSize) : '', l.videoSeconds ? sdcClock(l.videoSeconds) : ''].filter(Boolean).join(' · '))} · plays here, stays in OneDrive</small>
+      <span class="who"><b>☁ ${esc(l.videoName || 'Video in OneDrive')}</b><small>${esc(['In OneDrive' + (l.odFolder ? ' · ' + l.odFolder : ''), l.videoSize ? sdcFmtBytes(l.videoSize) : '', l.videoSeconds ? sdcClock(l.videoSeconds) : '', l.odCheck && l.odCheck.codec && l.odCheck.codec !== 'unknown' ? l.odCheck.codec : ''].filter(Boolean).join(' · '))} · plays here, stays in OneDrive</small>
+        ${l.odCheck && l.odCheck.problem ? `<span class="sdc-od-err" style="display:block;margin:4px 0">⚠ ${esc(l.odCheck.problem)}</span>` : l.odCheck && l.odCheck.warn ? `<span class="muted" style="display:block;margin:4px 0;font-size:12px">${esc(l.odCheck.warn)}</span>` : ''}
         <span class="acts"><button class="sdc-btn sm" onclick="sdcOdOpen(${mi}, ${li})">Pick another</button>
           <label class="sdc-btn sm">${l.posterCustom ? 'Replace thumbnail' : 'Upload thumbnail'}<input type="file" accept="image/jpeg,image/png,image/webp" hidden onchange="sdcPickPoster(${mi}, ${li}, this)"></label>
           <button class="sdc-btn sm ghost danger" onclick="sdcRemoveVideo(${mi}, ${li})">Remove</button></span></span></div>`;

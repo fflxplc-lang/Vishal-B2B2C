@@ -26,10 +26,14 @@ const items = {
   VID1: {id: 'VID1', name: 'zz-intro-clip.webm', size: 0, file: {mimeType: 'video/webm'}, lastModifiedDateTime: '2026-11-20T10:00:00Z', parentReference: {path: '/drive/root:/BOSS/Course Videos', id: 'ROOT1'}},
   DOC1: {id: 'DOC1', name: 'zz-notes.pdf', size: 1200, file: {mimeType: 'application/pdf'}, parentReference: {path: '/drive/root:/BOSS/Course Videos', id: 'ROOT1'}},
   VID2: {id: 'VID2', name: 'zz-lesson-two.mp4', size: 5000, file: {mimeType: 'video/mp4'}, parentReference: {path: '/drive/root:/BOSS/Course Videos/Module 1', id: 'SUB1'}},
+  VHEV: {id: 'VHEV', name: 'zz-phone-recording.mp4', size: 0, file: {mimeType: 'video/mp4'}, parentReference: {path: '/drive/root:/BOSS/Course Videos/Module 1', id: 'SUB1'}},
   OUT1: {id: 'OUT1', name: 'Private', folder: {childCount: 1}, parentReference: {path: '/drive/root:', id: 'TOP'}},
   VOUT: {id: 'VOUT', name: 'zz-private.mp4', size: 100, file: {mimeType: 'video/mp4'}, parentReference: {path: '/drive/root:/Private', id: 'OUT1'}},
 };
-const children = {ROOT1: ['SUB1', 'VID1', 'DOC1'], SUB1: ['VID2'], OUT1: ['VOUT']};
+const children = {ROOT1: ['SUB1', 'VID1', 'DOC1'], SUB1: ['VID2', 'VHEV'], OUT1: ['VOUT']};
+// An HEVC (H.265) MP4's opening bytes, as a phone writes them.
+const hevc = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom', 'latin1'), Buffer.alloc(12), Buffer.from('....moov....trak....hvc1....', 'latin1'), Buffer.alloc(200)]);
+items.VHEV.size = hevc.length;
 const ms = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (s, j) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(j)); };
@@ -39,8 +43,11 @@ const ms = http.createServer((req, res) => {
       json(200, {access_token: 'zz-token', expires_in: 3600}); });
     return;
   }
-  if(u.pathname.startsWith('/dl/')){
-    const id = u.pathname.slice(4);
+  /* OneDrive's download address hands on to where the file is (a redirect), as the real one can. */
+  if(u.pathname.startsWith('/dl/')){ res.statusCode = 302; res.setHeader('Location', '/blob/' + u.pathname.slice(4)); return res.end(); }
+  if(u.pathname === '/blob/VHEV'){ res.statusCode = 206; res.setHeader('Content-Type', 'video/mp4'); res.setHeader('Content-Range', 'bytes 0-' + (hevc.length - 1) + '/' + hevc.length); return res.end(hevc); }
+  if(u.pathname.startsWith('/blob/')){
+    const id = u.pathname.slice(6);
     if(id !== 'VID1'){ res.statusCode = 404; return res.end(); }
     if(expireOnce){ expireOnce = false; res.statusCode = 403; return res.end('expired'); }
     const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
@@ -119,7 +126,7 @@ suite(async t => {
     const names = (top.json.items || []).map(x => (x.folder ? '📁' : '🎬') + x.name);
     if(top.status !== 200 || names.join() !== '📁Module 1,🎬zz-intro-clip.webm') throw new Error(top.status + ' ' + JSON.stringify(top.json));
     const sub = await req('GET', '/api/sdc/onedrive/browse?item=SUB1', {cookie: admin});
-    if(sub.json.items.map(x => x.name).join() !== 'zz-lesson-two.mp4' || sub.json.parent !== 'ROOT1' || sub.json.here.crumbs.join() !== 'Module 1') throw new Error(JSON.stringify(sub.json));
+    if(sub.json.items.map(x => x.name).join() !== 'zz-lesson-two.mp4,zz-phone-recording.mp4' || sub.json.parent !== 'ROOT1' || sub.json.here.crumbs.join() !== 'Module 1') throw new Error(JSON.stringify(sub.json));
     const out = await req('GET', '/api/sdc/onedrive/browse?item=OUT1', {cookie: admin});
     const outPlay = await req('GET', '/api/sdc/od/VOUT', {cookie: admin});
     if(out.status !== 403 || outPlay.status !== 403) throw new Error('outside ' + out.status + ' ' + outPlay.status);
@@ -171,6 +178,12 @@ suite(async t => {
     const lib = await req('GET', '/api/storage/sdcCourses', {cookie: o1.cookie});
     if(leak || /\/dl\/|downloadUrl/.test(lib.text)) throw new Error('the OneDrive download address reached a browser');
     return 'plays (' + Math.round(r.duration) + 's) from /api/sdc/od/VID1; learner 206 with a byte range, another employee 403; no OneDrive address sent';
+  });
+  await t.step('why a video does not play is said in words: HEVC is named, the recorded WEBM checks out', async () => {
+    const bad = await req('GET', '/api/sdc/od/VHEV?check=1', {cookie: admin}), good = await req('GET', '/api/sdc/od/VID1?check=1', {cookie: admin});
+    if(bad.json.ok || !/HEVC \(H\.265\)/.test(bad.json.problem) || !/H\.264/.test(bad.json.problem)) throw new Error(JSON.stringify(bad.json));
+    if(!good.json.ok || !/WEBM/.test(good.json.container) || !good.json.ranges) throw new Error(JSON.stringify(good.json));
+    return 'HEVC: “' + bad.json.problem.slice(0, 70) + '…”; WEBM fine, byte ranges through the redirect';
   });
   await t.step('a OneDrive download address that has expired is fetched again', async () => {
     const before = graphCalls.filter(p => /items\/VID1$/.test(p)).length;
