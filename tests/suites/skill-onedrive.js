@@ -13,6 +13,7 @@
      5. a download address that has expired is fetched again
      6. as OneDrive for Business answers: no download address when fields are
         named ($select), and a file with none is reached through /content
+     7. a 480p OneDrive video gets a 360p copy made here for quality choice
    A mock Microsoft sign-in, Graph and file host on PORT+323; a two-second
    WEBM recorded in the browser stands in for the video. */
 const http = require('http');
@@ -36,6 +37,13 @@ const children = {ROOT1: ['SUB1', 'VID1', 'DOC1'], SUB1: ['VID2', 'VHEV'], OUT1:
 // An HEVC (H.265) MP4's opening bytes, as a phone writes them.
 const hevc = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom', 'latin1'), Buffer.alloc(12), Buffer.from('....moov....trak....hvc1....', 'latin1'), Buffer.alloc(200)]);
 items.VHEV.size = hevc.length;
+// A real 480p H.264 video (a synthetic test pattern), for the smaller copies made from a OneDrive file.
+let hd = Buffer.alloc(0);
+try { const f = require('path').join(require('os').tmpdir(), 'boss-od-hd-' + process.pid + '.mp4');
+  require('child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=854x480:rate=25', '-t', '3',
+    '-c:v', 'libx264', '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', f], {timeout: 60000});
+  hd = require('fs').readFileSync(f); require('fs').unlinkSync(f); } catch(e) { hd = Buffer.alloc(0); }
+items.VHD = {id: 'VHD', name: 'zz-hd-lesson.mp4', size: hd.length, eTag: '"zz-1"', file: {mimeType: 'video/mp4'}, parentReference: {path: '/drive/root:/BOSS/Course Videos/Module 1', id: 'SUB1'}};
 const ms = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (s, j) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(j)); };
@@ -48,6 +56,13 @@ const ms = http.createServer((req, res) => {
   /* OneDrive's download address hands on to where the file is (a redirect), as the real one can. */
   if(u.pathname.startsWith('/dl/')){ res.statusCode = 302; res.setHeader('Location', '/blob/' + u.pathname.slice(4)); return res.end(); }
   if(u.pathname === '/blob/VHEV'){ res.statusCode = 206; res.setHeader('Content-Type', 'video/mp4'); res.setHeader('Content-Range', 'bytes 0-' + (hevc.length - 1) + '/' + hevc.length); return res.end(hevc); }
+  if(u.pathname === '/blob/VHD'){
+    const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    res.setHeader('Content-Type', 'video/mp4'); res.setHeader('Accept-Ranges', 'bytes');
+    if(range){ const a = Number(range[1]), z = range[2] ? Math.min(Number(range[2]), hd.length - 1) : hd.length - 1;
+      res.statusCode = 206; res.setHeader('Content-Range', 'bytes ' + a + '-' + z + '/' + hd.length); res.setHeader('Content-Length', z - a + 1); return res.end(hd.subarray(a, z + 1)); }
+    res.setHeader('Content-Length', hd.length); return res.end(hd);
+  }
   if(u.pathname.startsWith('/blob/')){
     const id = u.pathname.slice(6);
     if(id !== 'VID1'){ res.statusCode = 404; return res.end(); }
@@ -187,9 +202,11 @@ suite(async t => {
   });
   await t.step('why a video does not play is said in words: HEVC is named, the recorded WEBM checks out', async () => {
     const bad = await req('GET', '/api/sdc/od/VHEV?check=1', {cookie: admin}), good = await req('GET', '/api/sdc/od/VID1?check=1', {cookie: admin});
-    if(bad.json.ok || !/HEVC \(H\.265\)/.test(bad.json.problem) || !/H\.264/.test(bad.json.problem)) throw new Error(JSON.stringify(bad.json));
+    /* With ffmpeg on the server, BOSS makes an H.264 copy itself; without it, the manager is told to export one. */
+    const said = bad.json.ok ? bad.json.warn : bad.json.problem;
+    if(!/HEVC \(H\.265\)/.test(said || '') || !/H\.264/.test(said || '') || (bad.json.ok && !/copy/.test(said))) throw new Error(JSON.stringify(bad.json));
     if(!good.json.ok || !/WEBM/.test(good.json.container) || !good.json.ranges) throw new Error(JSON.stringify(good.json));
-    return 'HEVC: “' + bad.json.problem.slice(0, 70) + '…”; WEBM fine, byte ranges through the redirect';
+    return 'HEVC: “' + said.slice(0, 70) + '…”; WEBM fine, byte ranges through the redirect';
   });
   await t.step('a OneDrive download address that has expired is fetched again', async () => {
     const before = graphCalls.filter(p => /items\/VID1$/.test(p)).length;
@@ -198,6 +215,17 @@ suite(async t => {
     const after = graphCalls.filter(p => /items\/VID1$/.test(p)).length;
     if(r.status !== 206 || r.bytes !== 10 || after !== before + 1) throw new Error(r.status + ' ' + r.bytes + ' ' + before + '→' + after);
     return 'refused once, fetched again, played';
+  });
+  await t.step('quality chosen while watching: a 480p OneDrive video gets a 360p copy made here; the OneDrive file is only read', async () => {
+    if(!hd.length) return 'skipped: no ffmpeg to make the sample';
+    let q = null;
+    for(let i = 0; i < 120; i++){ const r = await req('GET', '/api/sdc/od/VHD?qualities=1', {cookie: admin}); q = r.json; if(q && q.source && !q.pending.length) break; await new Promise(x => setTimeout(x, 700)); }
+    if(!q || !q.can || q.ready.join() !== '360' || q.source.p !== 480) throw new Error(JSON.stringify(q));
+    const part = await req('GET', '/api/sdc/od/VHD?q=360', {cookie: admin, headers: {Range: 'bytes=0-99'}});
+    const small = await req('GET', '/api/sdc/od/VID1?qualities=1', {cookie: admin});
+    if(part.status !== 206 || part.bytes !== 100 || part.headers['content-type'] !== 'video/mp4') throw new Error('copy ' + part.status + ' ' + part.headers['content-type']);
+    if(!small.json.ok || small.json.ready.length) throw new Error('a 180-line video needs no copies: ' + small.text);
+    return 'VHD 480p → 360p copy streams 206; the 180-line clip gets none';
   });
   } finally { ms.close(); }
 });

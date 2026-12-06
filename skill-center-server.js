@@ -39,6 +39,17 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
   const VIDEO_MAX = (Number(process.env.CRM_SDC_VIDEO_MAX_MB) || 1024) * 1024 * 1024;
   const IMAGE_MAX = 8 * 1024 * 1024;
   try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (e) { console.error('Skill Development media folder:', e.message); }
+  /* Quality chosen at watch time: smaller copies made beside the original, which is never changed (skill-video-quality.js). */
+  const quality = require('./skill-video-quality').create({ dir: path.join(MEDIA_DIR, 'renditions') });
+  function sendCopy(res, file) {
+    res.sendFile(file, { acceptRanges: true, lastModified: true, dotfiles: 'allow', headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'private, max-age=3600' } }, (err) => {
+      if (err && !res.headersSent) res.status(err.statusCode || 404).end();
+    });
+  }
+  function sendQualities(res, key, src) {
+    quality.status(key, src).then((x) => res.set('Cache-Control', 'no-store').json(x))
+      .catch((e) => res.set('Cache-Control', 'no-store').json({ ok: false, can: quality.can, ready: [], pending: [], why: e.message }));
+  }
 
   /* ---- who is asking ---- */
   function memberOf(user) {
@@ -161,6 +172,13 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       const m = memberOf(user);
       if (!coursesUsing(id).some((c) => maySee(c, user, m, false))) return res.status(403).end();
     }
+    /* ?qualities=1 — what the player may offer; ?q=480 — that copy (the original when it is not ready). */
+    const q = req.query || {};
+    if (q.qualities) {
+      if (meta.kind !== 'video') return res.json({ ok: true, can: false, ready: [], pending: [] });
+      return sendQualities(res, 'm-' + id, async () => ({ input: path.join(MEDIA_DIR, id + meta.ext), version: meta.size + '|' + meta.at, size: meta.size }));
+    }
+    if (q.q && meta.kind === 'video') { const f = quality.file('m-' + id, q.q); if (f) return sendCopy(res, f); }
     res.set('Cache-Control', 'private, max-age=3600');
     res.type(meta.mime);
     // dotfiles: the folder is ours, and may sit under a hidden directory (a test
@@ -314,7 +332,7 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     if (!isVideo(j)) { const e = new Error('That file is not a video.'); e.status = 415; throw e; }
     const url = j['@microsoft.graph.downloadUrl'] || await contentAddress(k, id);
     if (!url) { const e = new Error('OneDrive gave no download address for it (neither on the file nor from its /content address).'); e.status = 502; throw e; }
-    const out = { url, mime: (j.file && j.file.mimeType) || 'video/mp4', size: j.size || 0, name: j.name, until: Date.now() + 10 * 60000 };
+    const out = { url, mime: (j.file && j.file.mimeType) || 'video/mp4', size: j.size || 0, name: j.name, etag: String(j.eTag || j.cTag || j.lastModifiedDateTime || j.size || ''), until: Date.now() + 10 * 60000 };
     links.set(id, out);
     if (links.size > 500) links.delete(links.keys().next().value);
     return out;
@@ -345,7 +363,11 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       out.indexAtEnd = true;
     }
     out.codec = /hvc1|hev1/.test(text) ? 'HEVC (H.265)' : /avc1|avc3/.test(text) ? 'H.264' : /av01/.test(text) ? 'AV1' : /vp09/.test(text) ? 'VP9' : out.container.startsWith('WEBM') ? 'VP8 / VP9' : 'unknown';
-    if (out.codec === 'HEVC (H.265)') { out.ok = false; out.problem = 'The video is HEVC (H.265), which Chrome, Edge and Firefox on most computers cannot play. Save or export it as MP4 with H.264 (most screen recorders and HandBrake offer it) and pick it again.'; }
+    if (out.codec === 'HEVC (H.265)' && quality.can) {
+      /* The server makes an H.264 copy at the same size, which every browser plays; the original stays as it is. */
+      out.warn = 'The video is HEVC (H.265), which most browsers cannot play. BOSS is making an H.264 copy of it, which plays everywhere; it is ready a few minutes after it is picked.';
+      quality.status('od-' + id, async () => { const x = await link(k, id); return { input: x.url, version: x.etag || String(x.size), size: x.size }; }).catch(() => {});
+    } else if (out.codec === 'HEVC (H.265)') { out.ok = false; out.problem = 'The video is HEVC (H.265), which Chrome, Edge and Firefox on most computers cannot play. Save or export it as MP4 with H.264 (most screen recorders and HandBrake offer it) and pick it again.'; }
     else if (out.container === 'MOV (QuickTime)') out.warn = 'A MOV file plays in some browsers only. MP4 with H.264 plays everywhere.';
     else if (out.container === 'unknown') { out.ok = false; out.problem = 'This does not look like a video file a browser can play (' + (l.mime || 'unknown type') + ').'; }
     if (!out.ranges) out.warn = (out.warn ? out.warn + ' ' : '') + 'OneDrive did not send byte ranges, so seeking may not work.';
@@ -360,9 +382,14 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
       const m = memberOf(user);
       if (!coursesUsing(id).some((c) => maySee(c, user, m, false))) return res.status(403).end();
     }
+    /* ?q=480 — a smaller copy made here from the OneDrive file (the file itself is never changed). */
+    if ((req.query || {}).q) { const f = quality.file('od-' + id, req.query.q); if (f) return sendCopy(res, f); }
     const k = odConf();
     if (!k.ok) return (req.query || {}).check ? res.status(503).json({ ok: false, problem: k.why }) : res.status(503).type('text/plain').send(k.why);
     /* ?check=1: why a video does not play, in words (the player and the course builder ask). */
+    if ((req.query || {}).qualities) {
+      return sendQualities(res, 'od-' + id, async () => { const l = await link(k, id); return { input: l.url, version: l.etag || String(l.size), size: l.size }; });
+    }
     if ((req.query || {}).check) {
       try { return res.set('Cache-Control', 'no-store').json(await check(k, id)); }
       catch (e) { return res.status(200).json({ ok: false, problem: e.message }); }

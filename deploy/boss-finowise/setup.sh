@@ -35,7 +35,7 @@ die() { printf '\n\033[31mSTOPPED: %s\033[0m\n' "$*" >&2; exit 1; }
 say "System packages"
 export DEBIAN_FRONTEND=noninteractive
 need=""
-for p in git nginx curl unzip openssl python3; do command -v $p >/dev/null || need="$need $p"; done
+for p in git nginx curl unzip openssl python3 ffmpeg; do command -v $p >/dev/null || need="$need $p"; done
 # RIA's analysis engine runs in a Python virtualenv of its own.
 dpkg -s python3-venv >/dev/null 2>&1 || need="$need python3-venv"
 if [ -n "$need" ]; then apt-get update -q && apt-get install -y -q $need; fi

@@ -464,3 +464,29 @@ html.dark .sdc-acc-mode.on{border-color:#7DD3FC}
 .sdc-od-err{color:var(--danger,#b91c1c);font-size:13px}
 .sdc-od-fail{position:absolute;inset:auto 12px 56px 12px;background:rgba(15,23,42,.88);color:#fff;border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:4px;font-size:13px;z-index:3}
 .sdc-od-fail .muted{color:#cbd5e1;font-size:12px}
+
+/* Quality and speed, chosen while watching */
+#sdcPlayer .sdc-vdur{right:auto;left:12px}
+.sdc-vtools{position:absolute;top:10px;right:10px;z-index:4;display:flex;gap:6px;transition:opacity .2s}
+.sdc-player.playing:not(.awake) .sdc-vtools{opacity:0}
+.sdc-player.playing:not(.awake):has(.sdc-qmenu:not([hidden])) .sdc-vtools{opacity:1}
+.sdc-vtool{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;min-width:36px;height:36px;padding:0 8px;border:0;border-radius:10px;
+  background:rgba(5,8,15,.62);color:#fff;cursor:pointer;backdrop-filter:blur(4px)}
+.sdc-vtool:hover,.sdc-vtool:focus-visible{background:rgba(5,8,15,.85);outline:none}
+.sdc-qtag{font-size:11px;font-weight:800;letter-spacing:.02em}
+.sdc-qmenu{position:absolute;top:52px;right:10px;z-index:5;width:240px;max-height:calc(100% - 64px);overflow:auto;padding:8px;border-radius:12px;
+  background:rgba(12,16,26,.94);color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:13px}
+.sdc-qhead{padding:6px 8px 4px;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.6)}
+.sdc-qrow{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.sdc-qrow:hover:not([disabled]){background:rgba(255,255,255,.1)}
+.sdc-qrow[disabled]{opacity:.5;cursor:default}
+.sdc-qrow .tick{width:14px;color:#7fd3c0;font-weight:800}
+.sdc-qrow small{margin-left:auto;color:rgba(255,255,255,.6);font-size:11px}
+.sdc-qnote{padding:4px 8px 6px;color:rgba(255,255,255,.65);font-size:12px;line-height:1.35}
+.sdc-qspeeds{display:flex;flex-wrap:wrap;gap:4px;padding:2px 6px 4px}
+.sdc-qspeeds button{padding:5px 9px;border:1px solid rgba(255,255,255,.18);border-radius:999px;background:none;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+.sdc-qspeeds button.on{background:#fff;color:#0A1931;border-color:#fff;font-weight:700}
+.sdc-qtoast{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:5;padding:6px 12px;border-radius:999px;background:rgba(5,8,15,.8);color:#fff;font-size:12px}
+.sdc-player:fullscreen{aspect-ratio:auto;width:100vw;height:100vh}
+.sdc-player:-webkit-full-screen{aspect-ratio:auto;width:100vw;height:100vh}
+@media (max-width:600px){.sdc-qmenu{width:auto;left:10px}}
