@@ -73,6 +73,20 @@ A Setup group of its own. Every screen in it needs Manage Permissions (administr
 
 Every draft change and every publish goes into the audit log. Records are never touched.
 
+## Department admins (9 Dec 2026)
+
+An administrator, or anyone with Manage Permissions, makes a person admin of a department under **Department People › Department admins**. This takes effect at once and is not part of the draft. A department admin runs their own department's setup and no other department's:
+
+- **Department & Module Management.** Only Arrangement, Permissions and Department People open, and each shows only their own department(s). They can:
+  - reorder the modules their department has
+  - switch those modules on or off
+  - change what each module and submodule allows
+  - publish with **Publish my department**, which publishes only their departments; the rest of the draft waits for an administrator
+
+  They cannot change which modules a department has, the modules themselves, other departments, sharing, common modules, the side-menu sections, the on/off switch or who is a department admin.
+- **The rest of Setup.** They get the settings screens of their department's modules, from each module's `setup` list in the configuration (editable under Modules). For example, Sales gets Leads (LMS), Reviews (RMS), Review Calendar, Asset Allocation, Meetings, Call Logs, FQ Assessment and the Blueprint screens. Settings screens of **other** departments' modules stay shut, even if their account holds Manage Workflows or another wider Setup capability. Screens that belong to no module (Company, Branches, Integrations…) follow the account's capabilities as usual.
+- **The server** applies the same rule to every settings save (`DeptArch.mergeDeptAdmin`). From a department admin it keeps only module order and module/submodule permissions and switches for their own departments, and drops everything else. The server also writes every published version into the history itself, whoever published it.
+
 ## The configuration (`config.deptArch`, version 2)
 
 ```
@@ -81,6 +95,7 @@ Every draft change and every publish goes into the audit log. Records are never 
   map:       {deptId: {moduleId: {actions:[...], off:true|false, subs:{screen: false | [actions]}}}},
   order:     {deptId: [moduleId...]},     deptOrder: [deptId...],
   common:    [moduleId...],  cross: [{dept, fn, actions}],  userGrants: {memberId: {moduleId: [actions]}},
+  deptAdmins: {deptId: [memberId...]},
   sections:  [{id, kind:'departments'|'common'|'hr'|'payouts'|'custom', label, icon, hidden, fns}] }
 ```
 

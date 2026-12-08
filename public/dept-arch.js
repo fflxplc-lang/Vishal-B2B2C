@@ -174,6 +174,17 @@
     { id: 'clientrel', label: 'Client Related module', full: 'Clients, reviews and portfolios', icon: '🧑‍🤝‍🧑',
       views: ['cms', 'rms', 'portfolio', 'lms'] },
   ];
+  /* The Setup screens each module's settings live on (09-12-2026): what a department admin of a
+     department running the module may open in Setup, and nothing else of Setup. */
+  const MODULE_SETUP = {
+    cms: ['cfg_cms', 'cfg_alloc', 'cfg_meetings', 'cfg_calls', 'cifconfig', 'iseq'],
+    lms: ['cfg_lms', 'cfg_meetings', 'cfg_calls', 'fqtest'],
+    rms: ['cfg_rms', 'cfg_arc', 'cfg_alloc', 'allocdrafts', 'sevenevents', 'gab', 'fsl', 'deckcopy'],
+    projects: ['cfg_projects'], qms: ['queries'], campaign: ['cfg_campaign', 'templatesettings', 'creatives'],
+    dst: ['cfg_dst'], dbt: ['cfg_business'], dwt: ['cfg_dwt'], partnermod: ['partnerlevels', 'partnertargets'],
+  };
+  const SETUP_REV = 1;
+  DEFAULT_MODULES.forEach((m) => { const add = MODULE_SETUP[m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
   const FUNCTIONS = DEFAULT_MODULES;   // the name the rest of BOSS has used
   const COMMON = ['dst', 'dbt', 'djt', 'dwt', 'deptreport'];
 
@@ -477,8 +488,8 @@
       sd.functions.forEach((fid) => { map[d.id][fid] = { actions: ACTIONS.slice() }; });
       order[d.id] = sd.functions.slice();
     });
-    return { v: 2, enforce: true, modules: clone(DEFAULT_MODULES), map, order, deptOrder: [], common: COMMON.slice(), cross: [], userGrants: {},
-      sections: clone(DEFAULT_SECTIONS) };
+    return { v: 2, setupRev: SETUP_REV, enforce: true, modules: clone(DEFAULT_MODULES), map, order, deptOrder: [], common: COMMON.slice(), cross: [], userGrants: {},
+      deptAdmins: {}, sections: clone(DEFAULT_SECTIONS) };
   }
   /* THE SAFE MIGRATION. What the first version kept is carried over exactly — the
      switch, every department the firm had mapped itself, sharing, grants, the
@@ -508,11 +519,65 @@
     if (s.userGrants && typeof s.userGrants === 'object') out.userGrants = clone(s.userGrants);
     return out;
   }
+  /* A configuration written down before the modules carried their Setup screens: each built-in module
+     gets the screens it has by default, beside whatever the firm gave it (null: nothing to do). */
+  function upgrade(cfg) {
+    const s = settings(cfg);
+    if (s.v !== 2 || (s.setupRev || 0) >= SETUP_REV) return null;
+    const out = clone(s);
+    (out.modules || []).forEach((m) => { const add = MODULE_SETUP[m && m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
+    out.setupRev = SETUP_REV;
+    return out;
+  }
+
+  /* ---- department admins (09-12-2026) ---- */
+  /* The departments somebody is an admin of: they run those departments' own setup and nothing else's. */
+  function adminDepartments(member, cfg) {
+    const da = settings(cfg).deptAdmins;
+    if (!member || !member.id || !da || typeof da !== 'object') return [];
+    const live = ((cfg && cfg.departments) || []).filter((d) => d && d.active !== false).map((d) => d.id);
+    return Object.keys(da).filter((d) => live.indexOf(d) >= 0 && Array.isArray(da[d]) && da[d].indexOf(member.id) >= 0);
+  }
+  /* The modules of those departments (switched on). */
+  function adminFunctions(member, cfg) {
+    const out = {};
+    adminDepartments(member, cfg).forEach((id) => {
+      const d = ((cfg && cfg.departments) || []).find((x) => x && x.id === id);
+      departmentEntries(d, cfg).forEach((e) => { if (!e.off) out[e.fn] = true; });
+    });
+    return Object.keys(out);
+  }
+  /* The modules whose settings live on a Setup screen. */
+  function functionsForSetup(tab, cfg) { return allFunctions(cfg).filter((f) => (f.setup || []).indexOf(tab) >= 0).map((f) => f.id); }
+  /* What a department admin may change: for their own departments only, the order of the modules the
+     department has and, on each, the actions, the on/off switch and the submodules. Which modules a
+     department has, everything about the modules themselves, the other departments, sharing, the
+     side menu and the switch stay as they are (`base`). The server applies this to every save. */
+  function mergeDeptAdmin(base, incoming, deptIds) {
+    const out = clone(base || {});
+    if (!incoming || typeof incoming !== 'object') return out;
+    out.map = out.map || {}; out.order = out.order || {};
+    (deptIds || []).forEach((d) => {
+      const have = out.map[d] && typeof out.map[d] === 'object' ? out.map[d] : null;
+      if (!have) return;
+      const inc = (incoming.map && incoming.map[d] && typeof incoming.map[d] === 'object') ? incoming.map[d] : {};
+      Object.keys(have).forEach((fid) => {
+        if (!(fid in inc)) return;
+        const e = normEntry(inc[fid]);
+        if (e) have[fid] = { actions: e.actions, off: e.off, subs: e.subs };
+      });
+      const io = incoming.order && Array.isArray(incoming.order[d]) ? incoming.order[d] : [];
+      const o = io.filter((f, i) => f in have && io.indexOf(f) === i);
+      Object.keys(have).forEach((f) => { if (o.indexOf(f) < 0) o.push(f); });
+      out.order[d] = o;
+    });
+    return out;
+  }
 
   return { ACTIONS, CHANGE_ACTIONS, PERM_COLS, FEATURE_LABELS, SCREENS, FUNCTIONS, DEFAULT_MODULES, COMMON, DEPARTMENTS,
     DEFAULT_SECTIONS, PERSONAL_VIEWS, LEARNING_VIEWS, SHARED_STORES, CLOSED_STORES,
     norm, settings, isMigrated, isLive, enforced, allFunctions, fnById, customFunctions, commonFunctions, defaultFor,
     normEntry, departmentEntries, departmentFunctions, departmentsOf, orderedDepartments, viewsOf, subKey, resolve, screenActions,
     functionsForView, viewOpen, permScreens, functionsForPerm, permCeiling, storeRule, storeActions, allows, sectionsOf,
-    defaults, migrate };
+    defaults, migrate, upgrade, MODULE_SETUP, adminDepartments, adminFunctions, functionsForSetup, mergeDeptAdmin };
 });

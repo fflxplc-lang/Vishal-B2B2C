@@ -288,6 +288,59 @@ suite({departments: true}, async t => {
     return 'version 1 restored into the draft, then discarded';
   });
 
+  await t.step('a department admin: Sana runs Sales\' setup — Sales only, and no other department\'s settings even with Manage Workflows', async () => {
+    await t.eval(async (id)=>{
+      const m = DB.team.find(x=>x.id === id); m.adminFlags = Object.assign({}, m.adminFlags, {manageWorkflows: true}); await save('team');
+      await daSetDeptAdmin(deptIdByName('Sales'), id, true);
+    }, ids.sana);
+    const {pg, ctx, errs} = await pageAs(ids.sana);
+    try {
+      const r = await pg.evaluate(async ()=>{
+        window.confirm = ()=>true; window.alert = ()=>{};
+        const sales = deptIdByName('Sales'), ops = deptIdByName('Operations');
+        const cat = (settingsVisibleCategories().find(c=>c.id === 'deptmodules') || {tabs: []}).tabs.map(x=>x[0]);
+        const open = id=>{ const m = settingsTabMeta(id); return !!m && settingsTabOpenFor(m.id, m.flag); };
+        const tabs = {lms: open('cfg_lms'), rms: open('cfg_rms'), cms: open('cfg_cms'), projects: open('cfg_projects'), company: open('company')};
+        navigate('settings', 'deptarrange');
+        const cols = Array.from(document.querySelectorAll('.da-col[data-dept]')).map(c=>c.getAttribute('data-dept'));
+        const lib = !!document.querySelector('.da-lib');
+        navigate('settings', 'cfg_cms'); const cmsTab = settingsTab;
+        /* Switch RMS off for Sales, and try Operations too (refused on the page). */
+        await daToggleModule(sales, 'rms');
+        await daToggleModule(ops, 'cms');
+        const mineBtn = (navigate('settings', 'deptarrange'), !!document.getElementById('daPublishMine'));
+        await daPublishMine();
+        return {cat, tabs, cols: cols.map(deptName), lib, cmsTab, mineBtn, sales, ops};
+      });
+      if(errs.length || r.cat.join(',') !== 'deptarrange,deptperms,deptpeople' || !r.tabs.lms || !r.tabs.rms || r.tabs.cms || r.tabs.projects || r.tabs.company
+        || r.cols.join(',') !== 'Sales' || r.lib || r.cmsTab === 'cfg_cms' || !r.mineBtn) throw new Error(JSON.stringify({r, errs}));
+      const live = await t.eval(async ()=>{ const c = await sget('config', {}); DB.config = c; const da = c.deptArch;
+        const e = (d, f)=>((da.map[deptIdByName(d)] || {})[f]) || null;
+        return {rmsOff: !!(e('Sales', 'rms') || {}).off, cmsOps: !!(e('Operations', 'cms') || {}).off, by: da.publishedBy, version: da.version}; });
+      if(!live.rmsOff || live.cmsOps || live.by !== ids.sana) throw new Error(JSON.stringify(live));
+      return 'Setup: Leads and Reviews settings, Arrangement/Permissions/People for Sales; Clients, Projects, Company shut; RMS switched off for Sales and published (version ' + live.version + ')';
+    } finally { await ctx.close(); }
+  });
+
+  await t.step('the server holds a department admin to their own department', async () => {
+    const before = await t.eval(async ()=>{ const c = await sget('config', {}); return c.deptArch; });
+    const sales = before && Object.keys(before.map).find(d=>before.map[d].lms);
+    const ops = Object.keys(before.map).find(d=>before.map[d].cms && d !== sales);
+    const forged = JSON.parse(JSON.stringify(before));
+    forged.map[sales].cms = {actions: ['view', 'edit']};            // a module Sales does not have
+    forged.map[ops].cms = {actions: [], off: true};                 // another department
+    forged.enforce = false; forged.deptAdmins = {}; forged.common = [];
+    forged.map[sales].rms = {actions: ['view'], off: false};        // their own module: allowed
+    forged.version = (before.version || 0) + 1;
+    const w = await (await as(ids.sana)).api('PUT', '/api/storage/config', {patch: {kind: 'obj', set: {deptArch: forged}}});
+    const after = await t.eval(async ()=>{ const c = await sget('config', {}); DB.config = c; deptInvalidate(); return c.deptArch; });
+    const hist = await t.eval(async ()=>(await sget('deptArchHistory', [])).length);
+    const ok = !after.map[sales].cms && !(after.map[ops].cms || {}).off && after.enforce === true && (after.deptAdmins[sales] || []).indexOf(ids.sana) >= 0
+      && after.common.length && after.map[sales].rms.actions.join(',') === 'view' && !after.map[sales].rms.off;
+    if(!ok) throw new Error(JSON.stringify({w: w.status, sales: after.map[sales], ops: after.map[ops].cms, enforce: after.enforce}));
+    return 'own module narrowed to View; adding CMS, touching Operations, the switch, admins and common all dropped · ' + hist + ' versions in the history';
+  });
+
   await t.step('switched off, nobody is limited by department; nothing was removed', async () => {
     await t.eval(async ()=>{ DB.config.deptArch = Object.assign({}, DB.config.deptArch, {enforce: false}); deptInvalidate(); await save('config'); });
     const n = zz(await (await as(ids.nobu)).list('clients'));

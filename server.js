@@ -225,6 +225,7 @@ let storeRevision = 0;
 /* WHO MAY SEE AND CHANGE WHAT (access.js): the two platforms, partner levels
    L1–L7, employee scopes, applied to every read and write of the store. */
 const { createAccess, platformOf, PLATFORM_LABEL } = require('./access');
+const DeptArch = require('./public/dept-arch.js');
 const access = createAccess({ getStore: () => store, revision: () => storeRevision });
 if (fs.existsSync(DB_FILE)) {
   try { store = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
@@ -2988,14 +2989,47 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       const u = signedInUser(req), pr = access.principal(u);
       const mayArch = !!(u && (u.role === 'admin' || (pr && pr.member && (pr.member.role === 'Admin' || (pr.member.adminFlags || {}).managePermissions))));
       const ARCH = ['deptArch', 'deptArchDraft'];
+      const was = parseOr(store.config || '{}', {}) || {};
       if (!mayArch && u) {
+        /* A DEPARTMENT ADMIN (09-12-2026) changes their own departments and nothing else of it: the order
+           of the modules their department has and, on each, the actions, the switch and the submodules
+           (DeptArch.mergeDeptAdmin). Anybody else changes none of it. */
+        const scope = pr && pr.member ? DeptArch.adminDepartments(pr.member, was) : [];
+        const fix = (k, inc) => {
+          if (!scope.length || !inc || typeof inc !== 'object') return undefined;
+          const live = was.deptArch && was.deptArch.v === 2 ? was.deptArch : null;
+          const base = k === 'deptArch' ? live : (was.deptArchDraft && was.deptArchDraft.v === 2 ? was.deptArchDraft : live);
+          if (!base) return undefined;
+          const out = DeptArch.mergeDeptAdmin(base, inc, scope);
+          if (k === 'deptArch' && inc.version === (base.version || 0) + 1) { out.version = inc.version; out.publishedAt = new Date().toISOString(); out.publishedBy = pr.member.id; }
+          if (k === 'deptArchDraft') { out.draftAt = new Date().toISOString(); out.draftBy = pr.member.id; }
+          return out;
+        };
         if (patch && patch.kind === 'obj') {
-          ARCH.forEach((k) => { if (patch.set) delete patch.set[k]; });
+          ARCH.forEach((k) => { if (patch.set && k in patch.set) { const v = fix(k, patch.set[k]); if (v === undefined) delete patch.set[k]; else patch.set[k] = v; } });
           if (Array.isArray(patch.unset)) patch.unset = patch.unset.filter((k) => ARCH.indexOf(k) < 0);
         }
         if (typeof value === 'string') {
-          const c = parseOr(value, null), was = parseOr(store.config || '{}', {}) || {};
-          if (c && typeof c === 'object') { ARCH.forEach((k) => { if (k in was) c[k] = was[k]; else delete c[k]; }); value = JSON.stringify(c); }
+          const c = parseOr(value, null);
+          if (c && typeof c === 'object') {
+            ARCH.forEach((k) => { const v = k in c ? fix(k, c[k]) : undefined; if (v !== undefined) c[k] = v; else if (k in was) c[k] = was[k]; else delete c[k]; });
+            value = JSON.stringify(c);
+          }
+        }
+      }
+      /* A new version published: the one it replaces is kept (Setup › Configuration History), by the
+         server, whoever published it. */
+      {
+        const incoming = patch && patch.kind === 'obj' && patch.set ? patch.set.deptArch
+          : (typeof value === 'string' ? (parseOr(value, null) || {}).deptArch : undefined);
+        const old = was.deptArch;
+        if (incoming && old && old.v === 2 && incoming.v === 2 && (incoming.version || 0) !== (old.version || 0)) {
+          const hist = storeList('deptArchHistory');
+          hist.unshift({ version: old.version || 0, at: old.publishedAt || '', by: old.publishedBy || '', replacedAt: new Date().toISOString(),
+            replacedBy: incoming.publishedBy || (pr && pr.member && pr.member.id) || '', config: old });
+          store.deptArchHistory = JSON.stringify(hist.slice(0, 30));
+          storeRevision++;
+          publishChange(['deptArchHistory'], 'server');
         }
       }
     }
