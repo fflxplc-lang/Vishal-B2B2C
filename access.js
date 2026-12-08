@@ -169,31 +169,33 @@ function createAccess({ getStore, revision }) {
     const realAdmin = p.user && (p.user.role === 'admin' || (p.member && p.member.role === 'Admin'));
     if (realAdmin || !DA.enforced(cfg)) return { applies: false, fns: {} };
     const r = DA.resolve(p.member || { id: '' }, cfg);
-    return { applies: true, fns: r.fns, depts: r.depts };
+    return { applies: true, fns: r.fns, depts: r.depts, reach: r, cfg };
   }
   /* How a store stands for this person: null (as everybody else), 'deny' (its
-     records belong to a function outside their departments) or 'linked'
-     (outside them, but other work touches it: only the records linked to what
-     they can see). */
+     records belong to a module outside their departments) or 'linked' (outside
+     them, but other work touches it: only the records linked to what they can
+     see). Which module a store belongs to is the firm's configuration: the
+     modules holding the screens its records are kept for (dept-arch.js). */
   function deptMode(p, key) {
     if (!p || !p.dept || !p.dept.applies) return null;
-    const rule = DA.storeRule(key);
+    const rule = DA.storeRule(key, p.dept.cfg);
     if (!rule) return null;
-    if (rule.closed) return DA.allows(p.dept.fns, rule.closed, 'view') ? null : 'deny';
-    return DA.allows(p.dept.fns, rule.shared, 'view') ? null : 'linked';
+    const acts = DA.storeActions(p.dept.reach, key, p.dept.cfg);
+    if (acts.indexOf('view') >= 0) return null;
+    return rule.closed ? 'deny' : 'linked';
   }
   /* The actions a closed store allows this person (null: not a closed store). */
   function deptActions(p, key) {
     if (!p || !p.dept || !p.dept.applies) return null;
-    const rule = DA.storeRule(key);
+    const rule = DA.storeRule(key, p.dept.cfg);
     if (!rule || !rule.closed) return null;
-    const out = new Set();
-    rule.closed.forEach((fid) => (p.dept.fns[fid] || []).forEach((a) => out.add(a)));
-    return out;
+    return new Set(DA.storeActions(p.dept.reach, key, p.dept.cfg));
   }
-  function deptStoreName(key) {
-    const rule = DA.storeRule(key) || {};
-    const f = DA.fnById((rule.closed || rule.shared || [])[0]);
+  function deptStoreName(key, p) {
+    const cfg = p && p.dept && p.dept.cfg;
+    const rule = DA.storeRule(key, cfg) || {};
+    const pair = (rule.closed || rule.shared || [])[0];
+    const f = pair && DA.fnById(pair[0], cfg);
     return f ? f.label : key;
   }
   /* The stores read row by row when somebody sees only what is linked to them. */
@@ -455,7 +457,7 @@ function createAccess({ getStore, revision }) {
   /* Whether this person may make this change. Returns { error } or { patch }. */
   function authorize(key, storedText, body, headers, p) {
     const dm = deptMode(p, key);
-    if (dm === 'deny') return { error: deptStoreName(key) + ' belongs to a department you are not in, so ' + key + ' cannot be changed from your account.' };
+    if (dm === 'deny') return { error: deptStoreName(key, p) + ' belongs to a department you are not in, so ' + key + ' cannot be changed from your account.' };
     const acts = deptActions(p, key);
     if (acts) {
       const patch0 = body && body.patch;
@@ -467,7 +469,7 @@ function createAccess({ getStore, revision }) {
         if (asArr(patch0.changes).length && !DA.CHANGE_ACTIONS.some((a) => acts.has(a))) need.push('edit');
       } else need.push('edit');
       const missing = need.filter((a) => a !== 'edit' ? !acts.has(a) : !DA.CHANGE_ACTIONS.some((x) => acts.has(x)));
-      if (missing.length) return { error: 'Your department allows ' + (Array.from(acts).join(', ') || 'nothing') + ' on ' + deptStoreName(key) + ' — not ' + missing.join(', ') + '.' };
+      if (missing.length) return { error: 'Your department allows ' + (Array.from(acts).join(', ') || 'nothing') + ' on ' + deptStoreName(key, p) + ' — not ' + missing.join(', ') + '.' };
     }
     if (dm === 'linked') return authorize(key, storedText, body, headers, linkedPrincipal(p));
     if (!restricted(p)) return {};

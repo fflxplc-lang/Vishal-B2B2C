@@ -595,6 +595,35 @@ html.light-sidebar .nav-group-header:active{background:rgba(22,75,94,.10)}
 .nav-item.nav-sub{margin-left:32px;font-size:13px;gap:9px}
 .nav-item.nav-sub::before{height:14px}
 .nav-item.nav-sub .nav-icon{font-size:13px;width:16px}
+/* Department-wise rail (09-12-2026): a module inside its department opens to its submodules. */
+.nav-fn .nav-fn-items{display:none}
+.nav-fn.open .nav-fn-items{display:block}
+.nav-item.nav-fn-head .nav-fn-chev{margin-left:auto;font-size:10px;opacity:.7;transition:transform .15s}
+.nav-fn.open .nav-fn-head .nav-fn-chev{transform:rotate(180deg)}
+.nav-item.nav-sub2{margin-left:46px;font-size:12.5px;gap:8px;min-height:30px;padding-top:5px;padding-bottom:5px}
+.nav-item.nav-sub2 .nav-icon{font-size:12px;width:15px}
+.nav-fn.has-active > .nav-fn-head{font-weight:600}
+.da-board{display:flex;gap:10px;overflow-x:auto;padding-bottom:10px;align-items:flex-start}
+.da-col{flex:0 0 260px;background:var(--card,#fff);border:1px solid var(--line);border-radius:10px;padding:8px;min-height:120px}
+.da-col.da-lib{background:var(--soft,rgba(0,0,0,.02))}
+.da-col-head{display:flex;gap:6px;align-items:center;padding:4px 4px 8px;border-bottom:1px solid var(--line);margin-bottom:6px;cursor:grab}
+.da-card{border:1px solid var(--line);border-radius:8px;margin:4px 0;background:var(--card,#fff);cursor:grab;font-size:13px}
+.da-card-head{display:flex;gap:6px;align-items:center;padding:5px 6px}
+.da-card.da-off{opacity:.55}
+.da-card-head > span:nth-child(2){font-weight:600}
+.da-card-tools{display:flex;gap:2px;align-items:center;padding:0 4px 4px;border-top:1px solid var(--line)}
+.da-card-tools .btn.sm{padding:2px 6px;font-size:11px;min-height:0;line-height:1.4}
+.da-grip{color:var(--muted);cursor:grab;user-select:none}
+.da-subs{border-top:1px dashed var(--line);padding:4px;min-height:24px}
+.da-sub{display:flex;gap:6px;align-items:center;padding:4px 6px;border-radius:6px;font-size:12px}
+.da-sub > span[style*="margin-left:auto"]{display:flex;flex-shrink:0;gap:2px}
+.da-sub .btn.sm{padding:2px 6px;font-size:11px;min-height:0;line-height:1.4}
+.da-sub:hover{background:var(--soft,rgba(0,0,0,.04))}
+.da-sub.da-sel{background:var(--soft,rgba(0,0,0,.06));font-weight:600}
+.da-sec{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--line);border-radius:8px;margin:4px 0;cursor:grab}
+.da-over{outline:2px dashed var(--accent,#2563eb);outline-offset:-2px}
+.da-subrow td{font-size:12px;background:var(--soft,rgba(0,0,0,.015))}
+@media (max-width:900px){.da-modgrid{grid-template-columns:1fr !important}}
 html.light-sidebar .nav-group-inner::before{background:var(--line)}
 
 /* The assistant's own entry, which is gold rather than module-coloured. */
@@ -8909,6 +8938,23 @@ async function healDepartments(){
      before it decides what nobody is using. */
   await alignDepartmentsOnce();
   await seedSheetDepartmentsOnce();
+  await migrateDeptArchOnce();
+}
+/* THE DEPARTMENT CONFIGURATION, WRITTEN DOWN (09-12-2026). Until now a department nobody had mapped in
+   Setup ran the sheet's modules, worked out at every request. From here the whole configuration is data
+   (config.deptArch, version 2): every module and its screens, every department's modules in order, the
+   side menu's sections. Written once, by an administrator's page, exactly as it was being applied, so
+   nobody's menu or access changes by it (DeptArch.migrate). */
+async function migrateDeptArchOnce(){
+  if(typeof DeptArch === 'undefined' || !isAdmin() || DeptArch.isMigrated(DB.config)) return false;
+  const next = DeptArch.migrate(DB.config);
+  next.version = 1; next.publishedAt = new Date().toISOString(); next.publishedBy = currentUser; next.migratedAt = next.publishedAt;
+  DB.config.deptArch = next;
+  deptInvalidate();
+  if(await save('config') === false) return false;
+  try { await logAudit('Settings', 'deptArch', 'Department configuration written down (version 1)',
+    [{field: 'Departments mapped', oldValue: '', newValue: String(Object.keys(next.map || {}).length)}]); } catch(e){}
+  return true;
 }
 /* THE WORK TRACK SHEET'S DEPARTMENTS (08-12-2026). The firm runs by function now (dept-arch.js), and the
    sheet names ten departments. Each one the firm does not already have — under any spelling it uses ("IT"
@@ -40088,7 +40134,7 @@ function deptReach(u){
   _deptMemo = {u: u.id, cfg: DB.config, da: (DB.config || {}).deptArch, dl: (DB.config || {}).departments, sig, r};
   return r;
 }
-function deptViewFns(view){ return typeof DeptArch === 'undefined' ? [] : DeptArch.functionsForView(view, blueprintModuleViews()); }
+function deptViewFns(view){ return typeof DeptArch === 'undefined' ? [] : DeptArch.functionsForView(view, blueprintModuleViews(), DB.config); }
 /* May this person open this screen, as far as departments go. A record page
    (a client, a lead, a review…) opened with its id stays open when the record
    is one the server sent them — the record linked to their own work — and
@@ -40096,9 +40142,7 @@ function deptViewFns(view){ return typeof DeptArch === 'undefined' ? [] : DeptAr
 function deptPageOpen(view, arg, user){
   const u = user || me();
   if(!deptApplies(u)) return true;
-  const fids = deptViewFns(view);
-  if(!fids.length) return true;
-  if(DeptArch.allows(deptReach(u).fns, fids, 'view')) return true;
+  if(DeptArch.viewOpen(deptReach(u), view, blueprintModuleViews(), DB.config)) return true;
   if(arg !== undefined && arg !== null && arg !== ''){
     const store = {cms: 'clients', lms: 'leads', lng: 'leads', rms: 'reviews', queries: 'queries', projects: 'projects'}[view];
     if(store && (DB[store] || []).some(r=>r && r.id === arg)) return true;
@@ -40109,15 +40153,9 @@ function deptPageOpen(view, arg, user){
    nothing; true/false: they decide. */
 function deptCan(u, module, action){
   if(!deptApplies(u)) return null;
-  const fids = DeptArch.functionsForPerm(module);
-  if(!fids.length) return null;
-  const fns = deptReach(u).fns;
-  if(DeptArch.allows(fns, fids, null)){
-    if(DeptArch.ACTIONS.indexOf(action) < 0) return null;
-    return DeptArch.allows(fns, fids, action) ? null : false;
-  }
-  /* Outside their functions: what the server sent them may be looked at. */
-  return action === 'view' ? null : false;
+  /* Module, submodule and feature level at once: the screens this permission module is used on,
+     and what the person holds on each (Setup › Department & Module Management). */
+  return DeptArch.permCeiling(deptReach(u), module, action, blueprintModuleViews(), DB.config);
 }
 /* Which department(s) a screen belongs to, by name — for the message when it does not open. */
 function deptNamesOfView(view){
@@ -40129,39 +40167,126 @@ function deptNamesOfView(view){
   });
   return names;
 }
-/* ---- the department rail, the function page and the Department Report ---- */
-function deptRailLabel(){
-  if(isAdmin()) return 'Departments';
-  const d = deptReach().depts;
-  return d.length === 1 ? d[0].name : (d.length ? 'My Departments' : 'My Department');
+/* ---- THE DEPARTMENT-WISE SIDE MENU (09-12-2026) ----
+   While department-wise access is on, the side menu is built from the firm's configuration
+   (Setup › Department & Module Management), in its order: each of a person's departments is a
+   group holding its modules, and a module holding more than one screen opens to its submodules
+   right there — CMS opens to Client Management System, Portfolio Review, the client forms,
+   Insurance, Execution Tracker and the rest. Common (with the learning library), HR and Payouts
+   stay outside, and the firm can add sections of its own. An administrator sees every
+   department. Partners keep their own menu. */
+function deptRailOn(){ return deptOn() && !isPartnerMember(); }
+/* A screen's own gate from the classic rail (the partner pages, HR, Payouts), asked here too. */
+function railViewGate(v){
+  const g = NAV_GROUPS.find(x=>x.items.includes(v));
+  if(!g) return true;
+  if(g.gate && !g.gate()) return false;
+  return !g.itemGate || g.itemGate(v);
 }
-/* The first screen of a function this person may open, or '' (planned, or nothing open). */
-function deptFnEntry(fid){
-  const f = DeptArch.fnById(fid, DB.config);
-  if(!f || !DeptArch.isLive(f)) return '';
-  return DeptArch.viewsOf(fid, blueprintModuleViews()).find(v=>viewIsLive(v) && pageOpenToMe(v)) || '';
+function deptRailViewOk(v){ return viewIsLive(v) && railViewGate(v) && pageOpenToMe(v); }
+function deptRailModel(){
+  const cfg = DB.config || {}, bp = blueprintModuleViews(), admin = isAdmin();
+  const reach = admin ? null : deptReach();
+  const common = DeptArch.commonFunctions(cfg);
+  const groups = [];
+  const fnEntry = (fid, gid)=>{
+    const f = DeptArch.fnById(fid, cfg);
+    if(!f) return null;
+    if(!DeptArch.isLive(f)) return {type: 'soon', fid, f, key: gid + '|' + fid};
+    const views = DeptArch.viewsOf(fid, bp, cfg).filter(v=>deptRailViewOk(v)
+      && (admin || DeptArch.screenActions(reach, fid, v, bp, cfg).indexOf('view') >= 0));
+    if(!views.length) return null;
+    return {type: 'fn', fid, f, views, key: gid + '|' + fid};
+  };
+  const viewEntry = (v, gid)=>deptRailViewOk(v) ? {type: 'view', view: v, key: gid + '|v:' + v} : null;
+  DeptArch.sectionsOf(cfg).filter(x=>!x.hidden).forEach(sec=>{
+    if(sec.kind === 'departments'){
+      const depts = DeptArch.orderedDepartments(cfg).filter(d=>admin || reach.depts.some(x=>x.id === d.id));
+      const inDept = new Set();
+      depts.forEach(d=>{
+        const gid = 'dep:' + d.id;
+        const items = DeptArch.departmentEntries(d, cfg).filter(e=>!e.off && common.indexOf(e.fn) < 0)
+          .map(e=>{ inDept.add(e.fn); return fnEntry(e.fn, gid); }).filter(Boolean);
+        const sd = DeptArch.defaultFor(d);
+        if(items.length) groups.push({id: gid, label: d.name, icon: (sd && sd.icon) || sec.icon || '🏬', items});
+      });
+      if(!admin){
+        const extra = Object.keys(reach.fns).filter(f=>common.indexOf(f) < 0 && !inDept.has(f));
+        const items = extra.map(f=>fnEntry(f, 'dep:shared')).filter(Boolean);
+        if(items.length) groups.push({id: 'dep:shared', label: 'Shared with me', icon: '🔗', items});
+      }
+    } else if(sec.kind === 'common'){
+      const gid = 'sec:' + sec.id;
+      const items = common.map(f=>fnEntry(f, gid)).filter(Boolean)
+        .concat(DeptArch.LEARNING_VIEWS.map(v=>viewEntry(v, gid)).filter(Boolean));
+      if(items.length) groups.push({id: gid, label: sec.label || 'Common', icon: sec.icon || '🧰', items});
+    } else if(sec.kind === 'hr' || sec.kind === 'payouts'){
+      const g = NAV_GROUPS.find(x=>x.id === (sec.kind === 'hr' ? 'hr' : 'payouts'));
+      if(!g || (g.gate && !g.gate())) return;
+      const gid = 'sec:' + sec.id;
+      const items = g.items.map(v=>viewEntry(v, gid)).filter(Boolean);
+      if(items.length) groups.push({id: gid, label: sec.label || g.label, icon: sec.icon || g.icon, items});
+    } else if(sec.kind === 'custom'){
+      const gid = 'sec:' + sec.id;
+      const items = (sec.fns || []).filter(f=>admin || reach.fns[f]).map(f=>fnEntry(f, gid)).filter(Boolean);
+      if(items.length) groups.push({id: gid, label: sec.label || 'Section', icon: sec.icon || '📂', items});
+    }
+  });
+  return groups;
 }
-function deptFnItem(fid){
-  const f = DeptArch.fnById(fid, DB.config);
-  if(!f) return '';
-  const on = currentView === 'deptfn' && window._navArg === fid;
-  const soon = !DeptArch.isLive(f);
-  return `<div class="nav-item nav-sub ${on?'active':''}" data-deptfn="${esc(fid)}" onclick="navigate('deptfn','${esc(fid)}')" title="${esc(f.full || f.label)}${soon?' — coming soon':''}">`
-    + `<span class="nav-icon">${f.icon || '•'}</span>${esc(f.label)}${soon ? ' <span class="badge muted" style="margin-left:auto;font-size:10px">Soon</span>' : ''}</div>`;
+function deptRailHolds(e, view){
+  if(e.type === 'fn') return e.views.indexOf(view) >= 0;
+  if(e.type === 'view') return e.view === view;
+  return view === 'deptfn' && window._navArg === e.fid;
 }
-function deptRailHtml(){
-  const rep = navItem('deptreport', null, true);
-  if(isAdmin()){
-    return (DB.config.departments || []).filter(d=>d && d.active !== false).map(d=>{
-      const on = currentView === 'deptreport' && window._navArg === d.id;
-      const dd = DeptArch.defaultFor(d);
-      return `<div class="nav-item nav-sub ${on?'active':''}" onclick="navigate('deptreport','${esc(d.id)}')"><span class="nav-icon">${(dd && dd.icon) || '🏬'}</span>${esc(d.name)}</div>`;
-    }).join('') + rep;
-  }
-  const r = deptReach();
-  const common = DeptArch.commonFunctions(DB.config);
-  const mine = Object.keys(r.fns).filter(f=>common.indexOf(f) < 0);
-  return (mine.length ? mine.map(deptFnItem).join('') : `<div class="nav-item nav-sub" style="cursor:default;opacity:.75">No department yet</div>`) + rep;
+/* Which group (and module) holds a screen: the one it was opened from, else the first. */
+function railGroupOf(view){
+  if(!deptRailOn()) return navGroupOf(view);
+  const model = deptRailModel(), ctx = window._railCtx;
+  let g = ctx ? model.find(x=>x.id === ctx.gid && x.items.some(e=>deptRailHolds(e, view))) : null;
+  if(!g) g = model.find(x=>x.items.some(e=>deptRailHolds(e, view)));
+  if(!g) return null;
+  const e = (ctx && g.items.find(x=>x.key === ctx.key && deptRailHolds(x, view))) || g.items.find(x=>deptRailHolds(x, view));
+  if(e && e.type === 'fn') window._railFnOpen = e.key;
+  return g.id;
+}
+function railGo(gid, key, view, arg){
+  window._railCtx = {gid, key};
+  window._railFnOpen = key;
+  if(arg !== undefined) navigate(view, arg); else navigate(view);
+}
+function railToggleFn(key){
+  window._railFnOpen = window._railFnOpen === key ? null : key;
+  document.querySelectorAll('.nav-fn[data-fnkey]').forEach(el=>el.classList.toggle('open', el.getAttribute('data-fnkey') === window._railFnOpen));
+}
+function deptRailRender(){
+  const groups = deptRailModel();
+  const open = openNavGroup();
+  const row = (cls, onclick, icon, label, title, on, extra)=>`<div class="nav-item ${cls} ${on ? 'active' : ''}" onclick="${onclick}"${title ? ` title="${esc(title)}"` : ''}${on ? ' aria-current="page"' : ''}><span class="nav-icon">${icon || '•'}</span>${esc(label)}${extra || ''}</div>`;
+  return groups.map(g=>{
+    const shut = open !== g.id;
+    const has = g.items.some(e=>deptRailHolds(e, currentView));
+    const inner = g.items.map(e=>{
+      const k = jsq(e.key), gid = jsq(g.id);
+      if(e.type === 'view') return row('nav-sub', `railGo('${gid}','${k}','${jsq(e.view)}')`, NAV_ICONS[e.view], navLabelOf(e.view), navFullOf(e.view), currentView === e.view);
+      if(e.type === 'soon') return row('nav-sub', `railGo('${gid}','${k}','deptfn','${jsq(e.fid)}')`, e.f.icon, e.f.label, (e.f.full || e.f.label) + ' — coming soon',
+        currentView === 'deptfn' && window._navArg === e.fid, ' <span class="badge muted" style="margin-left:auto;font-size:10px">Soon</span>');
+      if(e.views.length === 1) return row('nav-sub', `railGo('${gid}','${k}','${jsq(e.views[0])}')`, e.f.icon, e.f.label, e.f.full || navFullOf(e.views[0]), currentView === e.views[0]);
+      const hasActive = e.views.indexOf(currentView) >= 0 && !shut;
+      const openFn = window._railFnOpen === e.key || (hasActive && !window._railFnOpen);
+      return `<div class="nav-fn ${openFn ? 'open' : ''} ${hasActive ? 'has-active' : ''}" data-fnkey="${esc(e.key)}">`
+        + row('nav-sub nav-fn-head', `railToggleFn('${k}')`, e.f.icon, e.f.label, e.f.full || e.f.label, false, '<span class="nav-fn-chev">▾</span>')
+        + `<div class="nav-fn-items">${e.views.map(v=>row('nav-sub2', `railGo('${gid}','${k}','${jsq(v)}')`, NAV_ICONS[v], navLabelOf(v), navFullOf(v), currentView === v)).join('')}</div></div>`;
+    }).join('');
+    return `
+      <div class="nav-group ${has ? 'has-active' : ''} ${shut ? 'is-collapsed' : ''}" data-group="${esc(g.id)}">
+        <div class="nav-group-header" onclick="toggleNavGroup('${jsq(g.id)}')" role="button" aria-expanded="${shut ? 'false' : 'true'}" title="${shut ? 'Show' : 'Hide'} ${esc(g.label)}">
+          <span class="nav-icon">${g.icon || '•'}</span><span class="nav-group-name">${esc(g.label)}</span>
+          <span class="nav-group-chevron ${shut ? 'collapsed' : ''}">▾</span>
+        </div>
+        <div class="nav-group-items" aria-hidden="${shut ? 'true' : 'false'}"><div class="nav-group-inner nested">${inner}</div></div>
+      </div>`;
+  }).join('');
 }
 /* One function: what it is, the department(s) running it, what this person may do in it and why;
    its screens, its Setup screens; or, for a function not built yet, that it is coming. */
@@ -40180,7 +40305,7 @@ function viewDeptFunction(fid){
       <h2 style="margin:10px 0 4px">${esc(f.label)} — coming soon</h2>
       <div class="small-note">This module is on the firm's department map${owners.length ? ' under ' + esc(owners.join(', ')) : ''} and is being built. Nothing is lost by opening it now: it will appear here, for the same people, the day it is ready.</div></div>`;
   }
-  const views = DeptArch.viewsOf(fid, blueprintModuleViews()).filter(v=>viewIsLive(v));
+  const views = DeptArch.viewsOf(fid, blueprintModuleViews(), DB.config).filter(v=>viewIsLive(v));
   const open = views.filter(v=>pageOpenToMe(v));
   const setupTabs = (f.setup || []).map(id=>{ for(const c of SETTINGS_CATEGORIES){ const t = (c.tabs || []).find(x=>x[0] === id); if(t) return {id, label: t[1], cat: c.label}; } return null; }).filter(Boolean);
   return head + `<div class="card"><h3 style="margin-top:0">Screens</h3>
@@ -40215,7 +40340,7 @@ function viewDeptReport(deptId){
     const rows = people.map(t=>`<tr><td>${esc(t.name || '')}</td><td>${esc(t.role || '')}</td>
       <td>${dst.filter(x=>x.assignTo === t.id).length}</td><td>${dbt.filter(x=>x.createdBy === t.id).length}</td><td>${djt.filter(x=>x.userId === t.id).length}</td></tr>`).join('');
     return `<div class="card dept-report-card" data-dept="${esc(d.id)}"><h3 style="margin-top:0">${esc(d.name)} <span class="small-note">· ${people.length} ${people.length === 1 ? 'person' : 'people'}</span></h3>
-      <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${fnHtml || '<span class="small-note">No functions mapped — Setup › Department Architecture.</span>'}</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${fnHtml || '<span class="small-note">No functions mapped — Setup › Department & Module Management.</span>'}</div>
       <div class="row" style="gap:16px;margin-bottom:8px"><div><b>${dst.length}</b> <span class="small-note">open DST tasks</span></div>
         <div><b>${dbt.length}</b> <span class="small-note">DBT entries this month</span></div>
         <div><b>${money(dbt.reduce((a, x)=>a + (Number(x.amount) || 0), 0))}</b> <span class="small-note">DBT amount this month</span></div>
@@ -40224,8 +40349,8 @@ function viewDeptReport(deptId){
       <tbody>${rows || '<tr><td colspan="5"><div class="empty">Nobody in this department yet.</div></td></tr>'}</tbody></table></div></div>`;
   }).join('');
   const unassigned = isAdmin() ? live.filter(t=>!DeptArch.departmentsOf(t, DB.config).length) : [];
-  return moduleHeader({title: 'Department Report', subtitle: deptOn() ? 'Each department\'s people, functions and the shared trackers\' work.' : 'Department-wise access is switched off (Setup › Department Architecture); the report still reads by department.'})
-    + (cards || `<div class="card"><div class="empty">You are not in a department yet. An administrator adds you in Setup › User & Access Management › Department Architecture.</div></div>`)
+  return moduleHeader({title: 'Department Report', subtitle: deptOn() ? 'Each department\'s people, functions and the shared trackers\' work.' : 'Department-wise access is switched off (Setup › Department & Module Management); the report still reads by department.'})
+    + (cards || `<div class="card"><div class="empty">You are not in a department yet. An administrator adds you in Setup › Department & Module Management.</div></div>`)
     + (unassigned.length && !deptId ? `<div class="card"><h3 style="margin-top:0">Not in any department (${unassigned.length})</h3><div class="small-note">They reach only the common modules while department-wise access is on.</div>
        <div style="margin-top:6px">${unassigned.map(t=>esc(t.name || t.email || t.id)).join(' · ')}</div></div>` : '');
 }
@@ -40829,7 +40954,7 @@ function navigate(view, arg){
     window._navOpen = navGroupOf('dashboard');
     render();
     accessDenied((NAV_LABELS[asked] || asked) + ' belongs to ' + (owners.length ? owners.join(' / ') : 'another department')
-      + ', which you are not in, so you are back on the Dashboard. An administrator can share it with your department in Setup › Department Architecture.',
+      + ', which you are not in, so you are back on the Dashboard. An administrator can share it with your department in Setup › Department & Module Management.',
       {kind:'page', view: asked});
     return;
   }
@@ -40846,7 +40971,7 @@ function navigate(view, arg){
   // The rail follows you: the group holding where you have just gone is the
   // one that is open, so a sub-module is never reached and then hidden.
   // Going somewhere that belongs to no group shuts the rail back down.
-  window._navOpen = navGroupOf(view);
+  window._navOpen = railGroupOf(view);
   userMenuOpen = false;
   window._notifOpen = false;
   // A notification about a policy opens the policy, over its module.
@@ -42145,13 +42270,6 @@ function navFullOf(id){ return NAV_LABELS[id] || id; }
    together, and money lands last. Two modules that had no way in at all
    (Client Support Tracker, Bulk Import) are listed here now. */
 const NAV_GROUPS = [
-  /* DEPARTMENT-WISE (08-12-2026). Each person's own department(s) first, with every function the
-     department runs — the ones not built yet show as "Coming soon" — and the Department Report. An
-     administrator sees every department here. The groups below stay as they were; while departments
-     are on, each shows only the modules of the person's functions. */
-  {id:'department', icon:'🏬', label:'My Department', items:['deptreport','deptfn'], custom: ()=>deptRailHtml(),
-   gate: ()=>deptOn(),
-   about:'The functions of your department(s), as the firm\'s Work Track sheet lays them out, and the Department Report.'},
   /* LNG sits after RMS rather than beside LMS. A lead that did not qualify
      has left the journey, and the rail reads as the journey in order — so
      the group nobody is working through comes last, not second. */
@@ -42426,7 +42544,7 @@ async function setModuleActive(id, on){
 function openNavGroup(){
   // An explicit click wins; otherwise the group holding the current module.
   if(window._navOpen !== undefined) return window._navOpen;
-  return navGroupOf(currentView);
+  return railGroupOf(currentView);
 }
 function isNavGroupCollapsed(id){ return openNavGroup() !== id; }
 /* Shutting a group used to redraw the whole page, and a freshly built
@@ -42477,10 +42595,11 @@ function railItems(g){
     && deptPageOpen(id));
 }
 function renderNavGroups(){
+  if(deptRailOn()) return deptRailRender();
   return railNavGroups().filter(g=>railItems(g).length).map(g=>{
     const collapsed = isNavGroupCollapsed(g.id);
     const hasActive = g.items.includes(currentView);
-    const label = g.id === 'department' ? deptRailLabel() : g.label;
+    const label = g.label;
     return `
       <div class="nav-group ${hasActive?'has-active':''} ${collapsed?'is-collapsed':''}" data-group="${g.id}">
         <div class="nav-group-header" onclick="toggleNavGroup('${g.id}')" role="button"
@@ -42492,7 +42611,7 @@ function renderNavGroups(){
         </div>
         <div class="nav-group-items" aria-hidden="${collapsed?'true':'false'}">
           <div class="nav-group-inner ${g.nested?'nested':''}">
-            ${g.custom ? g.custom() : railItems(g).map(id=>navItem(id, null, g.nested)).join('')}
+            ${railItems(g).map(id=>navItem(id, null, g.nested)).join('')}
           </div>
         </div>
       </div>
@@ -97294,10 +97413,18 @@ const SETTINGS_CATEGORIES = [
     ['roletemplates','Role Access Template','manageUsers','tab','What each role is allowed by default, so an account put on a role starts there instead of from two hundred checkboxes.'],
     ['accessrequests','Access Requests','manageUsers','tab','What people have run into and asked for — the permission each one needs, and granting it in one press.'],
     ['accessreview','Access Review','managePermissions','tab','Every account against the profile for the role it is on — what it holds, what the job needs, and the difference.'],
-    ['deptarch','Department Architecture','managePermissions','tab','The firm runs by function: which modules each department runs and the actions it allows, the common modules, what is shared across departments or given to one person, and who is in which department.'],
     ['aadhaaraccess','Aadhaar Access','manageUsers','tab','Who may see a client’s full Aadhaar number, and every time somebody did.'],
     ['teammembers','Team Members',null,'route','The people themselves \u2014 their details, documents, notes, the work they own and the reporting chart.'],
     ['profile','Personal Settings',null,'route','Your own details \u2014 not the firm\u2019s.'],
+  ]},
+  {id:'deptmodules', label:'Department & Module Management', icon:'\ud83c\udfec', tabs:[
+    ['deptarrange','Arrangement','managePermissions','tab','Drag and drop: the order of departments, the modules of each (moved or copied between departments), their submodules, and the side menu\u2019s sections.'],
+    ['deptmodules','Modules','managePermissions','tab','Every module and the screens (submodules) inside it; create a module, rename it, mark it coming soon.'],
+    ['deptperms','Permissions','managePermissions','tab','View, Create, Edit, Delete, Approve, Export, Import and Manage — per department, at department, module, submodule and feature level.'],
+    ['deptmap','Module-wise Mapping','managePermissions','tab','Every module against every department, and which are common for all.'],
+    ['deptshare','Sharing & Common','managePermissions','tab','The on/off switch, common modules, a module shared with another department or given to one person.'],
+    ['deptpeople','Department People','managePermissions','tab','Who is in which department, and how much each person reaches.'],
+    ['depthistory','Configuration History','managePermissions','tab','Every published version of the department configuration, restorable, and the audit log.'],
   ]},
   {id:'organisation', label:'Organization & Hierarchy', icon:'\ud83c\udfe2', tabs:[
     ['company','Company Settings','manageModuleSettings','tab','The firm\u2019s name, address and branding.'],
@@ -97455,7 +97582,8 @@ const SETTINGS_TAB_VIEWS = {
   modulesetup: ()=>renderSettingsModules(),
   company: ()=>renderSettingsCompany(), branches: ()=>renderSettingsBranches(),
   departments: ()=>renderSettingsDepartments(),
-  deptarch: ()=>renderSettingsDeptArch(),
+  deptarrange: ()=>renderSettingsDeptArrange(), deptmodules: ()=>renderSettingsDeptModules(), deptperms: ()=>renderSettingsDeptPerms(),
+  deptmap: ()=>renderSettingsDeptMap(), deptshare: ()=>renderSettingsDeptShare(), deptpeople: ()=>renderSettingsDeptPeople(), depthistory: ()=>renderSettingsDeptHistory(),
   cfg_lms: ()=>renderSettingsModule('LMS'), cfg_cms: ()=>renderSettingsModule('CMS'),
   cfg_arc: ()=>renderSettingsModule('ARC'), cfg_dst: ()=>renderSettingsModule('DST'),
   cfg_calls: ()=>renderSettingsModule('Calls'),
@@ -97533,7 +97661,7 @@ const SETTINGS_TAB_VIEWS = {
    automations that the Automation register now holds with the rest, and with
    switches. Team Member, User and Sub-User were always one thing. */
 const SETTINGS_TAB_MERGED = {scoring:'cfg_lms', msgdrafts:'mailtemplates',
-  team:'usermanagement', roles:'usermanagement', automationrules:'automationcenter'};
+  team:'usermanagement', roles:'usermanagement', automationrules:'automationcenter', deptarch:'deptarrange'};
 /* Old top-level routes for screens that now live in Settings. Kept so every
    existing link, bookmark and save-handler still lands somewhere sensible. */
 const SETTINGS_ROUTE_ALIAS = {
@@ -103032,213 +103160,637 @@ async function resetBlueprint(module){
    asks for, read live off the accounts rather than stored.
    ===================================================================== */
 /* =====================================================================
-   SETUP › DEPARTMENT ARCHITECTURE (08-12-2026)
+   SETUP › DEPARTMENT & MODULE MANAGEMENT (09-12-2026)
 
-   Everything about department-wise access in one place, written to
-   config.deptArch (read by dept-arch.js on the page and the server):
-     enforce     on/off for the whole firm
-     map         {deptId: {fnId: [actions]}} — a department not written here
-                 runs the sheet's functions for its kind, every action
-     common      the functions everybody reaches
-     cross       [{dept, fn, actions}] — a function shared with a department
-     userGrants  {memberId: {fnId: [actions]}} — given to one person
-     custom      [{id, label}] — modules the firm adds itself (planned)
-   Every change is audited.
+   The whole department-wise configuration (dept-arch.js reads it on the
+   page and on the server), managed from the screen, with no code change:
+     Arrangement     drag and drop: departments in order, each one's modules
+                     in order (moved or copied between departments, added
+                     from the library, switched on or off, removed), the
+                     submodules of a module in order, and the side menu's
+                     sections (reordered, renamed, hidden, or the firm's own)
+     Modules         every module and the screens (submodules) it holds;
+                     new modules; a module not built yet is "Coming soon"
+     Permissions     per department, at department, module, submodule and
+                     feature level: View, Create, Edit, Delete, Approve,
+                     Export, Import, Manage (and each single feature)
+     Module-wise     every module against every department
+     Sharing         common modules, a module shared with a department, a
+                     module given to one person, and the on/off switch
+     People          who is in which department (saved at once)
+     History         every published version, restorable, and the audit log
+
+   EVERY CHANGE IS A DRAFT (config.deptArchDraft) until Publish, which makes it
+   the configuration everybody runs on (config.deptArch) at once: menus redraw
+   for everybody signed in, and the server enforces it from that moment. The
+   version replaced is kept (store deptArchHistory). Discard drops the draft;
+   Reset to the sheet starts the draft again from the Work Track sheet.
+   Only an administrator or somebody with Manage Permissions may change it —
+   the server refuses anybody else's change (server.js, PUT config).
    ===================================================================== */
-const DA_COLS = [['view', 'View', ['view']], ['create', 'Create', ['create']], ['edit', 'Edit', ['edit']], ['delete', 'Delete', ['delete']],
-  ['approve', 'Approve', ['approve']], ['manage', 'Manage', ['import', 'export', 'download', 'upload', 'assign', 'reassign', 'changeStage', 'changeStatus', 'bulkUpdate']]];
 function daMayEdit(){ return isAdmin() || canAdmin('managePermissions'); }
-function daCfg(){ DB.config.deptArch = DB.config.deptArch && typeof DB.config.deptArch === 'object' ? DB.config.deptArch : {}; return DB.config.deptArch; }
-function daColsOf(acts){ return DA_COLS.filter(c=>c[2].some(a=>(acts || []).indexOf(a) >= 0)).map(c=>c[1]).join(' · ') || '—'; }
-function daActsFromCols(cols){ const out = []; DA_COLS.forEach(c=>{ if(cols.indexOf(c[0]) >= 0) c[2].forEach(a=>out.push(a)); }); return out; }
-function daFnLabel(fid){ const f = DeptArch.fnById(fid, DB.config); return f ? (f.icon || '') + ' ' + f.label + (DeptArch.isLive(f) ? '' : ' (soon)') : fid; }
-/* Every function, under the sheet department it comes from, for pickers. */
-function daFnOptions(sel){
-  const seen = {};
-  const groups = DeptArch.DEPARTMENTS.map(d=>[d.name, d.functions]).concat([['Common for all', DeptArch.COMMON]],
-    [['Added by the firm', DeptArch.customFunctions(DB.config).map(f=>f.id)]]);
-  return groups.map(([name, fids])=>{
-    const opts = fids.filter(f=>!seen[f] && (seen[f] = 1)).map(fid=>`<option value="${esc(fid)}" ${fid === sel ? 'selected' : ''}>${esc(daFnLabel(fid))}</option>`).join('');
-    return opts ? `<optgroup label="${esc(name)}">${opts}</optgroup>` : '';
-  }).join('');
+const daClone = x => JSON.parse(JSON.stringify(x));
+/* What is live, as version 2 — worked out once per configuration while it is not written down yet. */
+function daPub(){
+  if(DeptArch.isMigrated(DB.config)) return DB.config.deptArch;
+  const m = window._daMig;
+  if(!m || m.k !== DB.config.deptArch || m.d !== DB.config.departments) window._daMig = {k: DB.config.deptArch, d: DB.config.departments, v: DeptArch.migrate(DB.config)};
+  return window._daMig.v;
 }
-async function daSave(what, change){
-  deptInvalidate();
+function daHasDraft(){ return !!(DB.config.deptArchDraft && DB.config.deptArchDraft.v === 2); }
+function daW(){ return daHasDraft() ? DB.config.deptArchDraft : daPub(); }
+function daCfgOf(w){ return Object.assign({}, DB.config, {deptArch: w || daW()}); }
+/* The draft, made on the first change. */
+function daEditable(){
+  if(!daHasDraft()) DB.config.deptArchDraft = daClone(daPub());
+  return DB.config.deptArchDraft;
+}
+async function daCommit(what, detail){
+  /* A new object, so everything worked out from the draft is worked out again. */
+  DB.config.deptArchDraft = Object.assign({}, DB.config.deptArchDraft, {draftAt: new Date().toISOString(), draftBy: currentUser});
   if(await save('config') === false){ alert('It could not be saved — nothing was changed.'); return false; }
-  try { await logAudit('Settings', 'deptArch', what, [{field: what, oldValue: '', newValue: change || ''}]); } catch(e){}
+  try { await logAudit('Settings', 'deptArch', 'Draft: ' + what, [{field: what, oldValue: '', newValue: detail || ''}]); } catch(e){}
   render();
   return true;
 }
-function renderSettingsDeptArch(){
+function daEntryOf(w, deptId, fid, create){
+  w.map = w.map || {};
+  const m = w.map[deptId] = w.map[deptId] || {};
+  if(!(fid in m)){ if(!create) return null; m[fid] = {actions: DeptArch.ACTIONS.slice()}; }
+  const e = DeptArch.normEntry(m[fid]) || {actions: [], off: false, subs: {}};
+  m[fid] = e;
+  return e;
+}
+function daOrderOf(w, deptId){
+  w.order = w.order || {};
+  const have = Object.keys((w.map || {})[deptId] || {});
+  const o = (w.order[deptId] || []).filter(f=>have.indexOf(f) >= 0);
+  have.forEach(f=>{ if(o.indexOf(f) < 0) o.push(f); });
+  w.order[deptId] = o;
+  return o;
+}
+function daFnLabel(fid, C){ const f = DeptArch.fnById(fid, C || daCfgOf()); return f ? (f.icon || '') + ' ' + f.label + (DeptArch.isLive(f) ? '' : ' (soon)') : fid; }
+function daScreenLabel(v){ return v === '@blueprint' ? 'Blueprint — every blueprint' : navFullOf(v); }
+/* Every screen a module can hold: everything with a name, but the personal pages and record pages. */
+function daAllScreens(){
+  const skip = DeptArch.PERSONAL_VIEWS.concat(['settings', 'allocpdf', 'planoutput', 'sevenevents', 'fsl', 'gab', 'calendar', 'deptfn']);
+  const out = ['@blueprint'];
+  Object.keys(NAV_LABELS).forEach(v=>{ if(skip.indexOf(v) < 0 && out.indexOf(v) < 0) out.push(v); });
+  return out;
+}
+function daFnOptions(sel, C){
+  return DeptArch.allFunctions(C || daCfgOf()).map(f=>`<option value="${esc(f.id)}" ${f.id === sel ? 'selected' : ''}>${esc(daFnLabel(f.id, C))}</option>`).join('');
+}
+/* The banner every tab carries: draft or not, and Publish / Discard / Reset. */
+function daBanner(){
+  const may = daMayEdit(), pub = daPub();
+  const draft = daHasDraft();
+  const pubLine = pub.version ? 'Version ' + pub.version + (pub.publishedAt ? ' · published ' + esc(fmtDate(pub.publishedAt)) + (pub.publishedBy ? ' by ' + esc(teamName(pub.publishedBy)) : '') : '') : 'The starting configuration (the Work Track sheet)';
+  return `<div class="card" id="daBanner" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;${draft ? 'border:1px solid var(--gold,#d4a017)' : ''}">
+    <div style="flex:1;min-width:240px"><b>${draft ? 'Unpublished changes' : 'Live configuration'}</b>
+      <div class="small-note">${draft ? 'Saved as a draft' + (DB.config.deptArchDraft.draftBy ? ' by ' + esc(teamName(DB.config.deptArchDraft.draftBy)) : '') + '. Nobody’s menu or access changes until it is published.' : pubLine}
+      · Department-wise access is <b>${DeptArch.enforced(daCfgOf()) ? 'ON' : 'OFF'}</b>${draft && DeptArch.enforced(daCfgOf()) !== DeptArch.enforced(DB.config) ? ' (in the draft)' : ''}.</div></div>
+    ${may ? `${draft ? `<button class="btn primary" id="daPublish" onclick="daPublish()">Publish</button><button class="btn" onclick="daDiscard()">Discard draft</button>` : ''}
+      <button class="btn ghost" onclick="daResetSheet()">Reset to the sheet</button>` : '<span class="small-note">You need Manage Permissions to change this.</span>'}
+  </div>`;
+}
+function daPage(title, about, body){
+  return `<div class="section-title" style="margin-top:0">${esc(title)}</div>
+    <p style="color:var(--muted);font-size:13px;margin-top:0">${about}</p>${daBanner()}${body}`;
+}
+async function daPublish(){
+  if(!daMayEdit() || !daHasDraft()) return;
+  const before = daPub(), next = daClone(DB.config.deptArchDraft);
+  const summary = daDiffSummary(before, next);
+  if(!confirm('Publish these changes?\n\n' + (summary.join('\n') || 'No difference from what is live.') + '\n\nMenus and access change for everybody at once.')) return;
+  delete next.draftAt; delete next.draftBy;
+  next.version = (before.version || 0) + 1;
+  next.publishedAt = new Date().toISOString(); next.publishedBy = currentUser;
+  try {
+    const hist = await sget('deptArchHistory', []) || [];
+    const list = Array.isArray(hist) ? hist : [];
+    if(DeptArch.isMigrated(DB.config)) list.unshift({version: before.version || 0, at: before.publishedAt || '', by: before.publishedBy || '', replacedAt: next.publishedAt, config: daClone(before)});
+    await sset('deptArchHistory', list.slice(0, 30));
+  } catch(e){ console.warn('department history', e && e.message); }
+  DB.config.deptArch = next;
+  delete DB.config.deptArchDraft;
+  deptInvalidate();
+  if(await save('config') === false){ alert('It could not be published — nothing was changed.'); return; }
+  try { await logAudit('Settings', 'deptArch', 'Department & module configuration published (version ' + next.version + ')',
+    summary.map(x=>({field: 'Change', oldValue: '', newValue: x}))); } catch(e){}
+  window._daHistory = null;
+  render();
+}
+async function daDiscard(){
+  if(!daHasDraft() || !confirm('Discard the unpublished changes? What is live stays as it is.')) return;
+  delete DB.config.deptArchDraft;
+  await save('config');
+  try { await logAudit('Settings', 'deptArch', 'Draft discarded', []); } catch(e){}
+  render();
+}
+async function daResetSheet(){
+  if(!daMayEdit() || !confirm('Start the draft again from the Work Track sheet?\n\nEvery department goes back to the sheet’s modules, every module to its screens, and the order, sections and sharing to the start. Nothing changes for anybody until you publish.')) return;
+  const w = DeptArch.defaults(DB.config);
+  w.enforce = DeptArch.enforced(daCfgOf());
+  DB.config.deptArchDraft = w;
+  await daCommit('Draft reset to the Work Track sheet', '');
+}
+/* What publishing changes, in words, for the confirmation and the audit log. */
+function daDiffSummary(a, b){
+  const out = [], Ca = Object.assign({}, DB.config, {deptArch: a}), Cb = Object.assign({}, DB.config, {deptArch: b});
+  if(DeptArch.enforced(Ca) !== DeptArch.enforced(Cb)) out.push('Department-wise access switched ' + (DeptArch.enforced(Cb) ? 'on' : 'off'));
+  const ma = DeptArch.allFunctions(Ca), mb = DeptArch.allFunctions(Cb);
+  mb.forEach(f=>{ const o = ma.find(x=>x.id === f.id);
+    if(!o) out.push('New module: ' + f.label);
+    else if(JSON.stringify([o.label, o.icon, o.views, o.status]) !== JSON.stringify([f.label, f.icon, f.views, f.status])) out.push('Module changed: ' + f.label); });
+  ma.forEach(f=>{ if(!mb.some(x=>x.id === f.id)) out.push('Module removed from the map: ' + f.label); });
+  (DB.config.departments || []).forEach(d=>{
+    const ea = JSON.stringify(DeptArch.departmentEntries(d, Ca)), eb = JSON.stringify(DeptArch.departmentEntries(d, Cb));
+    if(ea !== eb) out.push(d.name + ': modules, order or permissions changed');
+  });
+  if(JSON.stringify(DeptArch.orderedDepartments(Ca).map(d=>d.id)) !== JSON.stringify(DeptArch.orderedDepartments(Cb).map(d=>d.id))) out.push('Department order changed');
+  if(JSON.stringify(DeptArch.sectionsOf(Ca)) !== JSON.stringify(DeptArch.sectionsOf(Cb))) out.push('Side menu sections changed');
+  if(JSON.stringify(DeptArch.commonFunctions(Ca)) !== JSON.stringify(DeptArch.commonFunctions(Cb))) out.push('Common modules changed');
+  if(JSON.stringify(a.cross || []) !== JSON.stringify(b.cross || [])) out.push('Sharing across departments changed');
+  if(JSON.stringify(a.userGrants || {}) !== JSON.stringify(b.userGrants || {})) out.push('Modules given to people changed');
+  return out;
+}
+
+/* ---------- drag and drop (with ▲ ▼ beside every item, for touch screens and keyboards) ---------- */
+function daDragStart(ev, data){
+  window._daDrag = data;
+  try { ev.dataTransfer.setData('text/plain', JSON.stringify(data)); ev.dataTransfer.effectAllowed = 'copyMove'; } catch(e){}
+  ev.stopPropagation();
+}
+function daOver(ev){ ev.preventDefault(); ev.currentTarget.classList.add('da-over'); }
+function daLeave(ev){ ev.currentTarget.classList.remove('da-over'); }
+function daTake(ev){
+  ev.preventDefault(); ev.stopPropagation();
+  try { ev.currentTarget.classList.remove('da-over'); } catch(e){}
+  let d = window._daDrag; window._daDrag = null;
+  if(!d){ try { d = JSON.parse(ev.dataTransfer.getData('text/plain')); } catch(e){} }
+  return d || null;
+}
+const daMove = (list, item, before)=>{ const o = list.filter(x=>x !== item); const i = before === undefined || before === null ? -1 : o.indexOf(before); o.splice(i < 0 ? o.length : i, 0, item); return o; };
+/* A module dropped on a department (before a module of it, or at its end). From another department it
+   moves — or is copied, with Ctrl / Alt held; from the library it is added. */
+async function daDropOnDept(ev, deptId, beforeFn){
+  const d = daTake(ev); if(!d || !daMayEdit()) return;
+  if(d.type === 'dept') return daMoveDept(d.id, deptId);
+  if(d.type !== 'mod') return;
+  const copy = !!(ev.ctrlKey || ev.altKey || ev.metaKey);
+  return daPlaceModule(d.fn, d.from, deptId, beforeFn, copy);
+}
+async function daPlaceModule(fid, from, to, beforeFn, copy){
+  const w = daEditable();
+  w.map = w.map || {};
+  w.map[to] = w.map[to] || {};
+  let how = 'added to';
+  if(from && from !== 'library' && from !== to){
+    const src = w.map[from] && w.map[from][fid];
+    if(!w.map[to][fid]) w.map[to][fid] = src ? daClone(src) : {actions: DeptArch.ACTIONS.slice()};
+    if(!copy && w.map[from]){ delete w.map[from][fid]; daOrderOf(w, from); how = 'moved to'; } else how = 'copied to';
+  } else if(from !== to){
+    if(!w.map[to][fid]) w.map[to][fid] = {actions: DeptArch.ACTIONS.slice()};
+  } else how = 'reordered in';
+  w.order = w.order || {};
+  w.order[to] = daMove(daOrderOf(w, to), fid, beforeFn);
+  return daCommit('Module ' + how + ' a department', daFnLabel(fid) + ' → ' + deptName(to));
+}
+async function daNudgeModule(deptId, fid, dir){
+  const w = daEditable(), o = daOrderOf(w, deptId), i = o.indexOf(fid), j = i + dir;
+  if(i < 0 || j < 0 || j >= o.length) return;
+  o.splice(i, 1); o.splice(j, 0, fid); w.order[deptId] = o;
+  return daCommit('Module order changed', deptName(deptId) + ': ' + daFnLabel(fid));
+}
+function daDeptIds(){ return DeptArch.orderedDepartments(daCfgOf()).map(d=>d.id); }
+async function daMoveDept(id, before){
+  if(id === before) return;
+  const w = daEditable(); w.deptOrder = daMove(daDeptIds(), id, before);
+  return daCommit('Department order changed', deptName(id));
+}
+async function daNudgeDept(id, dir){
+  const ids = daDeptIds(), i = ids.indexOf(id), j = i + dir;
+  if(i < 0 || j < 0 || j >= ids.length) return;
+  ids.splice(i, 1); ids.splice(j, 0, id);
+  const w = daEditable(); w.deptOrder = ids;
+  return daCommit('Department order changed', deptName(id));
+}
+async function daToggleModule(deptId, fid){
+  const w = daEditable(), e = daEntryOf(w, deptId, fid, false); if(!e) return;
+  e.off = !e.off;
+  return daCommit('Module ' + (e.off ? 'switched off' : 'switched on') + ' for a department', daFnLabel(fid) + ' — ' + deptName(deptId));
+}
+async function daRemoveModule(deptId, fid){
+  if(!confirm('Take ' + daFnLabel(fid) + ' away from ' + deptName(deptId) + '? The module itself stays, for every other department that has it.')) return;
+  const w = daEditable(); if(w.map && w.map[deptId]) delete w.map[deptId][fid]; daOrderOf(w, deptId);
+  return daCommit('Module taken from a department', daFnLabel(fid) + ' — ' + deptName(deptId));
+}
+async function daAddModuleSel(deptId){
+  const el = document.getElementById('daAdd_' + deptId); if(!el || !el.value) return;
+  return daPlaceModule(el.value, 'library', deptId, null, true);
+}
+/* Submodules: the order of a module's screens (everywhere the module is shown). */
+async function daDropOnSub(ev, fid, beforeView){
+  const d = daTake(ev); if(!d || !daMayEdit()) return;
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m) return;
+  if(d.type === 'sub' && d.fn === fid) m.views = daMove(m.views || [], d.view, beforeView);
+  else if(d.type === 'screen' || (d.type === 'sub' && d.fn !== fid)){ if((m.views || []).indexOf(d.view) >= 0) return; m.views = daMove(m.views || [], d.view, beforeView); if(m.status === 'planned') m.status = 'live'; }
+  else return;
+  return daCommit('Submodules of a module changed', m.label + ': ' + daScreenLabel(d.view));
+}
+async function daNudgeSub(fid, view, dir){
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m) return;
+  const i = m.views.indexOf(view), j = i + dir;
+  if(i < 0 || j < 0 || j >= m.views.length) return;
+  m.views.splice(i, 1); m.views.splice(j, 0, view);
+  return daCommit('Submodule order changed', m.label + ': ' + daScreenLabel(view));
+}
+function daExpand(key){ window._daOpen = window._daOpen === key ? null : key; render(); }
+
+/* ---------- Arrangement ---------- */
+function renderSettingsDeptArrange(){
   if(typeof DeptArch === 'undefined') return '<div class="empty">The department map did not load. Reload the page.</div>';
-  const may = daMayEdit(), c = daCfg(), on = DeptArch.enforced(DB.config);
-  const depts = deptActive();
-  const live = (DB.team || []).filter(t=>isMemberActive(t) && !t.partnerPobId && !t.partnerTeamOf);
-  const unassigned = live.filter(t=>!isAdmin(t) && !DeptArch.departmentsOf(t, DB.config).length);
+  const may = daMayEdit(), W = daW(), C = daCfgOf(W);
+  const drag = may ? 'draggable="true"' : '';
+  const depts = DeptArch.orderedDepartments(C);
+  const card = (d, e)=>{
+    const f = DeptArch.fnById(e.fn, C); if(!f) return '';
+    const key = d.id + '|' + e.fn, open = window._daOpen === key;
+    const subs = DeptArch.isLive(f) ? f.views : [];
+    return `<div class="da-card ${e.off ? 'da-off' : ''}" data-fn="${esc(e.fn)}" ${drag}
+        ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'mod', fn: e.fn, from: d.id}))})'
+        ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnDept(event,'${jsq(d.id)}','${jsq(e.fn)}')"` : ''}>
+      <div class="da-card-head"><span class="da-grip">⠿</span><span>${esc(f.icon || '')} ${esc(f.label)}</span>
+        ${!DeptArch.isLive(f) ? '<span class="badge muted">Soon</span>' : ''}${e.off ? '<span class="badge warn">Off</span>' : ''}</div>
+        <div class="da-card-tools">
+          ${subs.length ? `<button class="btn sm ghost" title="Submodules" onclick="daExpand('${jsq(key)}')" style="margin-right:auto">${open ? '▴' : '▾'} ${subs.length} submodule${subs.length === 1 ? '' : 's'}</button>` : '<span style="margin-right:auto"></span>'}
+          ${may ? `<button class="btn sm ghost" title="Up" onclick="daNudgeModule('${jsq(d.id)}','${jsq(e.fn)}',-1)">▲</button><button class="btn sm ghost" title="Down" onclick="daNudgeModule('${jsq(d.id)}','${jsq(e.fn)}',1)">▼</button>
+          <button class="btn sm ghost" title="${e.off ? 'Switch on' : 'Switch off'} for ${esc(d.name)}" onclick="daToggleModule('${jsq(d.id)}','${jsq(e.fn)}')">⏻</button>
+          <button class="btn sm ghost" title="Take away from ${esc(d.name)}" onclick="daRemoveModule('${jsq(d.id)}','${jsq(e.fn)}')">×</button>` : ''}
+        </div>
+      ${open ? `<div class="da-subs">${subs.map(v=>`<div class="da-sub" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'sub', fn: e.fn, view: v}))})'
+          ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnSub(event,'${jsq(e.fn)}','${jsq(v)}')"` : ''}>
+          <span class="da-grip">⠿</span>${esc(daScreenLabel(v))}${e.subs && e.subs[v] === false ? ' <span class="badge warn">off here</span>' : ''}
+          ${may ? `<span style="margin-left:auto"><button class="btn sm ghost" onclick="daNudgeSub('${jsq(e.fn)}','${jsq(v)}',-1)">▲</button><button class="btn sm ghost" onclick="daNudgeSub('${jsq(e.fn)}','${jsq(v)}',1)">▼</button></span>` : ''}</div>`).join('')}
+        <div class="small-note" style="padding:4px 6px">The order is the module’s, wherever it is shown. Switch one off for ${esc(d.name)} under Permissions.</div></div>` : ''}
+    </div>`;
+  };
+  const col = d=>{
+    const entries = DeptArch.departmentEntries(d, C);
+    const people = membersInDepartment(d.id).filter(isMemberActive).length;
+    const sd = DeptArch.defaultFor(d);
+    return `<div class="da-col" data-dept="${esc(d.id)}" ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnDept(event,'${jsq(d.id)}')"` : ''}>
+      <div class="da-col-head" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'dept', id: d.id}))})'>
+        <span class="da-grip">⠿</span><b>${esc((sd && sd.icon) || '🏬')} ${esc(d.name)}</b><span class="small-note">· ${people}</span>
+        ${may ? `<span style="margin-left:auto"><button class="btn sm ghost" title="Earlier in the menu" onclick="daNudgeDept('${jsq(d.id)}',-1)">◀</button><button class="btn sm ghost" title="Later in the menu" onclick="daNudgeDept('${jsq(d.id)}',1)">▶</button></span>` : ''}</div>
+      ${entries.map(e=>card(d, e)).join('') || '<div class="small-note" style="padding:8px">No modules. Drag one here.</div>'}
+      ${may ? `<div class="row" style="gap:4px;margin-top:6px"><select id="daAdd_${esc(d.id)}" style="flex:1;min-width:0"><option value="">+ Add a module…</option>${DeptArch.allFunctions(C).filter(f=>!entries.some(e=>e.fn === f.id)).map(f=>`<option value="${esc(f.id)}">${esc(daFnLabel(f.id, C))}</option>`).join('')}</select>
+        <button class="btn sm" onclick="daAddModuleSel('${jsq(d.id)}')">Add</button></div>` : ''}
+    </div>`;
+  };
+  const counts = {};
+  depts.forEach(d=>DeptArch.departmentEntries(d, C).forEach(e=>{ counts[e.fn] = (counts[e.fn] || 0) + 1; }));
+  const library = `<div class="da-col da-lib"><div class="da-col-head"><b>📚 Module library</b></div>
+    <div class="small-note" style="padding:0 6px 6px">Drag a module onto a department to give it to them. Between departments a module moves; hold Ctrl (or Alt) to copy it.</div>
+    ${DeptArch.allFunctions(C).map(f=>`<div class="da-card" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'mod', fn: f.id, from: 'library'}))})'>
+      <div class="da-card-head"><span class="da-grip">⠿</span><span>${esc(f.icon || '')} ${esc(f.label)}</span>${!DeptArch.isLive(f) ? '<span class="badge muted">Soon</span>' : ''}
+      <span class="small-note" style="margin-left:auto">${counts[f.id] ? counts[f.id] + ' dept' : '—'}</span></div></div>`).join('')}</div>`;
+  return daPage('Arrangement', 'Drag departments, modules and submodules into the order the firm works in. The side menu of everybody in a department follows it once published: their department, each module in this order, and the module’s submodules inside it.',
+    `<div class="da-board">${depts.map(col).join('')}${library}</div>${daSectionsHtml(W, C)}`);
+}
+/* The side menu's sections. */
+function daSectionsHtml(W, C){
+  const may = daMayEdit(), drag = may ? 'draggable="true"' : '';
+  const secs = DeptArch.sectionsOf(C);
+  const what = {departments: 'each person’s departments, with their modules and submodules', common: 'the common modules and the learning library', hr: 'HR — attendance, leave, incentive, appraisal', payouts: 'Payouts, for the payout team', custom: 'modules the firm picks'};
+  return `<div class="section-title">Side menu sections</div><div class="card" id="daSections">
+    <div class="small-note" style="margin-bottom:8px">The order of the side menu, under Dashboard. Drag to reorder; rename, hide, or add a section of your own and drop modules into it.</div>
+    ${secs.map(sec=>`<div class="da-sec" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'sec', id: sec.id}))})'
+        ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnSection(event,'${jsq(sec.id)}')"` : ''} style="${sec.hidden ? 'opacity:.55' : ''}">
+      <span class="da-grip">⠿</span><b>${esc(sec.icon || '')} ${esc(sec.label || sec.kind)}</b><span class="small-note">— ${esc(what[sec.kind] || '')}</span>
+      ${sec.kind === 'custom' ? `<span>${(sec.fns || []).map(f=>`<span class="badge info" style="margin-left:4px">${esc(daFnLabel(f, C))}${may ? ` <a href="javascript:void 0" onclick="daSecRemoveFn('${jsq(sec.id)}','${jsq(f)}')">×</a>` : ''}</span>`).join('')}</span>` : ''}
+      ${may ? `<span style="margin-left:auto;display:flex;gap:2px;align-items:center">
+        ${sec.kind === 'custom' ? `<select id="daSecAdd_${esc(sec.id)}" onchange="daSecAddFn('${jsq(sec.id)}')"><option value="">+ module</option>${daFnOptions('', C)}</select>` : ''}
+        <button class="btn sm ghost" onclick="daNudgeSection('${jsq(sec.id)}',-1)">▲</button><button class="btn sm ghost" onclick="daNudgeSection('${jsq(sec.id)}',1)">▼</button>
+        <button class="btn sm ghost" onclick="daRenameSection('${jsq(sec.id)}')">Rename</button>
+        <button class="btn sm ghost" onclick="daHideSection('${jsq(sec.id)}')">${sec.hidden ? 'Show' : 'Hide'}</button>
+        ${sec.kind === 'custom' ? `<button class="btn sm ghost" onclick="daDeleteSection('${jsq(sec.id)}')">×</button>` : ''}</span>` : ''}
+    </div>`).join('')}
+    ${may ? `<div class="row" style="gap:6px;margin-top:8px"><input type="text" id="daNewSec" placeholder="New section name" style="border:1px solid var(--line);border-radius:8px;padding:6px 10px"><button class="btn sm" onclick="daAddSection()">Add section</button></div>` : ''}
+  </div>`;
+}
+function daSecList(w){ w.sections = DeptArch.sectionsOf(daCfgOf(w)).map(x=>Object.assign({}, x)); return w.sections; }
+async function daDropOnSection(ev, secId){
+  const d = daTake(ev); if(!d || !daMayEdit()) return;
+  const w = daEditable(), list = daSecList(w);
+  if(d.type === 'sec'){ const ids = daMove(list.map(x=>x.id), d.id, secId); w.sections = ids.map(id=>list.find(x=>x.id === id)); return daCommit('Side menu sections reordered', ''); }
+  if(d.type === 'mod'){ const sec = list.find(x=>x.id === secId); if(!sec || sec.kind !== 'custom') return; sec.fns = (sec.fns || []).filter(f=>f !== d.fn).concat([d.fn]); return daCommit('Module added to a section', daFnLabel(d.fn) + ' → ' + sec.label); }
+}
+async function daNudgeSection(id, dir){
+  const w = daEditable(), list = daSecList(w), i = list.findIndex(x=>x.id === id), j = i + dir;
+  if(i < 0 || j < 0 || j >= list.length) return;
+  const [x] = list.splice(i, 1); list.splice(j, 0, x);
+  return daCommit('Side menu sections reordered', x.label);
+}
+async function daRenameSection(id){
+  const w = daEditable(), sec = daSecList(w).find(x=>x.id === id); if(!sec) return;
+  const name = prompt('Name of this section in the side menu', sec.label || ''); if(name === null || !name.trim()) return;
+  sec.label = name.trim();
+  return daCommit('Section renamed', sec.label);
+}
+async function daHideSection(id){
+  const w = daEditable(), sec = daSecList(w).find(x=>x.id === id); if(!sec) return;
+  sec.hidden = !sec.hidden;
+  return daCommit('Section ' + (sec.hidden ? 'hidden' : 'shown'), sec.label);
+}
+async function daAddSection(){
+  const name = String((document.getElementById('daNewSec') || {}).value || '').trim(); if(!name){ alert('Type the section’s name.'); return; }
+  const w = daEditable(), list = daSecList(w);
+  list.push({id: 's_' + Date.now().toString(36), kind: 'custom', label: name, icon: '📂', fns: []});
+  return daCommit('Section added', name);
+}
+async function daDeleteSection(id){
+  const w = daEditable(), list = daSecList(w), sec = list.find(x=>x.id === id); if(!sec || sec.kind !== 'custom') return;
+  if(!confirm('Remove the section “' + sec.label + '”? Its modules stay in their departments.')) return;
+  w.sections = list.filter(x=>x.id !== id);
+  return daCommit('Section removed', sec.label);
+}
+async function daSecAddFn(id){
+  const el = document.getElementById('daSecAdd_' + id); if(!el || !el.value) return;
+  const w = daEditable(), sec = daSecList(w).find(x=>x.id === id); if(!sec) return;
+  sec.fns = (sec.fns || []).filter(f=>f !== el.value).concat([el.value]);
+  return daCommit('Module added to a section', daFnLabel(el.value) + ' → ' + sec.label);
+}
+async function daSecRemoveFn(id, fid){
+  const w = daEditable(), sec = daSecList(w).find(x=>x.id === id); if(!sec) return;
+  sec.fns = (sec.fns || []).filter(f=>f !== fid);
+  return daCommit('Module taken from a section', daFnLabel(fid) + ' — ' + sec.label);
+}
+
+/* ---------- Modules ---------- */
+function renderSettingsDeptModules(){
+  if(typeof DeptArch === 'undefined') return '';
+  const may = daMayEdit(), W = daW(), C = daCfgOf(W), drag = may ? 'draggable="true"' : '';
+  const mods = DeptArch.allFunctions(C);
+  const used = new Set([].concat(...mods.map(f=>f.views)));
+  const loose = daAllScreens().filter(v=>!used.has(v) && !(v !== '@blueprint' && used.has('@blueprint') && blueprintModuleViews().indexOf(v) >= 0));
+  const sel = window._daMod && DeptArch.fnById(window._daMod, C) ? window._daMod : (mods[0] || {}).id;
+  const f = DeptArch.fnById(sel, C);
+  const editor = !f ? '' : `<div class="card" id="daModEditor">
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="margin:0"><label>Icon</label><input type="text" id="daModIcon" value="${esc(f.icon || '')}" style="width:60px" ${may ? '' : 'disabled'}></div>
+        <div class="field" style="margin:0;flex:1;min-width:160px"><label>Name in the menu</label><input type="text" id="daModLabel" value="${esc(f.label)}" ${may ? '' : 'disabled'}></div>
+        <div class="field" style="margin:0;flex:2;min-width:200px"><label>Full name</label><input type="text" id="daModFull" value="${esc(f.full || '')}" ${may ? '' : 'disabled'}></div>
+        <div class="field" style="margin:0"><label>Status</label><select id="daModStatus" ${may ? '' : 'disabled'}><option value="live" ${DeptArch.isLive(f) ? 'selected' : ''}>Live</option><option value="planned" ${DeptArch.isLive(f) ? '' : 'selected'}>Coming soon</option></select></div>
+        ${may ? `<button class="btn primary" onclick="daSaveModule('${jsq(f.id)}')">Save</button>${f.custom ? `<button class="btn ghost" onclick="daDeleteModule('${jsq(f.id)}')">Delete module</button>` : ''}` : ''}
+      </div>
+      <div class="section-title" style="margin-top:14px">Submodules (screens) of ${esc(f.label)}</div>
+      <div class="da-subs" ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnSub(event,'${jsq(f.id)}')"` : ''}>
+        ${f.views.map(v=>`<div class="da-sub" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'sub', fn: f.id, view: v}))})'
+          ${may ? `ondragover="daOver(event)" ondragleave="daLeave(event)" ondrop="daDropOnSub(event,'${jsq(f.id)}','${jsq(v)}')"` : ''}>
+          <span class="da-grip">⠿</span>${esc(NAV_ICONS[v] || '')} ${esc(daScreenLabel(v))}
+          ${may ? `<span style="margin-left:auto"><button class="btn sm ghost" onclick="daNudgeSub('${jsq(f.id)}','${jsq(v)}',-1)">▲</button><button class="btn sm ghost" onclick="daNudgeSub('${jsq(f.id)}','${jsq(v)}',1)">▼</button><button class="btn sm ghost" onclick="daRemoveScreen('${jsq(f.id)}','${jsq(v)}')">×</button></span>` : ''}</div>`).join('')
+          || '<div class="small-note" style="padding:8px">No screens yet — drag one in from the right, or pick one below. A module with none is “Coming soon”.</div>'}
+      </div>
+      ${may ? `<div class="row" style="gap:6px;margin-top:8px"><select id="daAddScreen"><option value="">+ Add a screen…</option>${daAllScreens().filter(v=>f.views.indexOf(v) < 0).map(v=>`<option value="${esc(v)}">${esc(daScreenLabel(v))}</option>`).join('')}</select><button class="btn sm" onclick="daAddScreen('${jsq(f.id)}')">Add</button></div>` : ''}
+    </div>`;
+  return daPage('Modules', 'A module is a named group of screens — its submodules. Every screen BOSS has is in a module; a screen can be in more than one (Meetings is in CMS, LMS and RMS). Create a module, name it, drop screens into it, and give it to departments in Arrangement. A module that is not built yet shows as “Coming soon”.',
+    `<div style="display:grid;grid-template-columns:minmax(200px,260px) 1fr minmax(180px,240px);gap:12px;align-items:start" class="da-modgrid">
+      <div class="card" style="padding:8px;max-height:70vh;overflow:auto">${mods.map(m=>`<div class="da-sub ${m.id === sel ? 'da-sel' : ''}" style="cursor:pointer" onclick="window._daMod='${jsq(m.id)}';render()">${esc(m.icon || '')} ${esc(m.label)} <span class="small-note" style="margin-left:auto">${DeptArch.isLive(m) ? m.views.length : 'soon'}</span></div>`).join('')}
+        ${may ? `<div class="row" style="gap:4px;margin-top:8px"><input type="text" id="daNewMod" placeholder="New module" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px"><button class="btn sm" onclick="daNewModule()">Create</button></div>` : ''}</div>
+      ${editor}
+      <div class="card" style="padding:8px;max-height:70vh;overflow:auto"><b>Screens</b><div class="small-note" style="margin:4px 0 6px">Drag onto the module’s submodules.</div>
+        ${daAllScreens().map(v=>`<div class="da-sub" ${drag} ondragstart='daDragStart(event, ${esc(JSON.stringify({type: 'screen', view: v}))})'><span class="da-grip">⠿</span>${esc(daScreenLabel(v))}</div>`).join('')}</div>
+    </div>
+    ${loose.length ? `<div class="card" style="border:1px solid var(--warn,#c80)"><b>Screens in no module (${loose.length})</b><div class="small-note">They are not departmental, so everybody who may open them by role can: ${loose.map(v=>esc(daScreenLabel(v))).join(' · ')}</div></div>` : ''}`);
+}
+async function daSaveModule(fid){
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m) return;
+  const label = String(document.getElementById('daModLabel').value || '').trim();
+  if(!label){ alert('A module needs a name.'); return; }
+  m.label = label; m.full = String(document.getElementById('daModFull').value || '').trim();
+  m.icon = String(document.getElementById('daModIcon').value || '').trim() || '🧩';
+  m.status = document.getElementById('daModStatus').value === 'planned' ? 'planned' : 'live';
+  return daCommit('Module changed', label);
+}
+async function daNewModule(){
+  const name = String((document.getElementById('daNewMod') || {}).value || '').trim(); if(!name){ alert('Type the module’s name.'); return; }
+  const w = daEditable();
+  w.modules = w.modules || [];
+  let id = 'x_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30), n = 2;
+  while(w.modules.some(x=>x.id === id)) id = id.replace(/_\d+$/, '') + '_' + (n++);
+  w.modules.push({id, label: name, icon: '🧩', views: [], status: 'planned', custom: true});
+  window._daMod = id;
+  return daCommit('Module created', name);
+}
+async function daDeleteModule(fid){
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m || !m.custom) return;
+  if(!confirm('Delete the module “' + m.label + '”? Its screens stay in BOSS (and in any other module that has them); departments lose this grouping.')) return;
+  w.modules = w.modules.filter(x=>x.id !== fid);
+  Object.keys(w.map || {}).forEach(d=>{ delete w.map[d][fid]; });
+  Object.keys(w.order || {}).forEach(d=>{ w.order[d] = (w.order[d] || []).filter(x=>x !== fid); });
+  w.cross = (w.cross || []).filter(x=>x.fn !== fid);
+  Object.keys(w.userGrants || {}).forEach(u=>{ delete w.userGrants[u][fid]; });
+  (w.sections || []).forEach(s=>{ if(s.fns) s.fns = s.fns.filter(x=>x !== fid); });
+  if(Array.isArray(w.common)) w.common = w.common.filter(x=>x !== fid);
+  window._daMod = null;
+  return daCommit('Module deleted', m.label);
+}
+async function daAddScreen(fid){
+  const v = (document.getElementById('daAddScreen') || {}).value; if(!v) return;
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m) return;
+  m.views = (m.views || []).concat([v]); if(m.status === 'planned') m.status = 'live';
+  return daCommit('Screen added to a module', m.label + ': ' + daScreenLabel(v));
+}
+async function daRemoveScreen(fid, v){
+  const w = daEditable(), m = (w.modules || []).find(x=>x.id === fid); if(!m) return;
+  m.views = (m.views || []).filter(x=>x !== v);
+  return daCommit('Screen taken from a module', m.label + ': ' + daScreenLabel(v));
+}
+
+/* ---------- Permissions ---------- */
+function renderSettingsDeptPerms(){
+  if(typeof DeptArch === 'undefined') return '';
+  const may = daMayEdit(), W = daW(), C = daCfgOf(W);
+  const depts = DeptArch.orderedDepartments(C);
+  const dsel = depts.find(d=>d.id === window._daPermDept) || depts[0];
+  const features = window._daPermMode === 'features';
+  const cols = features ? DeptArch.ACTIONS.map(a=>[a, DeptArch.FEATURE_LABELS[a], [a]]) : DeptArch.PERM_COLS;
   const dis = may ? '' : 'disabled';
-  const deptCards = depts.map(d=>{
-    const fns = DeptArch.departmentFunctions(d, DB.config);
-    const own = c.map && c.map[d.id];
-    const sheet = DeptArch.defaultFor(d);
-    const people = membersInDepartment(d.id).filter(isMemberActive);
-    return `<div class="card da-dept" data-dept="${esc(d.id)}" style="margin-bottom:10px"><div class="row" style="justify-content:space-between;align-items:center">
-        <div><b>${(sheet && sheet.icon) || '🏬'} ${esc(d.name)}</b> <span class="small-note">· ${people.length} ${people.length === 1 ? 'person' : 'people'} ·
-          ${own ? 'the firm\'s own map' : sheet ? 'as the Work Track sheet has it (' + esc(sheet.name) + ')' : 'not on the sheet — no modules yet'}</span></div>
-        ${may ? `<div class="row" style="gap:6px"><button class="btn sm" onclick="daEditDept('${esc(d.id)}')">Edit modules</button>
-          ${own && sheet ? `<button class="btn sm ghost" onclick="daResetDept('${esc(d.id)}')">Back to the sheet</button>` : ''}</div>` : ''}</div>
-      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Module</th><th>Allowed</th></tr></thead><tbody>
-        ${Object.keys(fns).map(fid=>`<tr><td>${esc(daFnLabel(fid))}</td><td class="small-note">${esc(daColsOf(fns[fid]))}</td></tr>`).join('')
-          || '<tr><td colspan="2"><div class="empty">No modules. Its people reach only the common modules.</div></td></tr>'}
-      </tbody></table></div></div>`;
-  }).join('');
-  const common = DeptArch.commonFunctions(DB.config);
-  const cross = Array.isArray(c.cross) ? c.cross : [];
-  const grants = c.userGrants && typeof c.userGrants === 'object' ? c.userGrants : {};
+  const cell = (acts, col, onclick)=>{ const all = col[2].every(a=>acts.indexOf(a) >= 0), some = col[2].some(a=>acts.indexOf(a) >= 0);
+    return `<td style="text-align:center"><input type="checkbox" ${all ? 'checked' : ''} ${!all && some ? 'data-some="1" style="opacity:.6"' : ''} ${dis} onclick="${onclick}"></td>`; };
+  let body = '';
+  if(dsel){
+    const entries = DeptArch.departmentEntries(dsel, C);
+    const allActs = DeptArch.ACTIONS.filter(a=>entries.length && entries.every(e=>e.actions.indexOf(a) >= 0));
+    body += `<tr style="background:var(--soft,rgba(0,0,0,.03))"><td><b>Whole department</b><div class="small-note">Ticks every module at once</div></td><td></td>
+      ${cols.map(col=>cell(allActs, col, `daPermDept('${jsq(dsel.id)}','${col[2].join(',')}',this.checked)`)).join('')}<td></td></tr>`;
+    entries.forEach(e=>{
+      const f = DeptArch.fnById(e.fn, C); if(!f) return;
+      const key = 'p|' + dsel.id + '|' + e.fn, open = window._daOpen === key;
+      body += `<tr data-fn="${esc(e.fn)}"><td><b>${esc(f.icon || '')} ${esc(f.label)}</b>${e.off ? ' <span class="badge warn">Off</span>' : ''}</td>
+        <td style="text-align:center"><input type="checkbox" title="On for ${esc(dsel.name)}" ${e.off ? '' : 'checked'} ${dis} onclick="daToggleModule('${jsq(dsel.id)}','${jsq(e.fn)}')"></td>
+        ${cols.map(col=>cell(e.actions, col, `daPermSet('${jsq(dsel.id)}','${jsq(e.fn)}',null,'${col[2].join(',')}',this.checked)`)).join('')}
+        <td>${DeptArch.isLive(f) && f.views.length > 1 ? `<button class="btn sm ghost" onclick="daExpand('${jsq(key)}')">${open ? '▴' : '▾'} ${f.views.length} submodules</button>` : ''}</td></tr>`;
+      if(open) f.views.forEach(v=>{
+        const sub = e.subs[v];
+        const acts = sub === false ? [] : Array.isArray(sub) ? sub : e.actions;
+        body += `<tr class="da-subrow"><td style="padding-left:28px">↳ ${esc(daScreenLabel(v))}${Array.isArray(sub) ? ' <span class="badge info">own</span>' : ''}</td>
+          <td style="text-align:center"><input type="checkbox" title="On for ${esc(dsel.name)}" ${sub === false ? '' : 'checked'} ${dis} onclick="daSubToggle('${jsq(dsel.id)}','${jsq(e.fn)}','${jsq(v)}',this.checked)"></td>
+          ${cols.map(col=>cell(acts, col, `daPermSet('${jsq(dsel.id)}','${jsq(e.fn)}','${jsq(v)}','${col[2].join(',')}',this.checked)`)).join('')}
+          <td>${sub !== undefined && may ? `<button class="btn sm ghost" title="Back to the module's permissions" onclick="daSubInherit('${jsq(dsel.id)}','${jsq(e.fn)}','${jsq(v)}')">↺ as module</button>` : ''}</td></tr>`;
+      });
+    });
+    if(!entries.length) body += `<tr><td colspan="${cols.length + 3}"><div class="empty">${esc(dsel.name)} has no modules — add them in Arrangement.</div></td></tr>`;
+  }
+  return daPage('Permissions', 'What each department may do, at every level: the whole department, each module, each submodule (a screen can be switched off for one department, or given narrower permissions), and each single feature. It is a ceiling on top of roles — a person’s own permissions still decide within it.',
+    `<div class="card"><div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <label>Department <select id="daPermDept" onchange="window._daPermDept=this.value;render()">${depts.map(d=>`<option value="${esc(d.id)}" ${dsel && d.id === dsel.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="daFeatures" ${features ? 'checked' : ''} onchange="window._daPermMode=this.checked?'features':'simple';render()"> Show every feature</label>
+      <span class="small-note">${features ? 'Each single action.' : 'Export includes Download, Import includes Upload, Manage is Assign, Reassign, Change stage, Change status and Bulk update.'}</span></div>
+    <div class="table-wrap"><table id="daPermTable"><thead><tr><th>Module / submodule</th><th>On</th>${cols.map(c=>`<th style="text-align:center">${esc(c[1])}</th>`).join('')}<th></th></tr></thead><tbody>${body}</tbody></table></div></div>`);
+}
+const daSetActs = (list, acts, on)=>{ const out = list.filter(a=>acts.indexOf(a) < 0); return on ? out.concat(acts) : out; };
+async function daPermSet(deptId, fid, view, acts, on){
+  acts = String(acts).split(',').filter(Boolean);
+  const w = daEditable(), e = daEntryOf(w, deptId, fid, false); if(!e) return;
+  if(view){
+    const base = e.subs[view] === false ? [] : Array.isArray(e.subs[view]) ? e.subs[view] : e.actions;
+    e.subs[view] = DeptArch.ACTIONS.filter(a=>daSetActs(base, acts, on).indexOf(a) >= 0);
+  } else e.actions = DeptArch.ACTIONS.filter(a=>daSetActs(e.actions, acts, on).indexOf(a) >= 0);
+  return daCommit('Permission changed', deptName(deptId) + ' · ' + daFnLabel(fid) + (view ? ' › ' + daScreenLabel(view) : '') + ': ' + acts.join('/') + (on ? ' allowed' : ' taken away'));
+}
+async function daPermDept(deptId, acts, on){
+  acts = String(acts).split(',').filter(Boolean);
+  const w = daEditable();
+  Object.keys((w.map || {})[deptId] || {}).forEach(fid=>{ const e = daEntryOf(w, deptId, fid, false); e.actions = DeptArch.ACTIONS.filter(a=>daSetActs(e.actions, acts, on).indexOf(a) >= 0); });
+  return daCommit('Permission changed for a whole department', deptName(deptId) + ': ' + acts.join('/') + (on ? ' allowed' : ' taken away'));
+}
+async function daSubToggle(deptId, fid, view, on){
+  const w = daEditable(), e = daEntryOf(w, deptId, fid, false); if(!e) return;
+  if(on){ if(e.subs[view] === false) delete e.subs[view]; } else e.subs[view] = false;
+  return daCommit('Submodule ' + (on ? 'switched on' : 'switched off') + ' for a department', deptName(deptId) + ' · ' + daFnLabel(fid) + ' › ' + daScreenLabel(view));
+}
+async function daSubInherit(deptId, fid, view){
+  const w = daEditable(), e = daEntryOf(w, deptId, fid, false); if(!e) return;
+  delete e.subs[view];
+  return daCommit('Submodule back to its module’s permissions', deptName(deptId) + ' · ' + daFnLabel(fid) + ' › ' + daScreenLabel(view));
+}
+
+/* ---------- Module-wise mapping ---------- */
+function renderSettingsDeptMap(){
+  if(typeof DeptArch === 'undefined') return '';
+  const may = daMayEdit(), W = daW(), C = daCfgOf(W);
+  const depts = DeptArch.orderedDepartments(C), common = DeptArch.commonFunctions(C);
+  const has = {};
+  depts.forEach(d=>DeptArch.departmentEntries(d, C).forEach(e=>{ has[d.id + '|' + e.fn] = e.off ? 'off' : 'on'; }));
+  return daPage('Module-wise mapping', 'Every module against every department: tick to give a module to a department (one module can serve several), untick to take it away. A module switched off for a department shows as such; switch it in Arrangement or Permissions.',
+    `<div class="card"><div class="table-wrap"><table id="daMapTable"><thead><tr><th>Module</th>${depts.map(d=>`<th style="text-align:center;font-size:11px">${esc(d.name)}</th>`).join('')}<th>Common</th></tr></thead><tbody>
+    ${DeptArch.allFunctions(C).map(f=>`<tr><td>${esc(f.icon || '')} ${esc(f.label)}${DeptArch.isLive(f) ? '' : ' <span class="badge muted">Soon</span>'}</td>
+      ${depts.map(d=>{ const st = has[d.id + '|' + f.id]; return `<td style="text-align:center"><input type="checkbox" data-dept="${esc(d.id)}" data-fn="${esc(f.id)}" ${st ? 'checked' : ''} ${st === 'off' ? 'title="Switched off" style="opacity:.5"' : ''} ${may ? '' : 'disabled'} onclick="daMapToggle('${jsq(d.id)}','${jsq(f.id)}',this.checked)"></td>`; }).join('')}
+      <td style="text-align:center"><input type="checkbox" ${common.indexOf(f.id) >= 0 ? 'checked' : ''} ${may ? '' : 'disabled'} onclick="daCommonToggle('${jsq(f.id)}',this.checked)"></td></tr>`).join('')}
+    </tbody></table></div></div>`);
+}
+async function daMapToggle(deptId, fid, on){
+  if(on) return daPlaceModule(fid, 'library', deptId, null, true);
+  const w = daEditable(); if(w.map && w.map[deptId]) delete w.map[deptId][fid]; daOrderOf(w, deptId);
+  return daCommit('Module taken from a department', daFnLabel(fid) + ' — ' + deptName(deptId));
+}
+async function daCommonToggle(fid, on){
+  const w = daEditable(), c = DeptArch.commonFunctions(daCfgOf(w)).filter(x=>x !== fid);
+  w.common = on ? c.concat([fid]) : c;
+  return daCommit(on ? 'Module made common for all' : 'Module no longer common', daFnLabel(fid));
+}
+
+/* ---------- Sharing, the switch ---------- */
+function renderSettingsDeptShare(){
+  if(typeof DeptArch === 'undefined') return '';
+  const may = daMayEdit(), W = daW(), C = daCfgOf(W), dis = may ? '' : 'disabled';
+  const depts = DeptArch.orderedDepartments(C);
+  const live = (DB.team || []).filter(t=>isMemberActive(t) && !t.partnerPobId && !t.partnerTeamOf);
+  const cross = Array.isArray(W.cross) ? W.cross : [];
+  const grants = W.userGrants && typeof W.userGrants === 'object' ? W.userGrants : {};
   const grantRows = [];
   Object.keys(grants).forEach(mid=>Object.keys(grants[mid] || {}).forEach(fid=>grantRows.push([mid, fid, grants[mid][fid] === true ? DeptArch.ACTIONS : grants[mid][fid]])));
-  const colChecks = (pre, acts)=>DA_COLS.map(col=>`<label style="margin-right:8px;font-size:12px"><input type="checkbox" id="${pre}_${col[0]}" ${col[2].some(a=>(acts || []).indexOf(a) >= 0) ? 'checked' : ''} ${dis}> ${col[1]}</label>`).join('');
-  return `
-    <div class="section-title" style="margin-top:0">Department Architecture</div>
-    <p style="color:var(--muted);font-size:13px;margin-top:0">The firm runs by function. Each department runs the modules below and
-      reaches nothing else, apart from the common modules, what is shared with it, and records linked to its own work (a client named on
-      somebody's review opens for them, read-only). It is a ceiling on top of roles: a role still decides what somebody may do inside
-      a module. Administrators are never limited by it. No module is removed by any of this — every one stays, under the department it belongs to.</p>
-
-    <div class="card" id="daEnforceCard"><label style="display:flex;gap:10px;align-items:center;font-weight:600">
-      <input type="checkbox" id="daEnforce" ${on ? 'checked' : ''} ${dis} onchange="daSetEnforce(this.checked)">
-      Department-wise access is ${on ? 'ON' : 'OFF'}</label>
-      <div class="small-note" style="margin-top:6px">${on ? 'Everybody but administrators and partners reaches only their departments\' modules, the common ones, and what is shared below.'
-        : 'Off: nobody is limited by department; roles and scopes alone decide, as before.'}
-        ${unassigned.length ? ` <b>${unassigned.length}</b> active ${unassigned.length === 1 ? 'person is' : 'people are'} in no department and reach only the common modules.` : ''}</div></div>
-
-    <div class="section-title">Departments and their modules</div>
-    ${deptCards || '<div class="empty">No active departments. Add them in Setup › Organization &amp; Hierarchy › Departments.</div>'}
-
+  const colChecks = pre=>DeptArch.PERM_COLS.map(col=>`<label style="margin-right:8px;font-size:12px"><input type="checkbox" id="${pre}_${col[0]}" ${col[0] === 'view' ? 'checked' : ''} ${dis}> ${col[1]}</label>`).join('');
+  const colsOf = acts=>DeptArch.PERM_COLS.filter(c=>c[2].some(a=>(acts || []).indexOf(a) >= 0)).map(c=>c[1]).join(' · ') || '—';
+  const on = DeptArch.enforced(C);
+  return daPage('Sharing & common modules', 'The switch for the whole firm, the modules everybody reaches, a module of one department shared with another, and a module given to one person.',
+    `<div class="card" id="daEnforceCard"><label style="display:flex;gap:10px;align-items:center;font-weight:600">
+      <input type="checkbox" id="daEnforce" ${on ? 'checked' : ''} ${dis} onchange="daSetEnforce(this.checked)"> Department-wise access is ${on ? 'ON' : 'OFF'}${daHasDraft() ? ' (in the draft)' : ''}</label>
+      <div class="small-note" style="margin-top:6px">${on ? 'Everybody but administrators and partners reaches only their departments’ modules, the common ones and what is shared below.' : 'Off: nobody is limited by department; roles and scopes alone decide, as before.'}</div></div>
     <div class="section-title">Common for all</div>
-    <div class="card" id="daCommonCard"><div class="small-note" style="margin-bottom:6px">Everybody reaches these, in a department or not.</div>
-      <div class="row" style="gap:6px;flex-wrap:wrap">${common.map(fid=>`<span class="badge info">${esc(daFnLabel(fid))}</span>`).join('')}</div>
-      ${may ? `<button class="btn sm" style="margin-top:8px" onclick="daEditCommon()">Change</button>` : ''}</div>
-
+    <div class="card" id="daCommonCard"><div class="row" style="gap:6px;flex-wrap:wrap">${DeptArch.allFunctions(C).map(f=>`<label class="badge ${DeptArch.commonFunctions(C).indexOf(f.id) >= 0 ? 'info' : 'muted'}" style="cursor:pointer"><input type="checkbox" ${DeptArch.commonFunctions(C).indexOf(f.id) >= 0 ? 'checked' : ''} ${dis} onclick="daCommonToggle('${jsq(f.id)}',this.checked)" style="margin-right:4px">${esc(f.label)}</label>`).join('')}</div></div>
     <div class="section-title">Shared across departments</div>
-    <div class="card" id="daCrossCard"><div class="small-note" style="margin-bottom:6px">A module of one department given to another, with the actions written down — e.g. Sales may view CMS.</div>
-      <div class="table-wrap"><table><thead><tr><th>Department</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
-      ${cross.map((x, i)=>`<tr><td>${esc(deptName(x.dept) || x.dept)}</td><td>${esc(daFnLabel(x.fn))}</td><td class="small-note">${esc(daColsOf(x.actions))}</td>
-        <td>${may ? `<button class="btn sm ghost" onclick="daRemoveCross(${i})">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing shared.</div></td></tr>'}
+    <div class="card" id="daCrossCard"><div class="table-wrap"><table><thead><tr><th>Department</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
+      ${cross.map((x, i)=>`<tr><td>${esc(deptName(x.dept) || x.dept)}</td><td>${esc(daFnLabel(x.fn, C))}</td><td class="small-note">${esc(colsOf(x.actions))}</td><td>${may ? `<button class="btn sm ghost" onclick="daRemoveCross(${i})">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing shared.</div></td></tr>'}
       </tbody></table></div>
-      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
-        <select id="daCrossDept">${depts.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
-        <select id="daCrossFn">${daFnOptions()}</select><span>${colChecks('daCross', ['view'])}</span>
-        <button class="btn sm" onclick="daAddCross()">Share</button></div>` : ''}</div>
-
+      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center"><select id="daCrossDept">${depts.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
+        <select id="daCrossFn">${daFnOptions('', C)}</select><span>${colChecks('daCross')}</span><button class="btn sm" onclick="daAddCross()">Share</button></div>` : ''}</div>
     <div class="section-title">Given to one person</div>
-    <div class="card" id="daGrantCard"><div class="small-note" style="margin-bottom:6px">A module somebody needs that their department does not run.</div>
-      <div class="table-wrap"><table><thead><tr><th>Person</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
-      ${grantRows.map(([mid, fid, acts])=>`<tr><td>${esc(teamName(mid))}</td><td>${esc(daFnLabel(fid))}</td><td class="small-note">${esc(daColsOf(acts))}</td>
-        <td>${may ? `<button class="btn sm ghost" onclick="daRemoveGrant('${esc(mid)}','${esc(fid)}')">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing given to anybody.</div></td></tr>'}
+    <div class="card" id="daGrantCard"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
+      ${grantRows.map(([mid, fid, acts])=>`<tr><td>${esc(teamName(mid))}</td><td>${esc(daFnLabel(fid, C))}</td><td class="small-note">${esc(colsOf(acts))}</td><td>${may ? `<button class="btn sm ghost" onclick="daRemoveGrant('${jsq(mid)}','${jsq(fid)}')">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing given to anybody.</div></td></tr>'}
       </tbody></table></div>
-      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
-        <select id="daGrantWho">${live.filter(t=>!isAdmin(t)).map(t=>`<option value="${esc(t.id)}">${esc(t.name || t.email || t.id)}</option>`).join('')}</select>
-        <select id="daGrantFn">${daFnOptions()}</select><span>${colChecks('daGrant', ['view'])}</span>
-        <button class="btn sm" onclick="daAddGrant()">Give</button></div>` : ''}</div>
-
-    <div class="section-title">Who is in which department</div>
-    <div class="card" id="daPeopleCard"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Departments</th><th>Reaches</th><th></th></tr></thead><tbody>
-      ${live.map(t=>{ const ds = DeptArch.departmentsOf(t, DB.config); const r = DeptArch.resolve(t, DB.config);
-        const reach = isAdmin(t) ? 'Everything (administrator)' : Object.keys(r.fns).length + ' modules';
-        return `<tr data-member="${esc(t.id)}"><td>${esc(t.name || t.email || t.id)}</td><td>${esc(t.role || '')}</td>
-          <td>${ds.map(d=>`<span class="badge muted">${esc(d.name)}</span>`).join(' ') || (isAdmin(t) ? '' : '<span class="badge warn">None</span>')}</td>
-          <td class="small-note">${esc(reach)}</td>
-          <td>${mayMapPeople() ? `<button class="btn sm" onclick="daEditPerson('${esc(t.id)}')">Change</button>` : ''}</td></tr>`; }).join('')}
-    </tbody></table></div></div>
-
-    <div class="section-title">Modules the firm adds</div>
-    <div class="card" id="daCustomCard"><div class="small-note" style="margin-bottom:6px">A module not built yet: it shows in its department as “Coming soon” until it is.</div>
-      ${DeptArch.customFunctions(DB.config).map(f=>`<span class="badge muted" style="margin-right:6px">${esc(f.label)}${may ? ` <a href="javascript:void 0" onclick="daRemoveCustom('${esc(f.id)}')" title="Remove">×</a>` : ''}</span>`).join('') || '<span class="small-note">None.</span>'}
-      ${may ? `<div class="row" style="gap:8px;margin-top:8px"><input type="text" id="daCustomName" placeholder="Module name" style="border:1px solid var(--line);border-radius:8px;padding:6px 10px">
-        <select id="daCustomDept">${depts.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
-        <button class="btn sm" onclick="daAddCustom()">Add</button></div>` : ''}</div>`;
+      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center"><select id="daGrantWho">${live.filter(t=>!isAdmin(t)).map(t=>`<option value="${esc(t.id)}">${esc(t.name || t.email || t.id)}</option>`).join('')}</select>
+        <select id="daGrantFn">${daFnOptions('', C)}</select><span>${colChecks('daGrant')}</span><button class="btn sm" onclick="daAddGrant()">Give</button></div>` : ''}</div>`);
 }
 async function daSetEnforce(onNow){
   if(!daMayEdit()) return;
-  if(!onNow && !confirm('Switch department-wise access off?\n\nNobody is limited by department any more; roles and scopes alone decide. Nothing is deleted, and switching it back on restores every rule.')) { render(); return; }
-  daCfg().enforce = !!onNow;
-  await daSave('Department-wise access ' + (onNow ? 'switched on' : 'switched off'), onNow ? 'on' : 'off');
+  if(!onNow && !confirm('Switch department-wise access off (once published)?\n\nNobody is limited by department any more; roles and scopes alone decide. Nothing is deleted, and switching it back on restores every rule.')){ render(); return; }
+  daEditable().enforce = !!onNow;
+  return daCommit('Department-wise access ' + (onNow ? 'switched on' : 'switched off'), onNow ? 'on' : 'off');
 }
-function daEditDept(deptId){
-  const d = deptById(deptId); if(!d || !daMayEdit()) return;
-  const fns = DeptArch.departmentFunctions(d, DB.config);
-  const rows = DeptArch.allFunctions(DB.config).map(f=>{
-    const acts = fns[f.id] || [];
-    return `<tr><td><label><input type="checkbox" class="daIn" data-fn="${esc(f.id)}" ${fns[f.id] ? 'checked' : ''}> ${esc(daFnLabel(f.id))}</label></td>
-      ${DA_COLS.map(col=>`<td style="text-align:center"><input type="checkbox" class="daAct" data-fn="${esc(f.id)}" data-col="${col[0]}" ${fns[f.id] && col[2].some(a=>acts.indexOf(a) >= 0) ? 'checked' : ''}></td>`).join('')}</tr>`;
-  }).join('');
-  openModal('Modules of ' + d.name, `<div class="small-note" style="margin-bottom:8px">Tick a module to give it to ${esc(d.name)}, and the actions it allows there.</div>
-    <div class="table-wrap" style="max-height:60vh;overflow:auto"><table><thead><tr><th>Module</th>${DA_COLS.map(c=>`<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`,
-    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="daDeptSave" onclick="daSaveDept('${esc(deptId)}')">Save</button>`);
-}
-async function daSaveDept(deptId){
-  const d = deptById(deptId); if(!d) return;
-  const map = {};
-  document.querySelectorAll('#modalBody .daIn').forEach(el=>{
-    if(!el.checked) return;
-    const fid = el.getAttribute('data-fn');
-    const cols = Array.from(document.querySelectorAll('#modalBody .daAct[data-fn="' + fid + '"]')).filter(x=>x.checked).map(x=>x.getAttribute('data-col'));
-    map[fid] = daActsFromCols(cols.length ? cols : ['view']);
-  });
-  const c = daCfg(); c.map = c.map || {}; c.map[deptId] = map;
-  closeModal();
-  await daSave('Department modules changed', d.name + ': ' + Object.keys(map).map(daFnLabel).join(', '));
-}
-async function daResetDept(deptId){
-  const c = daCfg(); if(!c.map || !c.map[deptId]) return;
-  if(!confirm('Put ' + deptName(deptId) + ' back to the modules the Work Track sheet gives it?')) return;
-  delete c.map[deptId];
-  await daSave('Department modules back to the sheet', deptName(deptId));
-}
-function daEditCommon(){
-  const common = DeptArch.commonFunctions(DB.config);
-  openModal('Common for all', `<div style="max-height:60vh;overflow:auto">${DeptArch.allFunctions(DB.config).map(f=>`<div><label><input type="checkbox" class="daCommon" data-fn="${esc(f.id)}" ${common.indexOf(f.id) >= 0 ? 'checked' : ''}> ${esc(daFnLabel(f.id))}</label></div>`).join('')}</div>`,
-    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="daSaveCommon()">Save</button>`);
-}
-async function daSaveCommon(){
-  daCfg().common = Array.from(document.querySelectorAll('#modalBody .daCommon')).filter(x=>x.checked).map(x=>x.getAttribute('data-fn'));
-  closeModal();
-  await daSave('Common modules changed', daCfg().common.map(daFnLabel).join(', '));
-}
-function daColsPicked(pre){ return DA_COLS.filter(c=>{ const el = document.getElementById(pre + '_' + c[0]); return el && el.checked; }).map(c=>c[0]); }
+function daColsPicked(pre){ return DeptArch.PERM_COLS.filter(c=>{ const el = document.getElementById(pre + '_' + c[0]); return el && el.checked; }); }
 async function daAddCross(){
   const dept = (document.getElementById('daCrossDept') || {}).value, fn = (document.getElementById('daCrossFn') || {}).value;
   const cols = daColsPicked('daCross');
-  if(!dept || !fn || !cols.length){ alert('Pick a department, a module and at least one action.'); return; }
-  const c = daCfg(); c.cross = (Array.isArray(c.cross) ? c.cross : []).filter(x=>!(x.dept === dept && x.fn === fn));
-  c.cross.push({dept, fn, actions: daActsFromCols(cols)});
-  await daSave('Module shared with a department', daFnLabel(fn) + ' → ' + deptName(dept) + ' (' + cols.join(', ') + ')');
+  if(!dept || !fn || !cols.length){ alert('Pick a department, a module and at least one permission.'); return; }
+  const w = daEditable(); w.cross = (Array.isArray(w.cross) ? w.cross : []).filter(x=>!(x.dept === dept && x.fn === fn));
+  w.cross.push({dept, fn, actions: [].concat(...cols.map(c=>c[2]))});
+  return daCommit('Module shared with a department', daFnLabel(fn) + ' → ' + deptName(dept) + ' (' + cols.map(c=>c[1]).join(', ') + ')');
 }
 async function daRemoveCross(i){
-  const c = daCfg(); const x = (c.cross || [])[i]; if(!x) return;
-  c.cross.splice(i, 1);
-  await daSave('Shared module removed', daFnLabel(x.fn) + ' → ' + deptName(x.dept));
+  const w = daEditable(), x = (w.cross || [])[i]; if(!x) return;
+  w.cross.splice(i, 1);
+  return daCommit('Shared module removed', daFnLabel(x.fn) + ' → ' + deptName(x.dept));
 }
 async function daAddGrant(){
   const who = (document.getElementById('daGrantWho') || {}).value, fn = (document.getElementById('daGrantFn') || {}).value;
   const cols = daColsPicked('daGrant');
-  if(!who || !fn || !cols.length){ alert('Pick a person, a module and at least one action.'); return; }
-  const c = daCfg(); c.userGrants = c.userGrants || {}; c.userGrants[who] = c.userGrants[who] || {};
-  c.userGrants[who][fn] = daActsFromCols(cols);
-  await daSave('Module given to a person', daFnLabel(fn) + ' → ' + teamName(who) + ' (' + cols.join(', ') + ')');
+  if(!who || !fn || !cols.length){ alert('Pick a person, a module and at least one permission.'); return; }
+  const w = daEditable(); w.userGrants = w.userGrants || {}; w.userGrants[who] = w.userGrants[who] || {};
+  w.userGrants[who][fn] = [].concat(...cols.map(c=>c[2]));
+  return daCommit('Module given to a person', daFnLabel(fn) + ' → ' + teamName(who) + ' (' + cols.map(c=>c[1]).join(', ') + ')');
 }
 async function daRemoveGrant(who, fn){
-  const c = daCfg(); if(!c.userGrants || !c.userGrants[who]) return;
-  delete c.userGrants[who][fn];
-  if(!Object.keys(c.userGrants[who]).length) delete c.userGrants[who];
-  await daSave('Module taken back from a person', daFnLabel(fn) + ' — ' + teamName(who));
+  const w = daEditable(); if(!w.userGrants || !w.userGrants[who]) return;
+  delete w.userGrants[who][fn];
+  if(!Object.keys(w.userGrants[who]).length) delete w.userGrants[who];
+  return daCommit('Module taken back from a person', daFnLabel(fn) + ' — ' + teamName(who));
+}
+
+/* ---------- People (saved at once: who somebody is, not the configuration) ---------- */
+function renderSettingsDeptPeople(){
+  if(typeof DeptArch === 'undefined') return '';
+  const C = DB.config;
+  const live = (DB.team || []).filter(t=>isMemberActive(t) && !t.partnerPobId && !t.partnerTeamOf);
+  const none = live.filter(t=>!isAdmin(t) && !DeptArch.departmentsOf(t, C).length);
+  return daPage('People', 'Who is in which department. Saved straight away (it is who somebody is, not the configuration). One person may be in several departments; the first is their primary one.' + (none.length ? ` <b>${none.length}</b> active ${none.length === 1 ? 'person is' : 'people are'} in no department and reach only the common modules.` : ''),
+    `<div class="card" id="daPeopleCard"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Departments</th><th>Reaches (live)</th><th></th></tr></thead><tbody>
+      ${live.map(t=>{ const ds = DeptArch.departmentsOf(t, C); const r = DeptArch.resolve(t, C);
+        return `<tr data-member="${esc(t.id)}"><td>${esc(t.name || t.email || t.id)}</td><td>${esc(t.role || '')}</td>
+          <td>${ds.map(d=>`<span class="badge muted">${esc(d.name)}</span>`).join(' ') || (isAdmin(t) ? '' : '<span class="badge warn">None</span>')}</td>
+          <td class="small-note">${isAdmin(t) ? 'Everything (administrator)' : Object.keys(r.fns).length + ' modules'}</td>
+          <td>${mayMapPeople() ? `<button class="btn sm" onclick="daEditPerson('${jsq(t.id)}')">Change</button>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></div>`);
 }
 function daEditPerson(id){
   const t = (DB.team || []).find(x=>x && x.id === id); if(!t || !mayMapPeople()) return;
   const mine = userDepartments(t);
   openModal('Departments — ' + (t.name || t.email || ''), deptActive().map(d=>`<div><label><input type="checkbox" class="daPersonDept" data-dept="${esc(d.id)}" ${mine.indexOf(d.id) >= 0 ? 'checked' : ''}> ${esc(d.name)}</label></div>`).join('')
     + '<div class="small-note" style="margin-top:8px">The first one ticked is their primary department.</div>',
-    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="daPersonSave" onclick="daSavePerson('${esc(id)}')">Save</button>`);
+    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="daPersonSave" onclick="daSavePerson('${jsq(id)}')">Save</button>`);
 }
 async function daSavePerson(id){
   const t = (DB.team || []).find(x=>x && x.id === id); if(!t) return;
@@ -103250,27 +103802,30 @@ async function daSavePerson(id){
   try { await logAudit('Team', t.id, 'Departments changed', [{field: 'Departments', oldValue: before, newValue: userDepartmentNames(t).join(', ')}]); } catch(e){}
   render();
 }
-async function daAddCustom(){
-  const name = String((document.getElementById('daCustomName') || {}).value || '').trim();
-  const dept = (document.getElementById('daCustomDept') || {}).value;
-  if(!name){ alert('Type the module\'s name.'); return; }
-  const c = daCfg(); c.custom = Array.isArray(c.custom) ? c.custom : [];
-  const id = 'x_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);
-  if(c.custom.some(f=>f.id === id) || DeptArch.fnById(id)){ alert('There is a module of that name already.'); return; }
-  c.custom.push({id, label: name});
-  if(dept){ const d = deptById(dept); c.map = c.map || {};
-    if(!c.map[dept]){ c.map[dept] = DeptArch.departmentFunctions(d, Object.assign({}, DB.config, {deptArch: Object.assign({}, c, {map: {}})})); }
-    c.map[dept][id] = DeptArch.ACTIONS.slice(); }
-  await daSave('Module added (coming soon)', name + (dept ? ' — ' + deptName(dept) : ''));
+
+/* ---------- History ---------- */
+function renderSettingsDeptHistory(){
+  if(typeof DeptArch === 'undefined') return '';
+  if(window._daHistory === undefined || window._daHistory === null){
+    window._daHistory = 'loading';
+    sget('deptArchHistory', []).then(v=>{ window._daHistory = Array.isArray(v) ? v : []; render(); }).catch(()=>{ window._daHistory = []; render(); });
+  }
+  const list = Array.isArray(window._daHistory) ? window._daHistory : [];
+  const pub = daPub();
+  return daPage('History', 'Every version that was published, newest first. Restore puts a version into the draft, to look at and publish again. Every change, draft or published, is also in the audit log.',
+    `<div class="card"><div class="row" style="gap:8px;margin-bottom:8px"><button class="btn sm" onclick="navigate('settings','settingsaudit')">Open the settings audit log</button></div>
+      <div class="table-wrap"><table id="daHistTable"><thead><tr><th>Version</th><th>Published</th><th>By</th><th>Replaced</th><th></th></tr></thead><tbody>
+      <tr><td><b>${pub.version || 'start'}</b> <span class="badge ok">live</span></td><td>${pub.publishedAt ? esc(fmtDate(pub.publishedAt)) : '—'}</td><td>${pub.publishedBy ? esc(teamName(pub.publishedBy)) : '—'}</td><td>—</td><td></td></tr>
+      ${window._daHistory === 'loading' ? '<tr><td colspan="5"><div class="empty">Loading…</div></td></tr>' : list.map((h, i)=>`<tr><td>${esc(String(h.version || 'start'))}</td><td>${h.at ? esc(fmtDate(h.at)) : '—'}</td><td>${h.by ? esc(teamName(h.by)) : '—'}</td><td>${h.replacedAt ? esc(fmtDate(h.replacedAt)) : '—'}</td>
+        <td>${daMayEdit() ? `<button class="btn sm" onclick="daRestore(${i})">Restore into the draft</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div></div>`);
 }
-async function daRemoveCustom(id){
-  const c = daCfg(); const f = (c.custom || []).find(x=>x.id === id); if(!f) return;
-  if(!confirm('Remove “' + f.label + '” from the department map? It was not built yet, so nothing is lost.')) return;
-  c.custom = c.custom.filter(x=>x.id !== id);
-  Object.keys(c.map || {}).forEach(d=>{ delete c.map[d][id]; });
-  (c.cross = (c.cross || []).filter(x=>x.fn !== id));
-  Object.keys(c.userGrants || {}).forEach(m=>{ delete c.userGrants[m][id]; });
-  await daSave('Module removed from the map', f.label);
+async function daRestore(i){
+  const h = Array.isArray(window._daHistory) ? window._daHistory[i] : null; if(!h || !h.config) return;
+  if(!confirm('Put version ' + (h.version || 'start') + ' into the draft? Nothing changes for anybody until you publish.')) return;
+  DB.config.deptArchDraft = daClone(h.config);
+  DB.config.deptArchDraft.v = 2;
+  return daCommit('Version restored into the draft', String(h.version || 'start'));
 }
 function renderSettingsDepartments(){
   const may = mayMapPeople();
@@ -103282,7 +103837,7 @@ function renderSettingsDepartments(){
     <p style="color:var(--muted);font-size:13px;margin-top:0">The list every account picks from. One person may
       be in more than one — somebody who splits their week between Sales and Operations is in both, on one
       account, not two. Since 08-12-2026 the firm runs by function: a department decides which modules somebody
-      reaches (Setup › User &amp; Access Management › Department Architecture). It never grants more than their
+      reaches (Setup › Department &amp; Module Management). It never grants more than their
       role allows.</p>
     ${may ? `<div class="row" style="margin:0 0 14px;gap:8px">
       <input type="text" id="newDeptName" placeholder="New department name"

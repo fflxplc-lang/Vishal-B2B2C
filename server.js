@@ -2971,10 +2971,34 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
   // (skill-center-server.js), never by a page — only an admin may correct one.
   if (req.params.key === 'sdcResults' && !((signedInUser(req) || {}).role === 'admin'))
     return res.status(403).json({ error: 'Assignment results are recorded by BOSS when an assignment is submitted.', refused: true });
+  /* The published versions of the department configuration: kept by whoever may publish it. */
+  if (req.params.key === 'deptArchHistory') {
+    const u = signedInUser(req), pr = u && access.principal(u);
+    if (u && !(u.role === 'admin' || (pr && pr.member && (pr.member.role === 'Admin' || (pr.member.adminFlags || {}).managePermissions))))
+      return res.status(403).json({ error: 'Only an administrator or somebody with Manage Permissions keeps the configuration history.', refused: true });
+  }
   let { value } = req.body || {};
   let patch = (req.body || {}).patch;
   /* every save keeps to one name per branch */
   if (req.params.key === 'config') {
+    /* THE DEPARTMENT & MODULE CONFIGURATION (dept-arch.js) decides who reaches what, so only an
+       administrator, or somebody given Manage Permissions, may change it. Anybody else's save of the
+       settings goes through without it: what is on file for it stays. */
+    {
+      const u = signedInUser(req), pr = access.principal(u);
+      const mayArch = !!(u && (u.role === 'admin' || (pr && pr.member && (pr.member.role === 'Admin' || (pr.member.adminFlags || {}).managePermissions))));
+      const ARCH = ['deptArch', 'deptArchDraft'];
+      if (!mayArch && u) {
+        if (patch && patch.kind === 'obj') {
+          ARCH.forEach((k) => { if (patch.set) delete patch.set[k]; });
+          if (Array.isArray(patch.unset)) patch.unset = patch.unset.filter((k) => ARCH.indexOf(k) < 0);
+        }
+        if (typeof value === 'string') {
+          const c = parseOr(value, null), was = parseOr(store.config || '{}', {}) || {};
+          if (c && typeof c === 'object') { ARCH.forEach((k) => { if (k in was) c[k] = was[k]; else delete c[k]; }); value = JSON.stringify(c); }
+        }
+      }
+    }
     if (patch && patch.kind === 'obj' && patch.set && Array.isArray(patch.set.branches)) patch.set.branches = canonBranchList(patch.set.branches);
     if (typeof value === 'string') { const c = parseOr(value, null); if (c && Array.isArray(c.branches)) { c.branches = canonBranchList(c.branches); value = JSON.stringify(c); } }
   } else if (!BRANCH_SKIP.test(req.params.key)) {

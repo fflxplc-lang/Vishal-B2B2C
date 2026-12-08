@@ -49,30 +49,55 @@ These people are outside the department rules:
 - **Partners and their staff**, who keep following their partner level
 - **Everybody**, while the switch is off
 
-**Staff in no department reach only the common modules.** The firm decided this on 8 Dec 2026. Setup › Department Architecture lists everyone in that position.
+**Staff in no department reach only the common modules.** The firm decided this on 8 Dec 2026. Setup › Department & Module Management › Department People lists everyone in that position.
 
-## Setup › User & Access Management › Department Architecture
+## Setup › Department & Module Management (9 Dec 2026)
 
-This screen needs Manage Permissions (administrators always have it). Every change is audited.
+A Setup group of its own. Every screen in it needs Manage Permissions (administrators always have it). The server refuses anybody else's change: the department configuration is dropped from their settings saves, and they cannot write the history.
 
-- **On / off switch.** It is on by default. Turning it off puts everything back to roles and scopes alone, and deletes nothing.
-- **Departments and their modules.** A department of the firm's own (Setup › Departments) runs the sheet's modules for its kind, matched by name: "IT" is Technology, "Accounts" is Finance. An administrator can give it any modules, with the actions allowed on each, and put it back to the sheet later.
-- **Common for all.** Which modules everybody reaches.
-- **Shared across departments.** A module given to another department with the actions written down, e.g. Sales may view CMS.
-- **Given to one person.** A module somebody needs that their department does not run.
-- **Who is in which department.** Each person's departments, how much they reach, and a Change button.
-- **Modules the firm adds.** A planned module, by name, under a department. It shows as Coming soon until it is built.
+| Tab | What it does |
+|---|---|
+| **Arrangement** | A drag-and-drop board with one column per department and a module library. Departments can be reordered (this is the side-menu order). Modules can be dragged between departments to move them (hold Ctrl or Alt to copy), dragged in from the library to add them, reordered inside a department, switched off for one department (⏻), or taken away (×). Open a module's submodules to reorder them. Below the board: the side menu's sections. They can be reordered, renamed and hidden, and you can add sections of your own and drop modules into them. ▲ ▼ ◀ ▶ buttons do the same on touch screens. |
+| **Modules** | Every module and the screens (submodules) inside it. Create a module, rename it, change its icon, mark it *Coming soon*, and drag screens in or out. Only a module you created can be deleted. Screens in no module are listed. |
+| **Permissions** | Pick a department. Rows: the whole department, then each module, then each submodule. Columns: View, Create, Edit, Delete, Approve, Export (with Download), Import (with Upload), Manage (Assign, Reassign, Change stage, Change status, Bulk update). "Show every feature" switches to the 14 single actions. A submodule can be switched off for one department or given narrower permissions; "↺ as module" puts it back. |
+| **Module-wise Mapping** | Every module against every department, plus Common. One module can serve several departments. |
+| **Sharing & Common** | The on/off switch, the common modules, a module shared with another department, and a module given to one person. Each comes with its permissions. |
+| **Department People** | Who is in which department, and how many modules each person reaches. Saved immediately, because this records who somebody is rather than the configuration. |
+| **Configuration History** | Every published version. Any of them can be restored into the draft. Includes a link to the audit log. |
 
-Everything is stored in `config.deptArch`: `{enforce, map, common, cross, userGrants, custom}`.
+**Draft, then publish.** Every change is saved as a draft (`config.deptArchDraft`) and changes nobody's menu or access. The banner at the top shows:
+
+- **Publish:** lists what changes, then makes the draft live (`config.deptArch`, version +1). Everybody's menu redraws, and the server enforces the new configuration from that moment, including on direct URLs and API calls. The version it replaces is kept in the `deptArchHistory` store, which holds 30 versions.
+- **Discard draft:** throws the draft away.
+- **Reset to the sheet:** starts a draft from the Work Track sheet.
+
+Every draft change and every publish goes into the audit log. Records are never touched.
+
+## The configuration (`config.deptArch`, version 2)
+
+```
+{ v: 2, version, publishedAt, publishedBy, enforce,
+  modules:   [{id, label, full, icon, views:[screen...], setup:[...], status:'live'|'planned', custom}],
+  map:       {deptId: {moduleId: {actions:[...], off:true|false, subs:{screen: false | [actions]}}}},
+  order:     {deptId: [moduleId...]},     deptOrder: [deptId...],
+  common:    [moduleId...],  cross: [{dept, fn, actions}],  userGrants: {memberId: {moduleId: [actions]}},
+  sections:  [{id, kind:'departments'|'common'|'hr'|'payouts'|'custom', label, icon, hidden, fns}] }
+```
+
+Nothing about which department runs what is in the code. `public/dept-arch.js` only holds the Work Track sheet as the starting point and the reset target, plus which stores belong to which screens. The page and the server both read the configuration through that file.
+
+**Safe migration.** The first time an administrator's page loads after this update, the configuration is written down as version 1. It is exactly what the first version was applying: the departments the firm had mapped, the sheet's modules for the rest, the switch, sharing, grants and the common list. Nobody's menu or access changes by migrating. Before migration, a department with no entry falls back to the sheet. After migration, only the configuration decides, so a department added later starts with no modules until it is given some.
+
+**Backward compatible.** The department configuration is a ceiling on top of roles, permissions, scopes and partner levels L1–L7. It never grants anything a person's role does not. Administrators and partners are outside it, as before.
 
 ## On the page
 
-- **The rail.** A department group comes first. It lists the person's functions, with planned ones marked *Soon*, and the Department Report. An administrator sees every department instead. The other groups stay as they were, but show only the modules a person's functions open.
-- **Department Report** (common for all). Each department's people and modules, with each person's open DST tasks, DBT entries and amount this month, and DJT entries this month. Each person sees their own department(s); an administrator sees all of them, plus anyone in no department.
-- **A module's page** (`deptfn`). What the module is, the department(s) that run it, its screens and Setup screens, and what the person may do in it and why.
+- **The side menu.** Dashboard first. Then each of the person's departments, in the configured order. Inside each department are its modules, and inside each module its submodules. A module with one screen opens directly; a planned module shows *Soon*. Modules shared with the person sit under "Shared with me". Only the **Common** section (DST, DBT, DJT, DWT, the Department Report, the learning library) and **HR** sit outside the departments, plus **Payouts** for the payout team. An administrator sees every department.
+- **Department Report** (common for all). Each department's people and modules, with each person's open DST tasks, DBT entries and amount this month, and DJT entries this month.
+- **A module's page** (`deptfn`). What the module is, the department(s) that run it, its screens, and what the person may do in it and why.
 
 ## Rollout notes
 
 - The first time an administrator's page loads, the sheet's departments that the firm does not already have are added, active and empty: Marketing, Legal & Compliance, Research, HR, Finance and Partner. "IT" already counts as Technology. No department is renamed, retired or removed, and nobody is moved.
-- **Before or right after deploying, put each person in their department(s)** (Setup › Department Architecture › Who is in which department). Until then, anybody in no department, or in a department the sheet does not name (for example "Admin"), reaches only the common modules. To roll out gradually, switch department-wise access off first, file everybody, then switch it on.
+- **Before or right after deploying, put each person in their department(s)** (Setup › Department & Module Management › Department People). Until then, anybody in no department, or in a department the sheet does not name (for example "Admin"), reaches only the common modules. To roll out gradually, switch department-wise access off first, file everybody, then switch it on.
 - The existing test suites turn the switch off at sign-in, because they create colleagues with no department. `tests/suites/dept-arch.js` tests it switched on.

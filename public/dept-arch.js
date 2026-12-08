@@ -1,10 +1,24 @@
-/* DEPARTMENT-WISE (FUNCTION-WISE) ARCHITECTURE — one registry, read by the
-   page and by the server (access.js require()s this same file), so the two
-   can never disagree about who may reach what.
+/* DEPARTMENT-WISE (FUNCTION-WISE) ARCHITECTURE — read by the page and by the
+   server (access.js require()s this same file), so the two can never disagree
+   about who may reach what.
 
-   The firm's own sheet (Work Track, 08-12-2026) names the departments and
-   the modules ("functions") each one runs:
+   WHAT IS CODE AND WHAT IS CONFIGURATION (09-12-2026)
+   - Code knows only what a screen IS: its id, the permission module can() asks
+     about on it, and the stores its records live in (SCREENS). A new screen is
+     new code anyway.
+   - Everything about how the firm is organised is configuration, stored in
+     config.deptArch and edited in Setup › Department & Module Management:
+     the modules (a module is a named group of screens — its submodules), which
+     department runs which module, the actions allowed at department, module,
+     submodule and feature level, the order of departments, modules and
+     submodules, the sections of the side menu, the common modules, what is
+     shared across departments or given to one person, and the on/off switch.
+   - The firm's Work Track sheet (08-12-2026) is only the STARTING POINT: the
+     first time an administrator opens BOSS it is written into the
+     configuration (migrate()), and from then on the configuration alone
+     decides. Reset in Setup puts the sheet back.
 
+   The sheet:
      Operations          CMS · Project Tracker · QMS
      Sales               LMS · RMS
      Marketing           Campaign · Webinar · Social Media
@@ -21,29 +35,29 @@
      Common for all      DST · DBT · DJT · DWT · Report (Department Wise)
      Partner             Partner Module · Client Related module
 
-   HOW IT IS USED
-   - A FUNCTION is a unit of the business. It names the screens (views) it
-     is made of, the permission modules can() asks about, and the stores
-     its records live in. A function the firm has not been built yet is
-     `planned`: it shows in its department as "Coming soon" and opens
-     nothing.
-   - A DEPARTMENT holds functions, each with the actions it allows (view,
-     create, edit, delete, approve…). Somebody in several departments gets
-     the union.
-   - The department is a CEILING, not a grant. What a person may do inside a
-     function still comes from their role and their own permissions; the
-     department decides which functions they reach at all, and the most any
-     action in them can be. Administrators are never limited by it.
-   - Common functions are everybody's. Staff with no department reach only
-     those (the firm's decision, 08-12-2026).
-   - Cross-department access gives a department (or one person) a function
-     of another department, with the actions written down — e.g. Sales may
-     view CMS. Records outside a person's functions are otherwise visible
-     only where they are linked to work the person can see (a client named
-     on their review, a lead on their task).
+   HOW ACCESS WORKS
+   - The department is a CEILING, not a grant. A person's role and permissions
+     still decide what they may do; the department decides which modules and
+     submodules they reach at all, and the most any action in them can be.
+     Administrators are never limited by it; partners follow their level.
+   - Somebody in several departments gets the union. Common modules are
+     everybody's; staff with no department reach only those.
+   - Records of a module outside a person's reach are visible only where they
+     are linked to the person's own work (the client on their review).
 
-   Everything here is a default. Setup › Department Architecture writes the
-   firm's own map to config.deptArch, which this file reads first. */
+   CONFIG SHAPE (config.deptArch, v: 2)
+     enforce     on unless false
+     modules     [{id, label, full, icon, views:[screen ids, in order], setup:[Setup tabs], status:'live'|'planned'}]
+     map         {deptId: {moduleId: true | [actions] | {actions:[...], off:bool, subs:{screen: false | [actions]}}}}
+     order       {deptId: [moduleIds]}            the module sequence in that department
+     deptOrder   [deptIds]                        the department sequence in the side menu
+     common      [moduleIds]
+     cross       [{dept, fn, actions}]
+     userGrants  {memberId: {moduleId: true | [actions]}}
+     sections    [{id, kind:'departments'|'common'|'hr'|'payouts'|'custom', label, icon, fns:[moduleIds] (custom), hidden}]
+   Before migration (no `v`), a department with nothing in `map` runs the sheet's
+   modules for its kind, so a server started before any administrator has opened
+   the page behaves exactly as the sheet says. */
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -56,36 +70,56 @@
   /* What a write to a store needs: an add needs create, a removal delete, any
      other change one of these. */
   const CHANGE_ACTIONS = ['edit', 'assign', 'reassign', 'changeStage', 'changeStatus', 'bulkUpdate', 'approve', 'upload', 'import'];
+  /* The permissions Setup shows, and the features each is made of (the feature
+     level is the single action). */
+  const PERM_COLS = [
+    ['view', 'View', ['view']], ['create', 'Create', ['create']], ['edit', 'Edit', ['edit']], ['delete', 'Delete', ['delete']],
+    ['approve', 'Approve', ['approve']], ['export', 'Export', ['export', 'download']], ['import', 'Import', ['import', 'upload']],
+    ['manage', 'Manage', ['assign', 'reassign', 'changeStage', 'changeStatus', 'bulkUpdate']]];
+  const FEATURE_LABELS = { view: 'View', create: 'Create', edit: 'Edit', delete: 'Delete', import: 'Import', export: 'Export',
+    download: 'Download', upload: 'Upload', approve: 'Approve', assign: 'Assign', reassign: 'Reassign',
+    changeStage: 'Change stage', changeStatus: 'Change status', bulkUpdate: 'Bulk update' };
 
-  /* views     screens this function is made of ('@blueprint' = every blueprint sub-module)
-     perm      the permission modules can() is asked with for it
-     stores    stores that are this function's alone: closed to anybody outside it
-     shared    stores this function owns but others' work touches: outside it, only
-               the records linked to a person's own work are visible
-     setup     Setup tabs that belong to it (listed on its page; Setup itself stays
-               capability-controlled)
-     status    'live' | 'planned' */
-  const FUNCTIONS = [
+  /* WHAT A SCREEN IS. perm: the permission module can() is asked with on it.
+     shared: stores whose records others' work touches (outside the module, only
+     the records linked to a person's own work are visible). closed: stores that
+     are the module's alone (closed to anybody outside it). A screen not listed
+     here has neither. */
+  const SCREENS = {
+    cms: { perm: 'CMS', shared: ['clients'] },
+    lms: { perm: 'LMS', shared: ['leads'] },
+    lng: { perm: 'LMS', shared: ['leads'] },
+    rms: { perm: 'RMS', shared: ['reviews'] },
+    projects: { perm: 'Projects', shared: ['projects', 'projectTasks', 'projectClients'] },
+    queries: { perm: 'Queries', shared: ['queries', 'queryReplies'] },
+    campaigns: { perm: 'Campaigns', closed: ['campaigns', 'campaignRecipients', 'creatives'] },
+    partners: { perm: 'Partners' },
+    recommendations: { perm: 'Recommendations' },
+    transactions: { perm: 'Transactions' },
+    meetings: { perm: 'Meetings' },
+    calls: { perm: 'Calls' },
+    dst: { perm: 'DST' },
+    business: { perm: 'Business' },
+    pqs: { perm: 'PQS' },
+  };
+
+  /* The sheet's modules, as the first configuration. '@blueprint' stands for
+     every blueprint sub-module, however many are registered. */
+  const DEFAULT_MODULES = [
     // Operations
     { id: 'cms', label: 'CMS', full: 'Client Management System', icon: '👥',
       views: ['cms', 'portfolio', 'iseqforms', 'cifforms', 'ctforms', 'profileforms', 'inslife', 'inshealth', 'insgeneral',
-        'recommendations', 'transactions', 'meetings', 'calls'],
-      perm: ['CMS', 'Recommendations', 'Transactions', 'Meetings', 'Calls'], shared: ['clients'] },
-    { id: 'projects', label: 'Project Tracker', full: 'Projects Tracker', icon: '📁', views: ['projects'], perm: ['Projects'],
-      shared: ['projects', 'projectTasks', 'projectClients'] },
-    { id: 'qms', label: 'QMS', full: 'Query Management System', icon: '❓', views: ['queries'], perm: ['Queries'],
-      shared: ['queries', 'queryReplies'] },
+        'recommendations', 'transactions', 'meetings', 'calls'] },
+    { id: 'projects', label: 'Project Tracker', full: 'Projects Tracker', icon: '📁', views: ['projects'] },
+    { id: 'qms', label: 'QMS', full: 'Query Management System', icon: '❓', views: ['queries'] },
     // Sales
-    { id: 'lms', label: 'LMS', full: 'Lead Management System', icon: '🎯', views: ['lms', 'lng', 'fqtests', 'webfq', 'meetings', 'calls'],
-      perm: ['LMS', 'Meetings', 'Calls'], shared: ['leads'] },
+    { id: 'lms', label: 'LMS', full: 'Lead Management System', icon: '🎯', views: ['lms', 'lng', 'fqtests', 'webfq', 'meetings', 'calls'] },
+    /* An RM raises the allocation and its orders from the review, so Execution Tracker and the
+       Transaction Tracker are RMS's as much as CMS's. */
     { id: 'rms', label: 'RMS', full: 'Review Management System', icon: '🔁',
-      /* An RM raises the allocation and its orders from the review, so Execution Tracker and the
-         Transaction Tracker are RMS's as much as CMS's. */
-      views: ['rms', 'arc', 'portfolio', 'mailbox', 'planforms', '@blueprint', 'meetings', 'calls', 'recommendations', 'transactions'],
-      perm: ['RMS', 'Meetings', 'Calls', 'Recommendations', 'Transactions'], shared: ['reviews'] },
+      views: ['rms', 'arc', 'portfolio', 'mailbox', 'planforms', '@blueprint', 'meetings', 'calls', 'recommendations', 'transactions'] },
     // Marketing
-    { id: 'campaign', label: 'Campaign', full: 'Campaigns & Marketing', icon: '📣', views: ['campaigns', 'partners'],
-      perm: ['Campaigns', 'Partners'], stores: ['campaigns', 'campaignRecipients', 'creatives'] },
+    { id: 'campaign', label: 'Campaign', full: 'Campaigns & Marketing', icon: '📣', views: ['campaigns', 'partners'] },
     { id: 'webinar', label: 'Webinar', icon: '🎥', status: 'planned' },
     { id: 'socialmedia', label: 'Social Media', icon: '📱', status: 'planned' },
     // Legal & Compliance
@@ -123,29 +157,29 @@
     { id: 'fincompliance', label: 'Finance Related Compliance', icon: '✅', status: 'planned' },
     { id: 'subscriptions', label: 'All Subscriptions (Platforms)', icon: '🔁', status: 'planned' },
     { id: 'reimbursement', label: 'Reimbursement System', icon: '💳', status: 'planned' },
-    /* Not on the sheet, but a finance module the firm already runs: mutual fund brokerage and partner
-       payouts (payout/). Its screens keep their own access (the payout team; everybody's own earnings). */
+    /* Not on the sheet, but a finance module the firm already runs: brokerage and partner payouts. */
     { id: 'payouts', label: 'Payouts', full: 'Brokerage & Payouts', icon: '💰',
       views: ['pydash', 'pyimports', 'pyclients', 'pyreports', 'pyrates', 'pypartner', 'pyledger', 'pyaudit', 'pysettings'] },
     // Technology
     { id: 'ticketing', label: 'Ticketing System', icon: '🎫', status: 'planned' },
     // Common for all
-    { id: 'dst', label: 'DST', full: 'Daily Service Tracker', icon: '🧰', views: ['dst'], perm: ['DST'] },
-    { id: 'dbt', label: 'DBT', full: 'Daily Business Tracker', icon: '💼', views: ['business'], perm: ['Business'] },
+    { id: 'dst', label: 'DST', full: 'Daily Service Tracker', icon: '🧰', views: ['dst'] },
+    { id: 'dbt', label: 'DBT', full: 'Daily Business Tracker', icon: '💼', views: ['business'] },
     { id: 'djt', label: 'DJT', full: 'Daily Job Tracker', icon: '🗒️', views: ['djt'] },
     { id: 'dwt', label: 'DWT', full: 'Daily Working Tracker', icon: '⏱️', views: ['dwt'] },
     { id: 'deptreport', label: 'Report (Department Wise)', full: 'Department Report', icon: '🏬', views: ['deptreport'] },
     // Partner
     { id: 'partnermod', label: 'Partner Module', full: 'Partner Journey', icon: '🤝',
-      views: ['mypj', 'myteam', 'pps', 'pms', 'png', 'pob', 'pqs', 'ppo', 'ppf', 'ptprofile'], perm: ['PQS'] },
+      views: ['mypj', 'myteam', 'pps', 'pms', 'png', 'pob', 'pqs', 'ppo', 'ppf', 'ptprofile'] },
     { id: 'clientrel', label: 'Client Related module', full: 'Clients, reviews and portfolios', icon: '🧑‍🤝‍🧑',
-      views: ['cms', 'rms', 'portfolio', 'lms'], perm: ['CMS', 'RMS', 'LMS'], shared: ['clients', 'reviews', 'leads'] },
+      views: ['cms', 'rms', 'portfolio', 'lms'] },
   ];
+  const FUNCTIONS = DEFAULT_MODULES;   // the name the rest of BOSS has used
   const COMMON = ['dst', 'dbt', 'djt', 'dwt', 'deptreport'];
 
   /* The sheet's departments. `match` finds the firm's own department of the same
      kind in Setup › Departments, however it is spelled there ("IT" is Technology,
-     "Accounts" is Finance), so people already filed under one keep it. */
+     "Accounts" is Finance). */
   const DEPARTMENTS = [
     { key: 'operations', name: 'Operations', icon: '🛠️', match: ['operations', 'operation', 'ops', 'sale operations'], functions: ['cms', 'projects', 'qms'] },
     { key: 'sales', name: 'Sales', icon: '🎯', match: ['sales', 'sale'], functions: ['lms', 'rms'] },
@@ -162,101 +196,135 @@
     { key: 'partner', name: 'Partner', icon: '🤝', match: ['partner', 'partners'], functions: ['partnermod', 'clientrel'] },
   ];
 
-  /* Screens that are everybody's own whatever their department: their attendance,
-     their incentive and appraisal (HR's own rules decide what each shows), the
-     course library and Upskill, payouts (everybody's own earnings; payout/ decides
-     the rest), and pages that belong to no business function at all. */
-  /* Learning is for everybody (01-12-2026): the library, Upskill and one's own Learning Analytics. */
+  /* The side menu's sections, in order, as they start. Departments hold every
+     module a person's departments run, each with its submodules inside; Common
+     (with the learning library) and HR stay outside, as the firm asked. */
+  const DEFAULT_SECTIONS = [
+    { id: 'departments', kind: 'departments', label: 'Departments', icon: '🏬' },
+    { id: 'common', kind: 'common', label: 'Common', icon: '🧰' },
+    { id: 'hr', kind: 'hr', label: 'HR', icon: '🧑‍💼' },
+    { id: 'payouts', kind: 'payouts', label: 'Payouts', icon: '💰' },
+  ];
+  /* Everybody's whatever their department: their attendance, incentive and appraisal
+     (HR's own rules decide what each shows), the learning library, payouts (their own
+     earnings; payout/ decides the rest), and pages that are no business function. */
   const PERSONAL_VIEWS = ['dashboard', 'profile', 'settings', 'approvals', 'deleterequests', 'skills', 'upskill', 'sdcanalytics',
     'hrattendance', 'hrincentive', 'hrappraisal', 'recyclebin', 'import', 'deptfn', 'calendar',
     'pydash', 'pyimports', 'pyclients', 'pyreports', 'pyrates', 'pypartner', 'pyledger', 'pyaudit', 'pysettings'];
+  const LEARNING_VIEWS = ['skills', 'upskill', 'sdcanalytics'];
 
   const norm = (x) => String(x || '').toLowerCase().replace(/&/g, ' ').replace(/\bdept\b|\bdepartment\b/g, ' ')
     .replace(/[^a-z]+/g, ' ').trim();
-  const fnById = (id, cfg) => FUNCTIONS.find((f) => f.id === id) || customFunctions(cfg).find((f) => f.id === id) || null;
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const uniq = (a) => Array.from(new Set(a));
   function settings(cfg) { return (cfg && cfg.deptArch && typeof cfg.deptArch === 'object') ? cfg.deptArch : {}; }
-  /* Modules the firm adds itself in Setup (always planned: a name and a department, until built). */
-  function customFunctions(cfg) {
-    return (Array.isArray(settings(cfg).custom) ? settings(cfg).custom : [])
-      .filter((f) => f && f.id && f.label).map((f) => ({ id: String(f.id), label: String(f.label), icon: f.icon || '🧩', status: 'planned', custom: true }));
-  }
-  function allFunctions(cfg) { return FUNCTIONS.concat(customFunctions(cfg)); }
+  const isMigrated = (cfg) => settings(cfg).v === 2;
   const isLive = (f) => !!f && f.status !== 'planned';
-  /* On unless the firm turned it off. */
   function enforced(cfg) { return settings(cfg).enforce !== false; }
+
+  /* ---- modules ---- */
+  function normModule(m) {
+    if (!m || !m.id || !m.label) return null;
+    const views = Array.isArray(m.views) ? uniq(m.views.filter((v) => typeof v === 'string' && v)) : [];
+    return { id: String(m.id), label: String(m.label), full: m.full ? String(m.full) : '', icon: m.icon || '🧩', views,
+      setup: Array.isArray(m.setup) ? m.setup.slice() : [], status: m.status === 'planned' || (!views.length && !(m.setup || []).length) ? 'planned' : 'live',
+      custom: !!m.custom };
+  }
+  /* Memoised on the configuration object, since the page asks thousands of times a draw.
+     A saved change is a new object (the store is read afresh), so nothing goes stale. */
+  const memo = typeof WeakMap === 'function' ? new WeakMap() : null;
+  const EMPTY = {};
+  function cached(cfg, key, make) {
+    const s = cfg && cfg.deptArch && typeof cfg.deptArch === 'object' ? cfg.deptArch : null;
+    if (!memo || !s) return make();
+    let m = memo.get(s);
+    if (!m) { m = {}; memo.set(s, m); }
+    if (!(key in m)) m[key] = make();
+    return m[key];
+  }
+  /* The modules as the firm has them: the stored list once migrated, the sheet's
+     (plus any planned ones added under the first version) before. */
+  function allFunctions(cfg) {
+    return cached(cfg, 'mods', () => {
+      const s = settings(cfg);
+      if (Array.isArray(s.modules) && s.modules.length) return s.modules.map(normModule).filter(Boolean);
+      const legacy = (Array.isArray(s.custom) ? s.custom : []).filter((f) => f && f.id && f.label)
+        .map((f) => ({ id: String(f.id), label: String(f.label), icon: f.icon || '🧩', status: 'planned', custom: true }));
+      return DEFAULT_MODULES.concat(legacy).map(normModule).filter(Boolean);
+    });
+  }
+  function fnById(id, cfg) { return allFunctions(cfg).find((f) => f.id === id) || null; }
+  function customFunctions(cfg) { return allFunctions(cfg).filter((f) => f.custom); }
   function commonFunctions(cfg) {
     const c = settings(cfg).common;
-    return Array.isArray(c) ? c.filter((id) => fnById(id, cfg)) : COMMON.slice();
+    return Array.isArray(c) ? c.filter((id) => fnById(id, cfg)) : COMMON.filter((id) => fnById(id, cfg));
   }
-  /* Which of the sheet's departments a department of the firm's is, by name. */
   function defaultFor(dept) {
     const n = norm(dept && dept.name);
     if (!n) return null;
     return DEPARTMENTS.find((d) => d.match.some((m) => norm(m) === n)) || null;
   }
-  const allActions = () => ACTIONS.slice();
-  /* A department's functions and the actions each allows: the firm's map when it
-     has written one for this department, the sheet's otherwise. */
+
+  /* ---- what a department runs ---- */
+  /* One entry, whatever shape it was stored in: {actions, off, subs}. */
+  function normEntry(e) {
+    if (e === true) return { actions: ACTIONS.slice(), off: false, subs: {} };
+    if (Array.isArray(e)) return { actions: e.filter((a) => ACTIONS.indexOf(a) >= 0), off: false, subs: {} };
+    if (e && typeof e === 'object') {
+      const subs = {};
+      Object.keys(e.subs || {}).forEach((v) => {
+        const x = e.subs[v];
+        if (x === false) subs[v] = false;
+        else if (Array.isArray(x)) subs[v] = x.filter((a) => ACTIONS.indexOf(a) >= 0);
+      });
+      return { actions: e.actions === true || e.actions === undefined ? ACTIONS.slice() : (Array.isArray(e.actions) ? e.actions.filter((a) => ACTIONS.indexOf(a) >= 0) : []),
+        off: !!e.off, subs };
+    }
+    return null;
+  }
+  /* Every module a department has, in its order, with what each allows — the ones
+     switched off included (for Setup); departmentFunctions() leaves those out. */
+  function departmentEntries(dept, cfg) {
+    const s = settings(cfg);
+    const own = dept && dept.id && s.map && s.map[dept.id];
+    const out = [];
+    if (own && typeof own === 'object') {
+      Object.keys(own).forEach((fid) => { const e = normEntry(own[fid]); if (e && fnById(fid, cfg)) out.push(Object.assign({ fn: fid }, e)); });
+    } else if (!isMigrated(cfg)) {
+      const d = defaultFor(dept);
+      if (d) d.functions.forEach((fid) => { if (fnById(fid, cfg)) out.push({ fn: fid, actions: ACTIONS.slice(), off: false, subs: {} }); });
+    }
+    const order = (s.order && dept && s.order[dept.id]) || [];
+    const at = (fid) => { const i = order.indexOf(fid); return i < 0 ? 1e6 : i; };
+    return out.map((e, i) => [e, i]).sort((a, b) => (at(a[0].fn) - at(b[0].fn)) || (a[1] - b[1])).map((x) => x[0]);
+  }
   function departmentFunctions(dept, cfg) {
     const out = {};
-    const map = settings(cfg).map || {};
-    const own = dept && dept.id && map[dept.id];
-    if (own && typeof own === 'object') {
-      Object.keys(own).forEach((fid) => {
-        if (!fnById(fid, cfg)) return;
-        const a = own[fid];
-        if (a === true) out[fid] = allActions();
-        else if (Array.isArray(a)) out[fid] = a.filter((x) => ACTIONS.indexOf(x) >= 0);
-      });
-      return out;
-    }
-    const d = defaultFor(dept);
-    if (d) d.functions.forEach((fid) => { out[fid] = allActions(); });
+    departmentEntries(dept, cfg).forEach((e) => { if (!e.off) out[e.fn] = e.actions.slice(); });
     return out;
   }
   function departmentsOf(member, cfg) {
     const all = (cfg && Array.isArray(cfg.departments)) ? cfg.departments : [];
     const ids = Array.isArray(member && member.departments) ? member.departments : [];
-    const out = ids.map((id) => all.find((d) => d && d.id === id)).filter(Boolean);
+    const out = ids.map((id) => all.find((d) => d && d.id === id)).filter((d) => d && d.active !== false);
     /* An account that still has only the old single line of text. */
-    if (!out.length && member && member.department) {
+    if (!out.length && !ids.length && member && member.department) {
       const hit = all.find((d) => d && norm(d.name) === norm(member.department));
-      out.push(hit || { id: '', name: String(member.department) });
+      if (!hit || hit.active !== false) out.push(hit || { id: '', name: String(member.department) });
     }
     return out;
   }
-  /* Everything one person reaches: { fnId: [actions] }, with where each came from. */
-  function resolve(member, cfg) {
-    const fns = {}, from = {};
-    const add = (fid, acts, why) => {
-      if (!fnById(fid, cfg)) return;
-      const have = fns[fid] || [];
-      acts.forEach((a) => { if (have.indexOf(a) < 0) have.push(a); });
-      fns[fid] = have;
-      (from[fid] = from[fid] || []).push(why);
-    };
-    commonFunctions(cfg).forEach((fid) => add(fid, allActions(), 'Common for all'));
-    const depts = departmentsOf(member, cfg);
-    depts.forEach((d) => {
-      const df = departmentFunctions(d, cfg);
-      Object.keys(df).forEach((fid) => add(fid, df[fid], d.name));
-    });
-    const s = settings(cfg);
-    (Array.isArray(s.cross) ? s.cross : []).forEach((c) => {
-      if (!c || !c.fn || !Array.isArray(c.actions)) return;
-      if (depts.some((d) => d.id && d.id === c.dept)) add(c.fn, c.actions.filter((a) => ACTIONS.indexOf(a) >= 0), 'Shared with ' + ((depts.find((d) => d.id === c.dept) || {}).name || 'department'));
-    });
-    const mine = member && member.id && s.userGrants && s.userGrants[member.id];
-    if (mine && typeof mine === 'object') Object.keys(mine).forEach((fid) => {
-      const a = mine[fid];
-      add(fid, a === true ? allActions() : (Array.isArray(a) ? a.filter((x) => ACTIONS.indexOf(x) >= 0) : []), 'Given to this person');
-    });
-    return { fns, from, depts: depts.map((d) => ({ id: d.id, name: d.name })) };
+  /* The departments in the order the side menu shows them. */
+  function orderedDepartments(cfg) {
+    const all = ((cfg && cfg.departments) || []).filter((d) => d && d.active !== false);
+    const order = settings(cfg).deptOrder || [];
+    const at = (d) => { const i = order.indexOf(d.id); return i < 0 ? 1e6 + all.indexOf(d) : i; };
+    return all.slice().sort((a, b) => at(a) - at(b));
   }
 
-  /* ---- what a function is made of ---- */
-  function viewsOf(fid, blueprintViews) {
-    const f = fnById(fid);
+  /* ---- screens of a module ---- */
+  function viewsOf(fid, blueprintViews, cfg) {
+    const f = fnById(fid, cfg);
     if (!f || !isLive(f)) return [];
     const out = [];
     (f.views || []).forEach((v) => {
@@ -265,32 +333,186 @@
     });
     return out;
   }
-  /* Every function a screen belongs to; [] = not a departmental screen. */
-  function functionsForView(view, blueprintViews) {
-    if (PERSONAL_VIEWS.indexOf(view) >= 0) return [];
-    return FUNCTIONS.filter((f) => isLive(f) && viewsOf(f.id, blueprintViews).indexOf(view) >= 0).map((f) => f.id);
+  /* The key a screen's submodule settings are kept under ('@blueprint' for every blueprint). */
+  function subKey(fid, view, blueprintViews, cfg) {
+    const f = fnById(fid, cfg);
+    if (f && f.views.indexOf(view) < 0 && f.views.indexOf('@blueprint') >= 0 && (blueprintViews || []).indexOf(view) >= 0) return '@blueprint';
+    return view;
   }
-  function functionsForPerm(module) {
-    return FUNCTIONS.filter((f) => isLive(f) && (f.perm || []).indexOf(module) >= 0).map((f) => f.id);
-  }
-  /* How a store is held: { closed: [fnIds] } (its records are those functions' alone),
-     { shared: [fnIds] } (outside them, linked records only), or null (not departmental). */
-  function storeRule(key) {
-    const closed = FUNCTIONS.filter((f) => (f.stores || []).indexOf(key) >= 0).map((f) => f.id);
-    if (closed.length) return { closed };
-    const shared = FUNCTIONS.filter((f) => (f.shared || []).indexOf(key) >= 0).map((f) => f.id);
-    if (shared.length) return { shared };
-    return null;
-  }
-  const SHARED_STORES = Array.from(new Set([].concat(...FUNCTIONS.map((f) => f.shared || []))));
-  const CLOSED_STORES = Array.from(new Set([].concat(...FUNCTIONS.map((f) => f.stores || []))));
 
-  /* May somebody with these functions do this action on a function among `fids`. */
+  /* EVERYTHING ONE PERSON REACHES.
+     fns      {moduleId: [actions]}                 module level
+     screens  {moduleId: {screenKey: [actions]}}    submodule level, only for a module some
+                                                    source narrowed (otherwise the module's
+                                                    actions apply to every screen of it)
+     from     {moduleId: [where it came from]}
+     depts    [{id, name}] */
+  function resolve(member, cfg) {
+    const fns = {}, from = {}, screens = {}, full = {};
+    const add = (fid, acts, why, subs) => {
+      const f = fnById(fid, cfg);
+      if (!f) return;
+      fns[fid] = uniq((fns[fid] || []).concat(acts));
+      (from[fid] = from[fid] || []).push(why);
+      if (!subs || !Object.keys(subs).length) { full[fid] = uniq((full[fid] || []).concat(acts)); return; }
+      const sc = screens[fid] = screens[fid] || {};
+      f.views.forEach((v) => {
+        const x = subs[v];
+        const a = x === false ? [] : Array.isArray(x) ? x : acts;
+        sc[v] = uniq((sc[v] || []).concat(a));
+      });
+    };
+    commonFunctions(cfg).forEach((fid) => add(fid, ACTIONS.slice(), 'Common for all'));
+    const depts = departmentsOf(member, cfg);
+    depts.forEach((d) => departmentEntries(d, cfg).forEach((e) => { if (!e.off) add(e.fn, e.actions, d.name, e.subs); }));
+    const s = settings(cfg);
+    (Array.isArray(s.cross) ? s.cross : []).forEach((c) => {
+      if (!c || !c.fn || !Array.isArray(c.actions)) return;
+      const d = depts.find((x) => x.id && x.id === c.dept);
+      if (d) add(c.fn, c.actions.filter((a) => ACTIONS.indexOf(a) >= 0), 'Shared with ' + d.name);
+    });
+    const mine = member && member.id && s.userGrants && s.userGrants[member.id];
+    if (mine && typeof mine === 'object') Object.keys(mine).forEach((fid) => {
+      const a = mine[fid];
+      add(fid, a === true ? ACTIONS.slice() : (Array.isArray(a) ? a.filter((x) => ACTIONS.indexOf(x) >= 0) : []), 'Given to this person');
+    });
+    /* Reached unnarrowed from another source as well: every screen gets those actions too. */
+    Object.keys(screens).forEach((fid) => {
+      if (!full[fid]) return;
+      Object.keys(screens[fid]).forEach((v) => { screens[fid][v] = uniq(screens[fid][v].concat(full[fid])); });
+    });
+    return { fns, from, screens, depts: depts.map((d) => ({ id: d.id, name: d.name })) };
+  }
+  /* The actions a person holds on one screen of one module ([] = not open). */
+  function screenActions(reach, fid, view, blueprintViews, cfg) {
+    if (!reach || !reach.fns[fid]) return [];
+    const sc = reach.screens && reach.screens[fid];
+    if (!sc) return reach.fns[fid];
+    return sc[subKey(fid, view, blueprintViews, cfg)] || [];
+  }
+
+  /* Every module a screen belongs to; [] = not a departmental screen. */
+  function functionsForView(view, blueprintViews, cfg) {
+    if (PERSONAL_VIEWS.indexOf(view) >= 0) return [];
+    return allFunctions(cfg).filter((f) => isLive(f) && viewsOf(f.id, blueprintViews, cfg).indexOf(view) >= 0).map((f) => f.id);
+  }
+  /* May somebody with this reach open this screen, as far as departments go. */
+  function viewOpen(reach, view, blueprintViews, cfg) {
+    const fids = functionsForView(view, blueprintViews, cfg);
+    if (!fids.length) return true;
+    return fids.some((fid) => screenActions(reach, fid, view, blueprintViews, cfg).indexOf('view') >= 0);
+  }
+  /* The (module, screen) pairs a permission module is used on. */
+  function permScreens(perm, blueprintViews, cfg) {
+    return cached(cfg, 'perm|' + perm + '|' + (blueprintViews || []).length, () => {
+      const out = [];
+      allFunctions(cfg).forEach((f) => {
+        if (!isLive(f)) return;
+        viewsOf(f.id, blueprintViews, cfg).forEach((v) => { if (SCREENS[v] && SCREENS[v].perm === perm) out.push([f.id, v]); });
+      });
+      return out;
+    });
+  }
+  function functionsForPerm(perm, cfg) { return uniq(permScreens(perm, [], cfg).map((x) => x[0])); }
+  /* The department's ceiling on one permission check: null (departments say nothing)
+     or false (refused). Outside a person's modules, only looking at what the server
+     sent them is left. */
+  function permCeiling(reach, perm, action, blueprintViews, cfg) {
+    const pairs = permScreens(perm, blueprintViews, cfg);
+    if (!pairs.length) return null;
+    const held = uniq([].concat(...pairs.map(([f, v]) => screenActions(reach, f, v, blueprintViews, cfg))));
+    if (held.indexOf('view') < 0) return action === 'view' ? null : false;
+    if (ACTIONS.indexOf(action) < 0) return null;
+    return held.indexOf(action) >= 0 ? null : false;
+  }
+
+  /* ---- stores ---- */
+  const SHARED_STORES = uniq([].concat(...Object.keys(SCREENS).map((k) => SCREENS[k].shared || [])));
+  const CLOSED_STORES = uniq([].concat(...Object.keys(SCREENS).map((k) => SCREENS[k].closed || [])));
+  /* How a store is held: {closed: pairs} | {shared: pairs} | null, where pairs are
+     the (module, screen) the store's records belong to in this configuration. */
+  function storeRule(key, cfg) {
+    return cached(cfg || EMPTY, 'store|' + key, () => {
+      const kind = CLOSED_STORES.indexOf(key) >= 0 ? 'closed' : SHARED_STORES.indexOf(key) >= 0 ? 'shared' : null;
+      if (!kind) return null;
+      const pairs = [];
+      allFunctions(cfg).forEach((f) => {
+        if (!isLive(f)) return;
+        f.views.forEach((v) => { const s = SCREENS[v]; if (s && (s[kind] || []).indexOf(key) >= 0) pairs.push([f.id, v]); });
+      });
+      return { [kind]: pairs };
+    });
+  }
+  /* What a person with this reach holds on a store's records (null: not a departmental store). */
+  function storeActions(reach, key, cfg) {
+    const rule = storeRule(key, cfg);
+    if (!rule) return null;
+    const pairs = rule.closed || rule.shared;
+    return uniq([].concat(...pairs.map(([f, v]) => screenActions(reach, f, v, [], cfg))));
+  }
+
+  /* May somebody with these modules do this action on a module among `fids`. */
   function allows(fns, fids, action) {
     return fids.some((fid) => fns[fid] && (!action || fns[fid].indexOf(action) >= 0));
   }
 
-  return { ACTIONS, CHANGE_ACTIONS, FUNCTIONS, COMMON, DEPARTMENTS, PERSONAL_VIEWS, SHARED_STORES, CLOSED_STORES,
-    norm, fnById, allFunctions, customFunctions, isLive, enforced, settings, commonFunctions, defaultFor, departmentFunctions,
-    departmentsOf, resolve, viewsOf, functionsForView, functionsForPerm, storeRule, allows };
+  /* ---- the side menu ---- */
+  function sectionsOf(cfg) {
+    const s = settings(cfg).sections;
+    const list = Array.isArray(s) && s.length ? s.filter((x) => x && x.id && x.kind) : DEFAULT_SECTIONS;
+    const out = list.map((x) => Object.assign({}, x));
+    /* A built-in section the stored list lost is put back at the end, hidden, so Setup can show it. */
+    DEFAULT_SECTIONS.forEach((d) => { if (!out.some((x) => x.kind === d.kind)) out.push(Object.assign({}, d, { hidden: true })); });
+    return out;
+  }
+
+  /* ---- the first configuration, and the way back to it ---- */
+  /* The whole configuration the sheet gives, for the departments the firm has now. */
+  function defaults(cfg) {
+    const map = {}, order = {};
+    ((cfg && cfg.departments) || []).forEach((d) => {
+      const sd = d && defaultFor(d);
+      if (!sd) return;
+      map[d.id] = {};
+      sd.functions.forEach((fid) => { map[d.id][fid] = { actions: ACTIONS.slice() }; });
+      order[d.id] = sd.functions.slice();
+    });
+    return { v: 2, enforce: true, modules: clone(DEFAULT_MODULES), map, order, deptOrder: [], common: COMMON.slice(), cross: [], userGrants: {},
+      sections: clone(DEFAULT_SECTIONS) };
+  }
+  /* THE SAFE MIGRATION. What the first version kept is carried over exactly — the
+     switch, every department the firm had mapped itself, sharing, grants, the
+     common list and planned modules — and what it worked out from the sheet at
+     every request (a department nobody had mapped) is written down, as it was
+     being applied. Nobody's access changes by migrating. */
+  function migrate(cfg) {
+    const s = settings(cfg);
+    if (s.v === 2) return clone(s);
+    const out = defaults(cfg);
+    if (s.enforce === false) out.enforce = false;
+    out.modules = allFunctions(cfg).map((f) => {
+      const d = DEFAULT_MODULES.find((x) => x.id === f.id);
+      return d ? clone(d) : { id: f.id, label: f.label, icon: f.icon, status: 'planned', custom: true };
+    });
+    ((cfg && cfg.departments) || []).forEach((d) => {
+      if (!d || !d.id) return;
+      const own = s.map && s.map[d.id];
+      if (own && typeof own === 'object') {
+        out.map[d.id] = {};
+        Object.keys(own).forEach((fid) => { const e = normEntry(own[fid]); if (e) out.map[d.id][fid] = { actions: e.actions }; });
+        out.order[d.id] = Object.keys(out.map[d.id]);
+      }
+    });
+    if (Array.isArray(s.common)) out.common = s.common.slice();
+    if (Array.isArray(s.cross)) out.cross = clone(s.cross);
+    if (s.userGrants && typeof s.userGrants === 'object') out.userGrants = clone(s.userGrants);
+    return out;
+  }
+
+  return { ACTIONS, CHANGE_ACTIONS, PERM_COLS, FEATURE_LABELS, SCREENS, FUNCTIONS, DEFAULT_MODULES, COMMON, DEPARTMENTS,
+    DEFAULT_SECTIONS, PERSONAL_VIEWS, LEARNING_VIEWS, SHARED_STORES, CLOSED_STORES,
+    norm, settings, isMigrated, isLive, enforced, allFunctions, fnById, customFunctions, commonFunctions, defaultFor,
+    normEntry, departmentEntries, departmentFunctions, departmentsOf, orderedDepartments, viewsOf, subKey, resolve, screenActions,
+    functionsForView, viewOpen, permScreens, functionsForPerm, permCeiling, storeRule, storeActions, allows, sectionsOf,
+    defaults, migrate };
 });
