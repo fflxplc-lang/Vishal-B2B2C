@@ -15,6 +15,8 @@
 <script src="/payout.js"></script>
 <script src="/partner-targets.js"></script>
 <script src="/partner-levels.js"></script>
+<!-- Departments and the functions each runs (Work Track sheet, 08-12-2026). The server reads the same file. -->
+<script src="/dept-arch.js"></script>
 <!-- Multi Assets: the multi-product, multi-platform AUM and SIP uploads,
      their dashboards and the SIPs page. Its own file because it is a
      module of its own; it only defines functions, and BOSS calls them. -->
@@ -4273,6 +4275,8 @@ let ssetQuiet = false;
    sessions are the ones that save it. */
 function bossMayWrite(key){
   const a = bossAccess();
+  /* A store of a department this person is not in (dept-arch.js): the server refuses it, so it is not sent. */
+  if(a && a.dept && a.dept.applies && (a.dept.closed || []).indexOf(key) >= 0) return false;
   if(!a || !Array.isArray(a.writable)) return true;
   return a.writable.indexOf(key) >= 0 || (a.writablePrefixes || []).some(p=>String(key).indexOf(p) === 0);
 }
@@ -8904,6 +8908,27 @@ async function healDepartments(){
      into ids, and this one needs a list that is already consistent
      before it decides what nobody is using. */
   await alignDepartmentsOnce();
+  await seedSheetDepartmentsOnce();
+}
+/* THE WORK TRACK SHEET'S DEPARTMENTS (08-12-2026). The firm runs by function now (dept-arch.js), and the
+   sheet names ten departments. Each one the firm does not already have — under any spelling it uses ("IT"
+   is Technology, "Accounts" is Finance) — is added, active and empty, so it can be filled in Setup. Nothing
+   on file is renamed, retired or removed, and nobody is moved. Once, by an administrator's page. */
+async function seedSheetDepartmentsOnce(){
+  if(typeof DeptArch === 'undefined' || !isAdmin() || DB.config.deptArchSeededAt) return false;
+  const added = [];
+  DeptArch.DEPARTMENTS.forEach(sd=>{
+    const have = deptAll().find(d=>d && DeptArch.defaultFor(d) === sd);
+    if(have) return;   // the firm's own, as the firm set it (active or not)
+    DB.config.departments = deptAll().concat([{id: deptAutoId(sd.name), name: sd.name, active: true,
+      createdAt: new Date().toISOString(), fromSheet: true}]);
+    added.push(sd.name);
+  });
+  DB.config.deptArchSeededAt = new Date().toISOString();
+  await save('config');
+  if(added.length) await logAudit('Settings', 'departments', 'Departments added from the Work Track sheet',
+    [{field: 'Added', oldValue: '', newValue: added.join(', ')}]);
+  return added.length > 0;
 }
 /* =====================================================================
    NOBODY LOOKS UP THE CHART
@@ -40022,19 +40047,196 @@ function pageAllowList(user){
    firm somebody sees; it was never meant to take away their own
    record. */
 // Learning is for everybody: the Skill Development Center opens for all (01-12-2026).
-const PERSONAL_PAGES = ['profile', 'dashboard', 'skills', 'sdcanalytics', 'upskill'];
+// A department's function page and the Department Report are everybody's (common for all, 08-12-2026).
+const PERSONAL_PAGES = ['profile', 'dashboard', 'skills', 'sdcanalytics', 'upskill', 'deptfn', 'deptreport'];
 /* Payouts is gated by its own team list on the server (Payouts › Clients &
    Map › Hierarchy), not by the page allow-list: being on the payout team
    is what opens it, and only to your own clients and earnings. */
 function pageIsPayout(view){ return typeof pyIsView === 'function' && pyIsView(view); }
 function pageIsPersonal(view){ return PERSONAL_PAGES.indexOf(view) >= 0; }
-function pageOpenToMe(view, user){
+/* =====================================================================
+   DEPARTMENT-WISE (FUNCTION-WISE) ACCESS — 08-12-2026
+
+   The firm runs by function (the Work Track sheet): every module belongs to
+   a department's function (public/dept-arch.js, which the server reads too).
+   A person reaches the functions of the departments they are in, the common
+   functions (DST, DBT, DJT, DWT, Department Report), and whatever Setup ›
+   Department Architecture shares with their department or gives them.
+
+   It is a CEILING on top of roles, never a grant:
+   - a module screen outside their functions does not open (the router);
+   - on a module outside their functions they may look at what the server
+     sent them (the records linked to their own work) and do nothing else
+     (can() allows view only);
+   - a function's own actions are capped by what the department allows.
+   Administrators and partners are outside it; so is everybody while the
+   firm keeps it switched off. Nothing is removed: every module still exists
+   and opens for the departments it belongs to.
+   ===================================================================== */
+let _deptMemo = null;
+function deptOn(){ return typeof DeptArch !== 'undefined' && !!DB.config && DeptArch.enforced(DB.config) && !(typeof inPublicMode === 'function' && inPublicMode()); }
+function deptApplies(u){ u = u || me(); return !!u && deptOn() && !isAdmin(u) && !isPartnerMember(u); }
+function deptInvalidate(){ _deptMemo = null; }
+/* { fns: {fnId: [actions]}, from: {fnId: [why]}, depts: [{id,name}] } for one person. */
+function deptReach(u){
+  u = u || me();
+  if(!u || typeof DeptArch === 'undefined') return {fns: {}, from: {}, depts: []};
+  const sig = (u.departments || []).join(',') + '|' + (u.department || '');
+  const m = _deptMemo;
+  if(m && m.u === u.id && m.cfg === DB.config && m.da === (DB.config || {}).deptArch && m.dl === (DB.config || {}).departments && m.sig === sig) return m.r;
+  const r = DeptArch.resolve(u, DB.config || {});
+  _deptMemo = {u: u.id, cfg: DB.config, da: (DB.config || {}).deptArch, dl: (DB.config || {}).departments, sig, r};
+  return r;
+}
+function deptViewFns(view){ return typeof DeptArch === 'undefined' ? [] : DeptArch.functionsForView(view, blueprintModuleViews()); }
+/* May this person open this screen, as far as departments go. A record page
+   (a client, a lead, a review…) opened with its id stays open when the record
+   is one the server sent them — the record linked to their own work — and
+   opens read-only (can() below). */
+function deptPageOpen(view, arg, user){
+  const u = user || me();
+  if(!deptApplies(u)) return true;
+  const fids = deptViewFns(view);
+  if(!fids.length) return true;
+  if(DeptArch.allows(deptReach(u).fns, fids, 'view')) return true;
+  if(arg !== undefined && arg !== null && arg !== ''){
+    const store = {cms: 'clients', lms: 'leads', lng: 'leads', rms: 'reviews', queries: 'queries', projects: 'projects'}[view];
+    if(store && (DB[store] || []).some(r=>r && r.id === arg)) return true;
+  }
+  return false;
+}
+/* The department's ceiling on one permission check. null: departments say
+   nothing; true/false: they decide. */
+function deptCan(u, module, action){
+  if(!deptApplies(u)) return null;
+  const fids = DeptArch.functionsForPerm(module);
+  if(!fids.length) return null;
+  const fns = deptReach(u).fns;
+  if(DeptArch.allows(fns, fids, null)){
+    if(DeptArch.ACTIONS.indexOf(action) < 0) return null;
+    return DeptArch.allows(fns, fids, action) ? null : false;
+  }
+  /* Outside their functions: what the server sent them may be looked at. */
+  return action === 'view' ? null : false;
+}
+/* Which department(s) a screen belongs to, by name — for the message when it does not open. */
+function deptNamesOfView(view){
+  const fids = deptViewFns(view);
+  const names = [];
+  (DB.config.departments || []).filter(d=>d && d.active !== false).forEach(d=>{
+    const df = DeptArch.departmentFunctions(d, DB.config);
+    if(fids.some(f=>df[f]) && names.indexOf(d.name) < 0) names.push(d.name);
+  });
+  return names;
+}
+/* ---- the department rail, the function page and the Department Report ---- */
+function deptRailLabel(){
+  if(isAdmin()) return 'Departments';
+  const d = deptReach().depts;
+  return d.length === 1 ? d[0].name : (d.length ? 'My Departments' : 'My Department');
+}
+/* The first screen of a function this person may open, or '' (planned, or nothing open). */
+function deptFnEntry(fid){
+  const f = DeptArch.fnById(fid, DB.config);
+  if(!f || !DeptArch.isLive(f)) return '';
+  return DeptArch.viewsOf(fid, blueprintModuleViews()).find(v=>viewIsLive(v) && pageOpenToMe(v)) || '';
+}
+function deptFnItem(fid){
+  const f = DeptArch.fnById(fid, DB.config);
+  if(!f) return '';
+  const on = currentView === 'deptfn' && window._navArg === fid;
+  const soon = !DeptArch.isLive(f);
+  return `<div class="nav-item nav-sub ${on?'active':''}" data-deptfn="${esc(fid)}" onclick="navigate('deptfn','${esc(fid)}')" title="${esc(f.full || f.label)}${soon?' — coming soon':''}">`
+    + `<span class="nav-icon">${f.icon || '•'}</span>${esc(f.label)}${soon ? ' <span class="badge muted" style="margin-left:auto;font-size:10px">Soon</span>' : ''}</div>`;
+}
+function deptRailHtml(){
+  const rep = navItem('deptreport', null, true);
+  if(isAdmin()){
+    return (DB.config.departments || []).filter(d=>d && d.active !== false).map(d=>{
+      const on = currentView === 'deptreport' && window._navArg === d.id;
+      const dd = DeptArch.defaultFor(d);
+      return `<div class="nav-item nav-sub ${on?'active':''}" onclick="navigate('deptreport','${esc(d.id)}')"><span class="nav-icon">${(dd && dd.icon) || '🏬'}</span>${esc(d.name)}</div>`;
+    }).join('') + rep;
+  }
+  const r = deptReach();
+  const common = DeptArch.commonFunctions(DB.config);
+  const mine = Object.keys(r.fns).filter(f=>common.indexOf(f) < 0);
+  return (mine.length ? mine.map(deptFnItem).join('') : `<div class="nav-item nav-sub" style="cursor:default;opacity:.75">No department yet</div>`) + rep;
+}
+/* One function: what it is, the department(s) running it, what this person may do in it and why;
+   its screens, its Setup screens; or, for a function not built yet, that it is coming. */
+function viewDeptFunction(fid){
+  const f = typeof DeptArch !== 'undefined' ? DeptArch.fnById(fid, DB.config) : null;
+  if(!f) return `<div class="card"><div class="empty">That module is not in the department map.</div></div>`;
+  const owners = (DB.config.departments || []).filter(d=>d && d.active !== false && DeptArch.departmentFunctions(d, DB.config)[fid]).map(d=>d.name);
+  const r = isAdmin() ? null : deptReach();
+  const acts = r ? (r.fns[fid] || []) : DeptArch.ACTIONS;
+  const why = r ? (r.from[fid] || []) : ['Administrator'];
+  const head = moduleHeader({title: (f.icon || '') + ' ' + (f.full || f.label),
+    subtitle: (owners.length ? owners.join(' · ') : 'No department runs it yet') + (DeptArch.COMMON.indexOf(fid) >= 0 ? ' · Common for all' : '')});
+  if(!DeptArch.isLive(f)){
+    return head + `<div class="card" id="deptSoon" style="text-align:center;padding:40px 20px">
+      <div style="font-size:44px">${f.icon || '🧩'}</div>
+      <h2 style="margin:10px 0 4px">${esc(f.label)} — coming soon</h2>
+      <div class="small-note">This module is on the firm's department map${owners.length ? ' under ' + esc(owners.join(', ')) : ''} and is being built. Nothing is lost by opening it now: it will appear here, for the same people, the day it is ready.</div></div>`;
+  }
+  const views = DeptArch.viewsOf(fid, blueprintModuleViews()).filter(v=>viewIsLive(v));
+  const open = views.filter(v=>pageOpenToMe(v));
+  const setupTabs = (f.setup || []).map(id=>{ for(const c of SETTINGS_CATEGORIES){ const t = (c.tabs || []).find(x=>x[0] === id); if(t) return {id, label: t[1], cat: c.label}; } return null; }).filter(Boolean);
+  return head + `<div class="card"><h3 style="margin-top:0">Screens</h3>
+      <div class="row" style="gap:8px;flex-wrap:wrap">${open.map(v=>`<button class="btn" onclick="navigate('${esc(v)}')">${NAV_ICONS[v] || '•'} ${esc(navFullOf(v))}</button>`).join('')
+        || '<span class="small-note">None of its screens is open to your account.</span>'}</div>
+      ${setupTabs.length ? `<h3>In Setup</h3><div class="row" style="gap:8px;flex-wrap:wrap">${setupTabs.map(t=>`<button class="btn sm" onclick="navigate('settings','${esc(t.id)}')">${esc(t.cat)} › ${esc(t.label)}</button>`).join('')}</div>` : ''}
+    </div>
+    <div class="card"><h3 style="margin-top:0">Your access here</h3>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${acts.map(a=>`<span class="badge ok">${esc(a)}</span>`).join('') || '<span class="badge muted">view linked records only</span>'}</div>
+      <div class="small-note" style="margin-top:8px">From: ${esc(why.join(', ') || 'records linked to your own work')}. Your role and permissions still decide what you may do within these.</div></div>`;
+}
+/* THE DEPARTMENT REPORT (common for all). A department's people, its functions and the shared
+   trackers' work: open DST tasks, DBT logged this month, DJT entries this month. Somebody in a
+   department sees theirs; an administrator sees any (and all, without one picked). Read from
+   what the server sent this person, so nobody sees more here than anywhere else. */
+function viewDeptReport(deptId){
+  const all = (DB.config.departments || []).filter(d=>d && d.active !== false);
+  const mine = isAdmin() || !deptApplies() ? all : all.filter(d=>deptReach().depts.some(x=>x.id === d.id));
+  const pick = deptId ? mine.filter(d=>d.id === deptId) : mine;
+  const month = new Date().toISOString().slice(0, 7);
+  const live = (DB.team || []).filter(t=>t && !t.deletedAt && !t.partnerPobId && !t.partnerTeamOf && memberStatus(t) !== 'Inactive');
+  const inDept = (t, d)=>DeptArch.departmentsOf(t, DB.config).some(x=>x.id === d.id);
+  const cards = pick.map(d=>{
+    const people = live.filter(t=>inDept(t, d));
+    const ids = new Set(people.map(t=>t.id));
+    const dst = (DB.tasks || []).filter(x=>x && !x.deletedAt && ids.has(x.assignTo) && !/complete|closed|done|cancel/i.test(String(x.overallStatus || '')));
+    const dbt = (DB.businessEntries || []).filter(x=>x && !x.deletedAt && ids.has(x.createdBy) && String(x.loggedDate || x.createdAt || '').slice(0, 7) === month);
+    const djt = (DB.djtEntries || []).filter(x=>x && ids.has(x.userId) && String(x.date || x.createdAt || '').slice(0, 7) === month);
+    const fns = DeptArch.departmentFunctions(d, DB.config);
+    const fnHtml = Object.keys(fns).map(fid=>{ const f = DeptArch.fnById(fid, DB.config); if(!f) return '';
+      return `<span class="badge ${DeptArch.isLive(f) ? 'info' : 'muted'}" style="cursor:pointer" onclick="navigate('deptfn','${esc(fid)}')">${f.icon || ''} ${esc(f.label)}${DeptArch.isLive(f) ? '' : ' · soon'}</span>`; }).join(' ');
+    const rows = people.map(t=>`<tr><td>${esc(t.name || '')}</td><td>${esc(t.role || '')}</td>
+      <td>${dst.filter(x=>x.assignTo === t.id).length}</td><td>${dbt.filter(x=>x.createdBy === t.id).length}</td><td>${djt.filter(x=>x.userId === t.id).length}</td></tr>`).join('');
+    return `<div class="card dept-report-card" data-dept="${esc(d.id)}"><h3 style="margin-top:0">${esc(d.name)} <span class="small-note">· ${people.length} ${people.length === 1 ? 'person' : 'people'}</span></h3>
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${fnHtml || '<span class="small-note">No functions mapped — Setup › Department Architecture.</span>'}</div>
+      <div class="row" style="gap:16px;margin-bottom:8px"><div><b>${dst.length}</b> <span class="small-note">open DST tasks</span></div>
+        <div><b>${dbt.length}</b> <span class="small-note">DBT entries this month</span></div>
+        <div><b>${money(dbt.reduce((a, x)=>a + (Number(x.amount) || 0), 0))}</b> <span class="small-note">DBT amount this month</span></div>
+        <div><b>${djt.length}</b> <span class="small-note">DJT entries this month</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Open DST</th><th>DBT (month)</th><th>DJT (month)</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5"><div class="empty">Nobody in this department yet.</div></td></tr>'}</tbody></table></div></div>`;
+  }).join('');
+  const unassigned = isAdmin() ? live.filter(t=>!DeptArch.departmentsOf(t, DB.config).length) : [];
+  return moduleHeader({title: 'Department Report', subtitle: deptOn() ? 'Each department\'s people, functions and the shared trackers\' work.' : 'Department-wise access is switched off (Setup › Department Architecture); the report still reads by department.'})
+    + (cards || `<div class="card"><div class="empty">You are not in a department yet. An administrator adds you in Setup › User & Access Management › Department Architecture.</div></div>`)
+    + (unassigned.length && !deptId ? `<div class="card"><h3 style="margin-top:0">Not in any department (${unassigned.length})</h3><div class="small-note">They reach only the common modules while department-wise access is on.</div>
+       <div style="margin-top:6px">${unassigned.map(t=>esc(t.name || t.email || t.id)).join(' · ')}</div></div>` : '');
+}
+function pageOpenToMe(view, user, arg){
   const u = user || me();
   if(!u) return false;
   if(isAdmin(u)) return true;
   if(pageIsPersonal(view) || pageIsPayout(view)) return true;
   // A partner opens what their level opens (Setup › Partner Levels).
   if(isPartnerMember(u)) return partnerPageOpen(view, u);
+  if(!deptPageOpen(view, arg, u)) return false;
   const list = pageAllowList(u);
   if(!list.length) return true;              // nothing written down: nothing restricted
   return list.indexOf(view) >= 0;
@@ -40207,6 +40409,8 @@ function permGivenActions(u, m){
 function can(module, action){
   const u = me(); if(!u) return false;
   if(isAdmin(u)) return true; // Admin retains full access always
+  /* The department's ceiling (dept-arch.js): never a grant, only a limit. */
+  if(deptCan(u, module, action) === false) return false;
   /* PQS of its own, which a partner's level hands them (partner-levels.js):
      a partner raises queries without being given the rest of Partners. */
   if(module === 'PQS' && u.perms && u.perms.PQS) return !!u.perms.PQS[action] || permHas(u, 'Partners', action);
@@ -40617,7 +40821,19 @@ function navigate(view, arg){
   /* A page this account is not allowed is not reachable by typing the
      route, by a stale link or by anything that calls navigate() — the
      router is the one door every screen comes through. */
-  if(!pageOpenToMe(view)){
+  /* A module of a department this person is not in (dept-arch.js). A record linked to their own work
+     still opens from its id, read-only. */
+  if(!deptPageOpen(view, arg)){
+    const asked = view, owners = deptNamesOfView(view);
+    currentView = 'dashboard';
+    window._navOpen = navGroupOf('dashboard');
+    render();
+    accessDenied((NAV_LABELS[asked] || asked) + ' belongs to ' + (owners.length ? owners.join(' / ') : 'another department')
+      + ', which you are not in, so you are back on the Dashboard. An administrator can share it with your department in Setup › Department Architecture.',
+      {kind:'page', view: asked});
+    return;
+  }
+  if(!pageOpenToMe(view, undefined, arg)){
     const asked = view;
     currentView = 'dashboard';
     window._navOpen = navGroupOf('dashboard');
@@ -41589,6 +41805,8 @@ function render(){
   const titles = {skills:['Skill Development Center','Browse and learn structured skill courses'],
     sdcanalytics:['Learning Analytics','Courses, progress, completions and assignment results — yours, and your team\u2019s'],
     upskill:['Upskill','Learning, Breakthroughs and Breakdowns shared at Punch-Out — rated, and turned into Appreciation Points'],
+    deptreport:['Department Report','Each department\u2019s people, modules and the shared trackers\u2019 work'],
+    deptfn:['Department Module','A module of a department \u2014 what it holds, who runs it and what you may do in it'],
     dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],market:['Market Intelligence','Indices, global markets, gold and your watchlist — with source and freshness on every price — alerts, research and forecasts'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
     hrdashboard:['HR','Attendance, incentives and appraisals — HR’s own records, read from the accounts the firm already has'],
     inslife:['Life Insurance','Life policies after delivery — premiums, renewals and the end of the paying term'],
@@ -41707,6 +41925,8 @@ function render(){
   else if(currentView==='ppf') c.innerHTML = viewPPF();
   else if(currentView==='png') c.innerHTML = viewPNG();
   else if(currentView==='ptprofile') c.innerHTML = viewPartnerProfile(window._navArg);
+  else if(currentView==='deptfn') c.innerHTML = viewDeptFunction(window._navArg);
+  else if(currentView==='deptreport') c.innerHTML = viewDeptReport(window._navArg);
   else if(currentView==='mypj') c.innerHTML = viewMyPartnerJourney();
   else if(currentView==='myteam') c.innerHTML = viewMyTeam();
   else if(currentView==='webfq') c.innerHTML = typeof viewWebsiteFq === 'function' ? viewWebsiteFq() : '<div class="card"><div class="empty">Website FQ Results did not load. Reload the page.</div></div>';
@@ -41925,6 +42145,13 @@ function navFullOf(id){ return NAV_LABELS[id] || id; }
    together, and money lands last. Two modules that had no way in at all
    (Client Support Tracker, Bulk Import) are listed here now. */
 const NAV_GROUPS = [
+  /* DEPARTMENT-WISE (08-12-2026). Each person's own department(s) first, with every function the
+     department runs — the ones not built yet show as "Coming soon" — and the Department Report. An
+     administrator sees every department here. The groups below stay as they were; while departments
+     are on, each shows only the modules of the person's functions. */
+  {id:'department', icon:'🏬', label:'My Department', items:['deptreport','deptfn'], custom: ()=>deptRailHtml(),
+   gate: ()=>deptOn(),
+   about:'The functions of your department(s), as the firm\'s Work Track sheet lays them out, and the Department Report.'},
   /* LNG sits after RMS rather than beside LMS. A lead that did not qualify
      has left the journey, and the rail reads as the journey in order — so
      the group nobody is working through comes last, not second. */
@@ -42031,6 +42258,9 @@ blueprintModuleTypes().forEach(t=>{
   const brief = (BLUEPRINT_SHORT[t]||'').split(' · ')[0];
   if(brief && brief !== NAV_LABELS[v]) NAV_SHORT[v] = brief;
 });
+/* Departments (dept-arch.js): the function page and the Department Report. */
+NAV_LABELS.deptfn = 'Department Module'; NAV_ICONS.deptfn = '🧩';
+NAV_LABELS.deptreport = 'Department Report'; NAV_ICONS.deptreport = '🏬';
 /* The rail opens shut. One group is open at a time — the one you last
    clicked, or, if you have not clicked one, the one holding the module you
    are in — so the rail stays the length of its ten headings however deep
@@ -42243,24 +42473,26 @@ function paintNavGroups(){
 /* The pages a group shows on the rail. A partner sees only what their
    level opens, so a group with nothing open to them is not drawn at all. */
 function railItems(g){
-  return g.items.filter(id=>viewIsLive(id) && (!g.itemGate || g.itemGate(id)) && (!isPartnerMember() || pageOpenToMe(id)));
+  return g.items.filter(id=>viewIsLive(id) && (!g.itemGate || g.itemGate(id)) && (!isPartnerMember() || pageOpenToMe(id))
+    && deptPageOpen(id));
 }
 function renderNavGroups(){
   return railNavGroups().filter(g=>railItems(g).length).map(g=>{
     const collapsed = isNavGroupCollapsed(g.id);
     const hasActive = g.items.includes(currentView);
+    const label = g.id === 'department' ? deptRailLabel() : g.label;
     return `
       <div class="nav-group ${hasActive?'has-active':''} ${collapsed?'is-collapsed':''}" data-group="${g.id}">
         <div class="nav-group-header" onclick="toggleNavGroup('${g.id}')" role="button"
              aria-expanded="${collapsed?'false':'true'}"
-             title="${collapsed?'Show':'Hide'} ${esc(g.label)}">
+             title="${collapsed?'Show':'Hide'} ${esc(label)}">
           <span class="nav-icon">${g.icon||'•'}</span>
-          <span class="nav-group-name">${esc(g.label)}</span>
+          <span class="nav-group-name">${esc(label)}</span>
           <span class="nav-group-chevron ${collapsed?'collapsed':''}">▾</span>
         </div>
         <div class="nav-group-items" aria-hidden="${collapsed?'true':'false'}">
           <div class="nav-group-inner ${g.nested?'nested':''}">
-            ${railItems(g).map(id=>navItem(id, null, g.nested)).join('')}
+            ${g.custom ? g.custom() : railItems(g).map(id=>navItem(id, null, g.nested)).join('')}
           </div>
         </div>
       </div>
@@ -97062,6 +97294,7 @@ const SETTINGS_CATEGORIES = [
     ['roletemplates','Role Access Template','manageUsers','tab','What each role is allowed by default, so an account put on a role starts there instead of from two hundred checkboxes.'],
     ['accessrequests','Access Requests','manageUsers','tab','What people have run into and asked for — the permission each one needs, and granting it in one press.'],
     ['accessreview','Access Review','managePermissions','tab','Every account against the profile for the role it is on — what it holds, what the job needs, and the difference.'],
+    ['deptarch','Department Architecture','managePermissions','tab','The firm runs by function: which modules each department runs and the actions it allows, the common modules, what is shared across departments or given to one person, and who is in which department.'],
     ['aadhaaraccess','Aadhaar Access','manageUsers','tab','Who may see a client’s full Aadhaar number, and every time somebody did.'],
     ['teammembers','Team Members',null,'route','The people themselves \u2014 their details, documents, notes, the work they own and the reporting chart.'],
     ['profile','Personal Settings',null,'route','Your own details \u2014 not the firm\u2019s.'],
@@ -97222,6 +97455,7 @@ const SETTINGS_TAB_VIEWS = {
   modulesetup: ()=>renderSettingsModules(),
   company: ()=>renderSettingsCompany(), branches: ()=>renderSettingsBranches(),
   departments: ()=>renderSettingsDepartments(),
+  deptarch: ()=>renderSettingsDeptArch(),
   cfg_lms: ()=>renderSettingsModule('LMS'), cfg_cms: ()=>renderSettingsModule('CMS'),
   cfg_arc: ()=>renderSettingsModule('ARC'), cfg_dst: ()=>renderSettingsModule('DST'),
   cfg_calls: ()=>renderSettingsModule('Calls'),
@@ -102797,6 +103031,247 @@ async function resetBlueprint(module){
    The headcount beside each one is the department-wise count the brief
    asks for, read live off the accounts rather than stored.
    ===================================================================== */
+/* =====================================================================
+   SETUP › DEPARTMENT ARCHITECTURE (08-12-2026)
+
+   Everything about department-wise access in one place, written to
+   config.deptArch (read by dept-arch.js on the page and the server):
+     enforce     on/off for the whole firm
+     map         {deptId: {fnId: [actions]}} — a department not written here
+                 runs the sheet's functions for its kind, every action
+     common      the functions everybody reaches
+     cross       [{dept, fn, actions}] — a function shared with a department
+     userGrants  {memberId: {fnId: [actions]}} — given to one person
+     custom      [{id, label}] — modules the firm adds itself (planned)
+   Every change is audited.
+   ===================================================================== */
+const DA_COLS = [['view', 'View', ['view']], ['create', 'Create', ['create']], ['edit', 'Edit', ['edit']], ['delete', 'Delete', ['delete']],
+  ['approve', 'Approve', ['approve']], ['manage', 'Manage', ['import', 'export', 'download', 'upload', 'assign', 'reassign', 'changeStage', 'changeStatus', 'bulkUpdate']]];
+function daMayEdit(){ return isAdmin() || canAdmin('managePermissions'); }
+function daCfg(){ DB.config.deptArch = DB.config.deptArch && typeof DB.config.deptArch === 'object' ? DB.config.deptArch : {}; return DB.config.deptArch; }
+function daColsOf(acts){ return DA_COLS.filter(c=>c[2].some(a=>(acts || []).indexOf(a) >= 0)).map(c=>c[1]).join(' · ') || '—'; }
+function daActsFromCols(cols){ const out = []; DA_COLS.forEach(c=>{ if(cols.indexOf(c[0]) >= 0) c[2].forEach(a=>out.push(a)); }); return out; }
+function daFnLabel(fid){ const f = DeptArch.fnById(fid, DB.config); return f ? (f.icon || '') + ' ' + f.label + (DeptArch.isLive(f) ? '' : ' (soon)') : fid; }
+/* Every function, under the sheet department it comes from, for pickers. */
+function daFnOptions(sel){
+  const seen = {};
+  const groups = DeptArch.DEPARTMENTS.map(d=>[d.name, d.functions]).concat([['Common for all', DeptArch.COMMON]],
+    [['Added by the firm', DeptArch.customFunctions(DB.config).map(f=>f.id)]]);
+  return groups.map(([name, fids])=>{
+    const opts = fids.filter(f=>!seen[f] && (seen[f] = 1)).map(fid=>`<option value="${esc(fid)}" ${fid === sel ? 'selected' : ''}>${esc(daFnLabel(fid))}</option>`).join('');
+    return opts ? `<optgroup label="${esc(name)}">${opts}</optgroup>` : '';
+  }).join('');
+}
+async function daSave(what, change){
+  deptInvalidate();
+  if(await save('config') === false){ alert('It could not be saved — nothing was changed.'); return false; }
+  try { await logAudit('Settings', 'deptArch', what, [{field: what, oldValue: '', newValue: change || ''}]); } catch(e){}
+  render();
+  return true;
+}
+function renderSettingsDeptArch(){
+  if(typeof DeptArch === 'undefined') return '<div class="empty">The department map did not load. Reload the page.</div>';
+  const may = daMayEdit(), c = daCfg(), on = DeptArch.enforced(DB.config);
+  const depts = deptActive();
+  const live = (DB.team || []).filter(t=>isMemberActive(t) && !t.partnerPobId && !t.partnerTeamOf);
+  const unassigned = live.filter(t=>!isAdmin(t) && !DeptArch.departmentsOf(t, DB.config).length);
+  const dis = may ? '' : 'disabled';
+  const deptCards = depts.map(d=>{
+    const fns = DeptArch.departmentFunctions(d, DB.config);
+    const own = c.map && c.map[d.id];
+    const sheet = DeptArch.defaultFor(d);
+    const people = membersInDepartment(d.id).filter(isMemberActive);
+    return `<div class="card da-dept" data-dept="${esc(d.id)}" style="margin-bottom:10px"><div class="row" style="justify-content:space-between;align-items:center">
+        <div><b>${(sheet && sheet.icon) || '🏬'} ${esc(d.name)}</b> <span class="small-note">· ${people.length} ${people.length === 1 ? 'person' : 'people'} ·
+          ${own ? 'the firm\'s own map' : sheet ? 'as the Work Track sheet has it (' + esc(sheet.name) + ')' : 'not on the sheet — no modules yet'}</span></div>
+        ${may ? `<div class="row" style="gap:6px"><button class="btn sm" onclick="daEditDept('${esc(d.id)}')">Edit modules</button>
+          ${own && sheet ? `<button class="btn sm ghost" onclick="daResetDept('${esc(d.id)}')">Back to the sheet</button>` : ''}</div>` : ''}</div>
+      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Module</th><th>Allowed</th></tr></thead><tbody>
+        ${Object.keys(fns).map(fid=>`<tr><td>${esc(daFnLabel(fid))}</td><td class="small-note">${esc(daColsOf(fns[fid]))}</td></tr>`).join('')
+          || '<tr><td colspan="2"><div class="empty">No modules. Its people reach only the common modules.</div></td></tr>'}
+      </tbody></table></div></div>`;
+  }).join('');
+  const common = DeptArch.commonFunctions(DB.config);
+  const cross = Array.isArray(c.cross) ? c.cross : [];
+  const grants = c.userGrants && typeof c.userGrants === 'object' ? c.userGrants : {};
+  const grantRows = [];
+  Object.keys(grants).forEach(mid=>Object.keys(grants[mid] || {}).forEach(fid=>grantRows.push([mid, fid, grants[mid][fid] === true ? DeptArch.ACTIONS : grants[mid][fid]])));
+  const colChecks = (pre, acts)=>DA_COLS.map(col=>`<label style="margin-right:8px;font-size:12px"><input type="checkbox" id="${pre}_${col[0]}" ${col[2].some(a=>(acts || []).indexOf(a) >= 0) ? 'checked' : ''} ${dis}> ${col[1]}</label>`).join('');
+  return `
+    <div class="section-title" style="margin-top:0">Department Architecture</div>
+    <p style="color:var(--muted);font-size:13px;margin-top:0">The firm runs by function. Each department runs the modules below and
+      reaches nothing else, apart from the common modules, what is shared with it, and records linked to its own work (a client named on
+      somebody's review opens for them, read-only). It is a ceiling on top of roles: a role still decides what somebody may do inside
+      a module. Administrators are never limited by it. No module is removed by any of this — every one stays, under the department it belongs to.</p>
+
+    <div class="card" id="daEnforceCard"><label style="display:flex;gap:10px;align-items:center;font-weight:600">
+      <input type="checkbox" id="daEnforce" ${on ? 'checked' : ''} ${dis} onchange="daSetEnforce(this.checked)">
+      Department-wise access is ${on ? 'ON' : 'OFF'}</label>
+      <div class="small-note" style="margin-top:6px">${on ? 'Everybody but administrators and partners reaches only their departments\' modules, the common ones, and what is shared below.'
+        : 'Off: nobody is limited by department; roles and scopes alone decide, as before.'}
+        ${unassigned.length ? ` <b>${unassigned.length}</b> active ${unassigned.length === 1 ? 'person is' : 'people are'} in no department and reach only the common modules.` : ''}</div></div>
+
+    <div class="section-title">Departments and their modules</div>
+    ${deptCards || '<div class="empty">No active departments. Add them in Setup › Organization &amp; Hierarchy › Departments.</div>'}
+
+    <div class="section-title">Common for all</div>
+    <div class="card" id="daCommonCard"><div class="small-note" style="margin-bottom:6px">Everybody reaches these, in a department or not.</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${common.map(fid=>`<span class="badge info">${esc(daFnLabel(fid))}</span>`).join('')}</div>
+      ${may ? `<button class="btn sm" style="margin-top:8px" onclick="daEditCommon()">Change</button>` : ''}</div>
+
+    <div class="section-title">Shared across departments</div>
+    <div class="card" id="daCrossCard"><div class="small-note" style="margin-bottom:6px">A module of one department given to another, with the actions written down — e.g. Sales may view CMS.</div>
+      <div class="table-wrap"><table><thead><tr><th>Department</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
+      ${cross.map((x, i)=>`<tr><td>${esc(deptName(x.dept) || x.dept)}</td><td>${esc(daFnLabel(x.fn))}</td><td class="small-note">${esc(daColsOf(x.actions))}</td>
+        <td>${may ? `<button class="btn sm ghost" onclick="daRemoveCross(${i})">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing shared.</div></td></tr>'}
+      </tbody></table></div>
+      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <select id="daCrossDept">${depts.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
+        <select id="daCrossFn">${daFnOptions()}</select><span>${colChecks('daCross', ['view'])}</span>
+        <button class="btn sm" onclick="daAddCross()">Share</button></div>` : ''}</div>
+
+    <div class="section-title">Given to one person</div>
+    <div class="card" id="daGrantCard"><div class="small-note" style="margin-bottom:6px">A module somebody needs that their department does not run.</div>
+      <div class="table-wrap"><table><thead><tr><th>Person</th><th>Module</th><th>Allowed</th><th></th></tr></thead><tbody>
+      ${grantRows.map(([mid, fid, acts])=>`<tr><td>${esc(teamName(mid))}</td><td>${esc(daFnLabel(fid))}</td><td class="small-note">${esc(daColsOf(acts))}</td>
+        <td>${may ? `<button class="btn sm ghost" onclick="daRemoveGrant('${esc(mid)}','${esc(fid)}')">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Nothing given to anybody.</div></td></tr>'}
+      </tbody></table></div>
+      ${may ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <select id="daGrantWho">${live.filter(t=>!isAdmin(t)).map(t=>`<option value="${esc(t.id)}">${esc(t.name || t.email || t.id)}</option>`).join('')}</select>
+        <select id="daGrantFn">${daFnOptions()}</select><span>${colChecks('daGrant', ['view'])}</span>
+        <button class="btn sm" onclick="daAddGrant()">Give</button></div>` : ''}</div>
+
+    <div class="section-title">Who is in which department</div>
+    <div class="card" id="daPeopleCard"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Departments</th><th>Reaches</th><th></th></tr></thead><tbody>
+      ${live.map(t=>{ const ds = DeptArch.departmentsOf(t, DB.config); const r = DeptArch.resolve(t, DB.config);
+        const reach = isAdmin(t) ? 'Everything (administrator)' : Object.keys(r.fns).length + ' modules';
+        return `<tr data-member="${esc(t.id)}"><td>${esc(t.name || t.email || t.id)}</td><td>${esc(t.role || '')}</td>
+          <td>${ds.map(d=>`<span class="badge muted">${esc(d.name)}</span>`).join(' ') || (isAdmin(t) ? '' : '<span class="badge warn">None</span>')}</td>
+          <td class="small-note">${esc(reach)}</td>
+          <td>${mayMapPeople() ? `<button class="btn sm" onclick="daEditPerson('${esc(t.id)}')">Change</button>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></div>
+
+    <div class="section-title">Modules the firm adds</div>
+    <div class="card" id="daCustomCard"><div class="small-note" style="margin-bottom:6px">A module not built yet: it shows in its department as “Coming soon” until it is.</div>
+      ${DeptArch.customFunctions(DB.config).map(f=>`<span class="badge muted" style="margin-right:6px">${esc(f.label)}${may ? ` <a href="javascript:void 0" onclick="daRemoveCustom('${esc(f.id)}')" title="Remove">×</a>` : ''}</span>`).join('') || '<span class="small-note">None.</span>'}
+      ${may ? `<div class="row" style="gap:8px;margin-top:8px"><input type="text" id="daCustomName" placeholder="Module name" style="border:1px solid var(--line);border-radius:8px;padding:6px 10px">
+        <select id="daCustomDept">${depts.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
+        <button class="btn sm" onclick="daAddCustom()">Add</button></div>` : ''}</div>`;
+}
+async function daSetEnforce(onNow){
+  if(!daMayEdit()) return;
+  if(!onNow && !confirm('Switch department-wise access off?\n\nNobody is limited by department any more; roles and scopes alone decide. Nothing is deleted, and switching it back on restores every rule.')) { render(); return; }
+  daCfg().enforce = !!onNow;
+  await daSave('Department-wise access ' + (onNow ? 'switched on' : 'switched off'), onNow ? 'on' : 'off');
+}
+function daEditDept(deptId){
+  const d = deptById(deptId); if(!d || !daMayEdit()) return;
+  const fns = DeptArch.departmentFunctions(d, DB.config);
+  const rows = DeptArch.allFunctions(DB.config).map(f=>{
+    const acts = fns[f.id] || [];
+    return `<tr><td><label><input type="checkbox" class="daIn" data-fn="${esc(f.id)}" ${fns[f.id] ? 'checked' : ''}> ${esc(daFnLabel(f.id))}</label></td>
+      ${DA_COLS.map(col=>`<td style="text-align:center"><input type="checkbox" class="daAct" data-fn="${esc(f.id)}" data-col="${col[0]}" ${fns[f.id] && col[2].some(a=>acts.indexOf(a) >= 0) ? 'checked' : ''}></td>`).join('')}</tr>`;
+  }).join('');
+  openModal('Modules of ' + d.name, `<div class="small-note" style="margin-bottom:8px">Tick a module to give it to ${esc(d.name)}, and the actions it allows there.</div>
+    <div class="table-wrap" style="max-height:60vh;overflow:auto"><table><thead><tr><th>Module</th>${DA_COLS.map(c=>`<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`,
+    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="daDeptSave" onclick="daSaveDept('${esc(deptId)}')">Save</button>`);
+}
+async function daSaveDept(deptId){
+  const d = deptById(deptId); if(!d) return;
+  const map = {};
+  document.querySelectorAll('#modalBody .daIn').forEach(el=>{
+    if(!el.checked) return;
+    const fid = el.getAttribute('data-fn');
+    const cols = Array.from(document.querySelectorAll('#modalBody .daAct[data-fn="' + fid + '"]')).filter(x=>x.checked).map(x=>x.getAttribute('data-col'));
+    map[fid] = daActsFromCols(cols.length ? cols : ['view']);
+  });
+  const c = daCfg(); c.map = c.map || {}; c.map[deptId] = map;
+  closeModal();
+  await daSave('Department modules changed', d.name + ': ' + Object.keys(map).map(daFnLabel).join(', '));
+}
+async function daResetDept(deptId){
+  const c = daCfg(); if(!c.map || !c.map[deptId]) return;
+  if(!confirm('Put ' + deptName(deptId) + ' back to the modules the Work Track sheet gives it?')) return;
+  delete c.map[deptId];
+  await daSave('Department modules back to the sheet', deptName(deptId));
+}
+function daEditCommon(){
+  const common = DeptArch.commonFunctions(DB.config);
+  openModal('Common for all', `<div style="max-height:60vh;overflow:auto">${DeptArch.allFunctions(DB.config).map(f=>`<div><label><input type="checkbox" class="daCommon" data-fn="${esc(f.id)}" ${common.indexOf(f.id) >= 0 ? 'checked' : ''}> ${esc(daFnLabel(f.id))}</label></div>`).join('')}</div>`,
+    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="daSaveCommon()">Save</button>`);
+}
+async function daSaveCommon(){
+  daCfg().common = Array.from(document.querySelectorAll('#modalBody .daCommon')).filter(x=>x.checked).map(x=>x.getAttribute('data-fn'));
+  closeModal();
+  await daSave('Common modules changed', daCfg().common.map(daFnLabel).join(', '));
+}
+function daColsPicked(pre){ return DA_COLS.filter(c=>{ const el = document.getElementById(pre + '_' + c[0]); return el && el.checked; }).map(c=>c[0]); }
+async function daAddCross(){
+  const dept = (document.getElementById('daCrossDept') || {}).value, fn = (document.getElementById('daCrossFn') || {}).value;
+  const cols = daColsPicked('daCross');
+  if(!dept || !fn || !cols.length){ alert('Pick a department, a module and at least one action.'); return; }
+  const c = daCfg(); c.cross = (Array.isArray(c.cross) ? c.cross : []).filter(x=>!(x.dept === dept && x.fn === fn));
+  c.cross.push({dept, fn, actions: daActsFromCols(cols)});
+  await daSave('Module shared with a department', daFnLabel(fn) + ' → ' + deptName(dept) + ' (' + cols.join(', ') + ')');
+}
+async function daRemoveCross(i){
+  const c = daCfg(); const x = (c.cross || [])[i]; if(!x) return;
+  c.cross.splice(i, 1);
+  await daSave('Shared module removed', daFnLabel(x.fn) + ' → ' + deptName(x.dept));
+}
+async function daAddGrant(){
+  const who = (document.getElementById('daGrantWho') || {}).value, fn = (document.getElementById('daGrantFn') || {}).value;
+  const cols = daColsPicked('daGrant');
+  if(!who || !fn || !cols.length){ alert('Pick a person, a module and at least one action.'); return; }
+  const c = daCfg(); c.userGrants = c.userGrants || {}; c.userGrants[who] = c.userGrants[who] || {};
+  c.userGrants[who][fn] = daActsFromCols(cols);
+  await daSave('Module given to a person', daFnLabel(fn) + ' → ' + teamName(who) + ' (' + cols.join(', ') + ')');
+}
+async function daRemoveGrant(who, fn){
+  const c = daCfg(); if(!c.userGrants || !c.userGrants[who]) return;
+  delete c.userGrants[who][fn];
+  if(!Object.keys(c.userGrants[who]).length) delete c.userGrants[who];
+  await daSave('Module taken back from a person', daFnLabel(fn) + ' — ' + teamName(who));
+}
+function daEditPerson(id){
+  const t = (DB.team || []).find(x=>x && x.id === id); if(!t || !mayMapPeople()) return;
+  const mine = userDepartments(t);
+  openModal('Departments — ' + (t.name || t.email || ''), deptActive().map(d=>`<div><label><input type="checkbox" class="daPersonDept" data-dept="${esc(d.id)}" ${mine.indexOf(d.id) >= 0 ? 'checked' : ''}> ${esc(d.name)}</label></div>`).join('')
+    + '<div class="small-note" style="margin-top:8px">The first one ticked is their primary department.</div>',
+    `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="daPersonSave" onclick="daSavePerson('${esc(id)}')">Save</button>`);
+}
+async function daSavePerson(id){
+  const t = (DB.team || []).find(x=>x && x.id === id); if(!t) return;
+  const before = userDepartmentNames(t).join(', ');
+  setUserDepartments(t, Array.from(document.querySelectorAll('#modalBody .daPersonDept')).filter(x=>x.checked).map(x=>x.getAttribute('data-dept')));
+  closeModal();
+  deptInvalidate();
+  if(await save('team') === false){ alert('It could not be saved — nothing was changed.'); return; }
+  try { await logAudit('Team', t.id, 'Departments changed', [{field: 'Departments', oldValue: before, newValue: userDepartmentNames(t).join(', ')}]); } catch(e){}
+  render();
+}
+async function daAddCustom(){
+  const name = String((document.getElementById('daCustomName') || {}).value || '').trim();
+  const dept = (document.getElementById('daCustomDept') || {}).value;
+  if(!name){ alert('Type the module\'s name.'); return; }
+  const c = daCfg(); c.custom = Array.isArray(c.custom) ? c.custom : [];
+  const id = 'x_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);
+  if(c.custom.some(f=>f.id === id) || DeptArch.fnById(id)){ alert('There is a module of that name already.'); return; }
+  c.custom.push({id, label: name});
+  if(dept){ const d = deptById(dept); c.map = c.map || {};
+    if(!c.map[dept]){ c.map[dept] = DeptArch.departmentFunctions(d, Object.assign({}, DB.config, {deptArch: Object.assign({}, c, {map: {}})})); }
+    c.map[dept][id] = DeptArch.ACTIONS.slice(); }
+  await daSave('Module added (coming soon)', name + (dept ? ' — ' + deptName(dept) : ''));
+}
+async function daRemoveCustom(id){
+  const c = daCfg(); const f = (c.custom || []).find(x=>x.id === id); if(!f) return;
+  if(!confirm('Remove “' + f.label + '” from the department map? It was not built yet, so nothing is lost.')) return;
+  c.custom = c.custom.filter(x=>x.id !== id);
+  Object.keys(c.map || {}).forEach(d=>{ delete c.map[d][id]; });
+  (c.cross = (c.cross || []).filter(x=>x.fn !== id));
+  Object.keys(c.userGrants || {}).forEach(m=>{ delete c.userGrants[m][id]; });
+  await daSave('Module removed from the map', f.label);
+}
 function renderSettingsDepartments(){
   const may = mayMapPeople();
   const all = deptAll();
@@ -102806,8 +103281,9 @@ function renderSettingsDepartments(){
     <div class="section-title" style="margin-top:0">Departments</div>
     <p style="color:var(--muted);font-size:13px;margin-top:0">The list every account picks from. One person may
       be in more than one — somebody who splits their week between Sales and Operations is in both, on one
-      account, not two. A department records who somebody is; it does not grant them anything, and changing it
-      never changes what they may see or do.</p>
+      account, not two. Since 08-12-2026 the firm runs by function: a department decides which modules somebody
+      reaches (Setup › User &amp; Access Management › Department Architecture). It never grants more than their
+      role allows.</p>
     ${may ? `<div class="row" style="margin:0 0 14px;gap:8px">
       <input type="text" id="newDeptName" placeholder="New department name"
         style="border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px;min-width:240px"

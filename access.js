@@ -36,6 +36,8 @@
    visible lead, a document of a visible client). */
 'use strict';
 const PLV = require('./public/partner-levels.js');
+/* Departments and the functions each runs (public/dept-arch.js — the page reads the same file). */
+const DA = require('./public/dept-arch.js');
 
 /* ---- platforms ---------------------------------------------------------- */
 function hostList(s) { return String(s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean); }
@@ -154,6 +156,89 @@ function createAccess({ getStore, revision }) {
 
   /* ---- who is asking ---- */
   function principal(user) {
+    const p = principalOf(user);
+    if (p && !isPartnerSide(p)) p.dept = deptOf(p);
+    return p;
+  }
+  /* DEPARTMENTS (08-12-2026). Which functions this person reaches, from the
+     departments they are in (public/dept-arch.js). A ceiling on top of scope:
+     only a real administrator is outside it, and only while the firm keeps
+     department-wise access on. Partners and their staff follow their level. */
+  function deptOf(p) {
+    const cfg = value('config', {}) || {};
+    const realAdmin = p.user && (p.user.role === 'admin' || (p.member && p.member.role === 'Admin'));
+    if (realAdmin || !DA.enforced(cfg)) return { applies: false, fns: {} };
+    const r = DA.resolve(p.member || { id: '' }, cfg);
+    return { applies: true, fns: r.fns, depts: r.depts };
+  }
+  /* How a store stands for this person: null (as everybody else), 'deny' (its
+     records belong to a function outside their departments) or 'linked'
+     (outside them, but other work touches it: only the records linked to what
+     they can see). */
+  function deptMode(p, key) {
+    if (!p || !p.dept || !p.dept.applies) return null;
+    const rule = DA.storeRule(key);
+    if (!rule) return null;
+    if (rule.closed) return DA.allows(p.dept.fns, rule.closed, 'view') ? null : 'deny';
+    return DA.allows(p.dept.fns, rule.shared, 'view') ? null : 'linked';
+  }
+  /* The actions a closed store allows this person (null: not a closed store). */
+  function deptActions(p, key) {
+    if (!p || !p.dept || !p.dept.applies) return null;
+    const rule = DA.storeRule(key);
+    if (!rule || !rule.closed) return null;
+    const out = new Set();
+    rule.closed.forEach((fid) => (p.dept.fns[fid] || []).forEach((a) => out.add(a)));
+    return out;
+  }
+  function deptStoreName(key) {
+    const rule = DA.storeRule(key) || {};
+    const f = DA.fnById((rule.closed || rule.shared || [])[0]);
+    return f ? f.label : key;
+  }
+  /* The stores read row by row when somebody sees only what is linked to them. */
+  const LINKED_KEYS = Array.from(new Set(BUSINESS_ROWS.concat(DA.SHARED_STORES, ['tasks', 'queries', 'queryReplies', 'projects',
+    'projectTasks', 'projectClients', 'djtEntries', 'workActivities', 'supportQueries'])));
+  /* What somebody outside a function still sees of its records: their own, the
+     records their own visible work names (the client on their review, the lead
+     on their task), and what hangs off those. */
+  function linkedPrincipal(p) {
+    return { kind: 'deptlinked', unrestricted: false, user: p.user, member: p.member, base: p,
+      ids: new Set(p.member ? [p.member.id] : []), pobs: new Set(), branch: null, scope: 'own', label: p.label };
+  }
+  function linkedReach(p) {
+    const ck = 'L|' + (p.user && p.user.id) + '|' + (revision ? revision() : 0);
+    const hit = cache.get(ck);
+    if (hit && Date.now() - hit.at < 5000) return hit.seen;
+    const lp = linkedPrincipal(p);
+    const seen = new Set();
+    const baseSeen = restricted(p) ? reach(p) : null;
+    const rows = LINKED_KEYS.map((k) => [k, list(k)]);
+    rows.forEach(([k, l]) => {
+      const mine = deptMode(p, k) === null;
+      l.forEach((r) => {
+        const id = rowKey(r);
+        if (!id) return;
+        /* Their own record: it is in, and so is every record it names (the client on
+           their review, the lead on their task). */
+        if (direct(r, lp)) { seen.add(id); LINK_FIELDS.forEach((f) => { if (r[f]) seen.add(String(r[f])); }); return; }
+        if (!mine) return;
+        /* A record of their own departments that they can see: it is in, and
+           so is every record it names. */
+        const visible = !baseSeen || !rowKeysFor(p).includes(k) || baseSeen.has(id);
+        if (!visible) return;
+        seen.add(id);
+        LINK_FIELDS.forEach((f) => { if (r[f]) seen.add(String(r[f])); });
+      });
+    });
+    for (let pass = 0; pass < 2; pass++) {
+      rows.forEach(([, l]) => l.forEach((r) => { const k = rowKey(r); if (k && !seen.has(k) && linked(r, seen)) seen.add(k); }));
+    }
+    if (cache.size > 500) cache.clear();
+    cache.set(ck, { seen, at: Date.now() });
+    return seen;
+  }
+  function principalOf(user) {
     if (!user) return null;
     const team = list('team');
     const live = team.filter((t) => t && t.id && !t.deletedAt);
@@ -232,10 +317,11 @@ function createAccess({ getStore, revision }) {
     for (const f of LINK_FIELDS) { const v = row[f]; if (v && seen.has(String(v))) return true; }
     return false;
   }
-  const rowKeysFor = (p) => (isPartnerSide(p) ? PARTNER_ROWS : BUSINESS_ROWS);
+  const rowKeysFor = (p) => (p && p.kind === 'deptlinked' ? LINKED_KEYS : isPartnerSide(p) ? PARTNER_ROWS : BUSINESS_ROWS);
   /* Every record id in reach, across the stores this person reads row by row. */
   const cache = new Map();
   function reach(p) {
+    if (p && p.kind === 'deptlinked') return linkedReach(p.base);
     const ck = (p.user && p.user.id) + '|' + (revision ? revision() : 0);
     const hit = cache.get(ck);
     if (hit && Date.now() - hit.at < 5000) return hit.seen;
@@ -284,6 +370,14 @@ function createAccess({ getStore, revision }) {
   }
   function read(key, text, p) {
     if (key === 'team' && text !== undefined && p && !isPartnerSide(p)) text = teamPrivacy(text, p);
+    const dm = text === undefined ? null : deptMode(p, key);
+    if (dm === 'deny') return null;
+    if (dm === 'linked') {
+      const rows = parse(text, null);
+      if (!Array.isArray(rows)) return text;
+      const seen = linkedReach(p);
+      return JSON.stringify(rows.filter((r) => { const k = rowKey(r); return !!k && seen.has(k); }));
+    }
     if (!restricted(p) || text === undefined) return text;
     if (!readable(key, p)) return null;
     if (isPartnerSide(p) && key === 'team') return JSON.stringify(teamView(parse(text, []), p));
@@ -360,6 +454,22 @@ function createAccess({ getStore, revision }) {
   }
   /* Whether this person may make this change. Returns { error } or { patch }. */
   function authorize(key, storedText, body, headers, p) {
+    const dm = deptMode(p, key);
+    if (dm === 'deny') return { error: deptStoreName(key) + ' belongs to a department you are not in, so ' + key + ' cannot be changed from your account.' };
+    const acts = deptActions(p, key);
+    if (acts) {
+      const patch0 = body && body.patch;
+      const need = [];
+      if (!patch0) need.push('edit');
+      else if (patch0.kind === 'rows') {
+        if (asArr(patch0.adds).length) need.push('create');
+        if (asArr(patch0.removed).length) need.push('delete');
+        if (asArr(patch0.changes).length && !DA.CHANGE_ACTIONS.some((a) => acts.has(a))) need.push('edit');
+      } else need.push('edit');
+      const missing = need.filter((a) => a !== 'edit' ? !acts.has(a) : !DA.CHANGE_ACTIONS.some((x) => acts.has(x)));
+      if (missing.length) return { error: 'Your department allows ' + (Array.from(acts).join(', ') || 'nothing') + ' on ' + deptStoreName(key) + ' — not ' + missing.join(', ') + '.' };
+    }
+    if (dm === 'linked') return authorize(key, storedText, body, headers, linkedPrincipal(p));
     if (!restricted(p)) return {};
     if (!writable(key, p)) return { error: 'You cannot change ' + key + '.' };
     if (!rowChecked(key, p)) return {};
@@ -383,7 +493,9 @@ function createAccess({ getStore, revision }) {
     const fresh = new Set(asArr(patch.adds).map(rowKey).filter(Boolean));
     const seenAfter = new Set([...seen, ...fresh]);
     const visibleAfter = (row) => (HR_ROWS.includes(key) ? row.userId === p.member.id
-      : direct(row, p) || linked(row, seenAfter));
+      : direct(row, p) || linked(row, seenAfter)
+        /* seen from another department because their own work names it: a change to it does not move that */
+        || (p.kind === 'deptlinked' && seen.has(rowKey(row))));
     const mine = (row) => key === 'team' || rowVisible(key, row, p, seen);
     for (const c of asArr(patch.changes)) {
       const k = c && rowKey(c); if (k === null) continue;
@@ -459,6 +571,10 @@ function createAccess({ getStore, revision }) {
   }
   /* A partner may only delete their own per-file stores; core stores need an admin. */
   function deletable(key, p) {
+    const dm = deptMode(p, key);
+    if (dm) return false;          // a store outside their departments, or seen only in part
+    const acts = deptActions(p, key);
+    if (acts && !acts.has('delete')) return false;
     if (!restricted(p) || !isPartnerSide(p)) return true;
     return PARTNER_FILE_PREFIXES.some((pre) => key.startsWith(pre));
   }
@@ -475,6 +591,10 @@ function createAccess({ getStore, revision }) {
       // The stores this person's page may save at all (everything when null).
       writable: restricted(p) && isPartnerSide(p) ? PARTNER_ROWS.concat(HR_ROWS, ['team']) : null,
       writablePrefixes: restricted(p) && isPartnerSide(p) ? PARTNER_FILE_PREFIXES.slice() : null,
+      /* Departments (dept-arch.js): the functions this person reaches and the stores closed to them. */
+      dept: p.dept && p.dept.applies ? { applies: true, fns: p.dept.fns, depts: p.dept.depts || [],
+        closed: DA.CLOSED_STORES.filter((k) => deptMode(p, k) === 'deny'),
+        linked: DA.SHARED_STORES.filter((k) => deptMode(p, k) === 'linked') } : { applies: false },
     };
   }
   /* Which platform this person signs in on. A partner (and their staff) on
@@ -596,7 +716,7 @@ function createAccess({ getStore, revision }) {
   function readStamp(user, key) { const p = principal(user); return p && !restricted(p) ? 'full' : 'plain'; }
 
   return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary, filterRead, guardWrite, mayDeleteStore, scopeParts,
-    mayUsePlatform, reach, rowVisible, readStamp };
+    mayUsePlatform, reach, rowVisible, readStamp, deptMode };
 }
 
 module.exports = { createAccess, platformOf, PLATFORM_LABEL, BUSINESS_ROWS, PARTNER_ROWS, HR_ROWS, PARTNER_SHARED };

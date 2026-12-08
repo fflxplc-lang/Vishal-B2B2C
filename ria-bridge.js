@@ -159,8 +159,9 @@ function install({ app, checkApiKey, signedInUser, access, rawStore, storeList, 
     const p = access.principal(user);
     if (!p) return { error: 401 };
     const m = p.member || {};
-    const admin = p.kind === 'admin' || (p.kind === 'partner' && !!p.unrestricted);
-    const allowed = admin || !!(m.adminFlags && m.adminFlags.useAiAssistant);
+    /* Everyone-scope staff held to their departments (dept-arch.js) read through access.read like anybody else. */
+    const admin = (p.kind === 'admin' && !(p.dept && p.dept.applies)) || (p.kind === 'partner' && !!p.unrestricted);
+    const allowed = admin || p.kind === 'admin' || !!(m.adminFlags && m.adminFlags.useAiAssistant);
     if (!allowed) return { error: 403 };
     /* Who may approve a recommendation: the same people who approve an asset
        allocation (an administrator, or "Approve Allocations"). */

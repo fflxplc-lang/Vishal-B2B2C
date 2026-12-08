@@ -161,6 +161,14 @@ async function suite(opts, body){
 
     if(opts.signIn !== false){
       await signIn(page, BASE);
+      /* Department-wise access (public/dept-arch.js, 08-12-2026) is on by default. The suites written
+         before it sign colleagues in with no department, so it is turned off for them; a suite about
+         departments says {departments: true}. */
+      if(!opts.departments) await page.evaluate(async () => {
+        if(typeof DB === 'undefined' || !DB.config || (DB.config.deptArch && DB.config.deptArch.enforce === false)) return;
+        DB.config.deptArch = Object.assign({}, DB.config.deptArch || {}, {enforce: false});
+        await save('config');
+      }).catch(() => {});
       if(opts.mail) await t.useMail();
       await t.home();
     }
