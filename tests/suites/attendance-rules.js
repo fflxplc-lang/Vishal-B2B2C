@@ -99,10 +99,10 @@ suite({mail: true}, async t => {
       const c = hrCfg(); c.day.punchInFrom = '00:00'; c.day.punchOutUntil = '23:59'; DB.hrConfig = c; await save('hrConfig');
       const was = currentUser; currentUser = a.who;
       await hrPunchIn();
-      await hrPunchOut();
+      await hrPunchOutNow();
       const first = hrAttendanceOf(a.who, hrToday()).sessions[0].out;
       await new Promise(r=>setTimeout(r, 1100));
-      await hrPunchOut();
+      await hrPunchOutNow();
       const rec = hrAttendanceOf(a.who, hrToday());
       const server = ((await sget('hrAttendance')) || []).find(x=>x.id === rec.id) || {};
       const html = hrPunchButtonsHtml(rec, 'sm');

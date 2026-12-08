@@ -240,7 +240,7 @@ suite(async t => {
   await t.step('punching out closes the books and keeps them', async () => {
     const r = await t.eval(async ()=>{
       const before = hrSessionTimes(hrOpenSession(hrAttendanceOf(me().id, hrToday())));
-      await hrPunchOut();
+      await hrPunchOutNow();
       const rec = hrAttendanceOf(me().id, hrToday());
       const s = (rec.sessions || [])[0];
       const after = hrSessionTimes(s);

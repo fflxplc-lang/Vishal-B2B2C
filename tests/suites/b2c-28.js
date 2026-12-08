@@ -4,7 +4,7 @@
    Leave: a second request over the same dates is refused (page and
    server), and approved leave can be cancelled whole or in part, with the
    remaining dates still approved and the cancelled ones no longer leave.
-   DST: work goes only to your level or below, a reassigned task keeps who
+   DST: work may go to anybody, whatever their level (04-12-2026), a reassigned task keeps who
    gave it and every hand-over and stays visible to them, completion is
    credited to whoever held it, and the Assigned Date cannot be in the past. */
 const {suite} = require('../lib/harness');
@@ -152,13 +152,15 @@ suite(async t => {
     return 'no dates, outside dates, wrong status and kept-on-a-cancelled-date all 422; a proper part-cancel 200';
   });
 
-  await t.step('DST: only your level and below are offered, and the server refuses upwards', async () => {
-    t.expectConsole(/422/);
+  await t.step('DST: anybody may be given a task, whatever their level — page and server (04-12-2026)', async () => {
     const r = await t.eval(async (a) => {
       eval(a.TEAM);
       const wasUser = currentUser;
       currentUser = 'ZT2';
-      const offered = {up: dstMayAssignTo('ZT1'), boss: dstMayAssignTo('ZT0'), peer: dstMayAssignTo('ZT2b'), down: dstMayAssignTo('ZT3'), self: dstMayAssignTo('ZT2')};
+      const html = viewTaskForm('new');   // the Create DST page, as ZZ Exec
+      const ids = ((window._pickRows && window._pickRows['f_assignTo']) || []).map(x=>x.value);
+      const note = /level or below/.test(html);
+      const offered = {up: ids.includes('ZT1'), boss: ids.includes('ZT0'), peer: ids.includes('ZT2b'), down: ids.includes('ZT3'), self: ids.includes('ZT2'), note, n: ids.length};
       currentUser = wasUser;
       // The signed-in account becomes ZZ Exec for the server's check.
       const ex = DB.team.find(t => t.id === 'ZT2'); ex.email = a.email;
@@ -184,10 +186,10 @@ suite(async t => {
       return {offered, up: up.status, upErr: upBody.error || '', down: down.status, sys: sys.status, after: after.status};
     }, {TEAM, email: require('../lib/signin').EMAIL});
     const o = r.offered;
-    if(o.up || o.boss || !o.peer || !o.down || !o.self) throw new Error('offered: ' + JSON.stringify(o));
-    if(r.up !== 422 || !/level/.test(r.upErr) || r.down !== 200) throw new Error(JSON.stringify(r));
+    if(!o.up || !o.boss || !o.peer || !o.down || !o.self || o.note) throw new Error('offered: ' + JSON.stringify(o));
+    if(r.up !== 200 || r.down !== 200) throw new Error(JSON.stringify(r));
     if(r.sys !== 200 || r.after !== 200) throw new Error('a task BOSS raised for the manager blocked saves: ' + JSON.stringify(r));
-    return 'manager and boss refused; peer, junior and self allowed; server 422 upwards from the form, 200 downwards; a task BOSS raises for the manager is accepted and blocks nothing';
+    return 'manager, boss, peer, junior and self all offered, no level note; server 200 upwards and downwards; a task BOSS raises for the manager blocks nothing';
   });
 
   await t.step('a reassigned task keeps who gave it, every hand-over, and the completer', async () => {
@@ -222,8 +224,6 @@ suite(async t => {
     t.expectConsole(/422/);
     const r = await t.eval(async () => {
       openDSTCreateForm();
-      /* Earlier steps' saves can still redraw the page; let them land
-         before typing, as a person would. */
       await new Promise(r => setTimeout(r, 600));
       const a = document.getElementById('f_assignedDate'), dd = document.getElementById('f_dueDate');
       const d = new Date(); d.setDate(d.getDate() - 9); const past = hrDateKey(d);

@@ -141,6 +141,8 @@ suite(async t => {
         kind = el.tagName + ':' + el.type;
         document.getElementById('f_subDesc').value = desc;
         el.value = time;
+        /* since 03-12-2026 the end time is required too */
+        document.getElementById('f_subEnd').value = time.replace(/^(\d\d)/, h=>String(Math.min(23, +h + 1)).padStart(2, '0'));
         await saveSubTaskRow(pid);
         await new Promise(z=>setTimeout(z, 200));
       };
@@ -164,43 +166,42 @@ suite(async t => {
     const r = await t.eval(async (pid)=>{
       const sub = DB.tasks.find(x=>x.parentTaskId === pid && x.description === 'ZZ call client');
       const el = document.getElementById('tt_' + sub.id);
-      el.value = '17:45';
+      el.value = '09:30';
       el.dispatchEvent(new Event('change', {bubbles: true}));
-      const audited = ()=>DB.auditLog.some(a=>a.recordId === pid && (a.details || []).some(d=>(d.field === 'Task Time' || d.field === 'Start – End') && d.newValue === '17:45'));
-      for(let i = 0; i < 30 && !(sub.taskTime === '17:45' && audited()); i++) await new Promise(z=>setTimeout(z, 100));
+      const audited = ()=>DB.auditLog.some(a=>a.recordId === pid && (a.details || []).some(d=>(d.field === 'Task Time' || d.field === 'Start – End') && String(d.newValue).indexOf('09:30') === 0));
+      for(let i = 0; i < 30 && !(sub.taskTime === '09:30' && audited()); i++) await new Promise(z=>setTimeout(z, 100));
       const audit = audited();
       return {now: sub.taskTime, audit};
     }, parent);
-    if(r.now !== '17:45' || !r.audit) throw new Error(JSON.stringify(r));
-    return 'saved 17:45 from the row; audited';
+    if(r.now !== '09:30' || !r.audit) throw new Error(JSON.stringify(r));
+    return 'saved 09:30 from the row; audited';
   });
 
-  await t.step('the task itself has a Task Time, shown in its details, the DST list and DWT', async () => {
+  /* Since 03-12-2026 the main task has no Task Time of its own (asked: "remove the task Time"):
+     the sub-tasks carry the start and end, and only they go to DWT and DJT. */
+  await t.step('the main task has no Task Time field; the sub-tasks keep theirs', async () => {
     const r = await t.eval(async (pid)=>{
-      /* Through the Edit Task form, the way a person sets it. */
       openTaskForm(pid);
       await new Promise(z=>setTimeout(z, 100));
-      const el = document.getElementById('f_taskTime');
-      const kind = el ? el.tagName + ':' + el.type : 'missing';
-      if(el){ el.value = '11:15'; await saveTask(pid); }
-      await new Promise(z=>setTimeout(z, 200));
-      const t = DB.tasks.find(x=>x.id === pid);
+      const modal = !!document.getElementById('f_taskTime');
+      closeModal();
+      navigate('dst', 'edit:' + pid);
+      await new Promise(z=>setTimeout(z, 150));
+      const page = !!document.getElementById('f_taskTime');
       navigate('dst', pid);
       await new Promise(z=>setTimeout(z, 150));
       const info = document.getElementById('content').innerText;
+      const subPickers = document.querySelectorAll('input[type=time][id^="tt_"]').length;
       navigate('dst');
       await new Promise(z=>setTimeout(z, 150));
-      const row = [...document.querySelectorAll('#dstTable tbody tr')].find(tr=>/ZZ share portfolio report/.test(tr.innerText));
-      const st = dwtState();
-      const block = dwtBlocks(currentUser, weekDates(weekStartOf(t.dueDate))).find(b=>b.sourceId === pid);
-      return {kind, saved: t.taskTime, info, row: row ? row.innerText : '', dwt: block ? block.plannedStart : 'none'};
+      const head = [...document.querySelectorAll('#dstTable thead tr:first-child th')].map(th=>th.textContent.trim());
+      return {modal, page, info: /Task Time/.test(info), subPickers, head};
     }, parent);
-    if(r.kind !== 'INPUT:time') throw new Error('the task form\'s Task Time is ' + r.kind);
-    if(r.saved !== '11:15') throw new Error('saved ' + r.saved);
-    if(!/Task Time\s+11:15/i.test(r.info)) throw new Error('the DST information does not show 11:15');
-    if(!/, 11:15/.test(r.row)) throw new Error('the DST list does not show the time beside the due date: ' + r.row);
-    if(r.dwt !== '11:15') throw new Error('DWT puts the task at ' + r.dwt);
-    return 'saved 11:15; shown in details, list ("…, 11:15") and at 11:15 in DWT';
+    if(r.modal || r.page) throw new Error('a Task Time field is still on the main task form');
+    if(r.info) throw new Error('the task details still show a Task Time');
+    if(r.head.indexOf('Task Time') >= 0) throw new Error('the DST list still has a Task Time column');
+    if(r.subPickers < 2) throw new Error('the sub-tasks lost their times');
+    return 'no Task Time on the main task (form, details, list); ' + r.subPickers + ' sub-task start pickers remain';
   });
 
   await t.step('clicking a date or time field opens its calendar', async () => {

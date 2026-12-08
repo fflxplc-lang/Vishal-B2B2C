@@ -22,7 +22,7 @@ suite(async t => {
     await t.page.click('#piDoneOk'); await t.wait(300);
     const r = await t.eval(async ()=>{
       const closed = !document.getElementById('piDone');
-      await hrPunchOut(); await new Promise(z=>setTimeout(z, 300));
+      await hrPunchOutNow(); await new Promise(z=>setTimeout(z, 300));
       const out = {closed, po: !!document.getElementById('poDone'), pi: !!document.getElementById('piDone')};
       document.getElementById('poDoneOk').click();
       return out;

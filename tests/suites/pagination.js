@@ -75,19 +75,22 @@ suite(async t => {
   });
 
   await t.step('the table search that hides rows as you type is paged on its matches', async () => {
+    /* A table that searches by hiding rows on the page (filterTable). The Business list used to be one; since
+       01-12-2026 it draws a page at a time and searches its records (big-lists.js covers that), so a table of
+       this kind is put on the page here. */
     const r = await t.eval(async ()=>{
-      const now = new Date().toISOString(), today = now.slice(0, 10);
-      for(let i = 1; i <= 20; i++) DB.businessEntries.push({id: 'BIZ-ZZPG' + i, dbtType: 'Investment', sourceOfBusiness: 'CMS', productCategory: 'Mutual Fund', transactionType: 'Purchase',
-        amount: String(1000 * i), status: 'Completed', loggedDate: today, createdAt: now, remarks: i <= 18 ? 'ZZmatch' : 'other', entryMode: 'User'});
-      await save('businessEntries');
-      window._dbtDate = null; navigate('business'); await new Promise(z=>setTimeout(z, 300));
-      const before = document.getElementById('bizTable').__pgBar ? document.getElementById('bizTable').__pgBar.querySelector('.pg-info').textContent.replace(/\s+/g, ' ').trim() : '';
-      filterTable('bizTable', 'zzmatch');
-      const bar = document.getElementById('bizTable').__pgBar;
-      const shown = [...document.querySelectorAll('#bizTable tbody tr')].filter(r=>getComputedStyle(r).display !== 'none').length;
+      navigate('mis'); await new Promise(z=>setTimeout(z, 300));
+      document.getElementById('content').insertAdjacentHTML('beforeend', `<div class="table-wrap"><table id="zzFt"><thead><tr><th>Row</th></tr></thead><tbody>${
+        Array.from({length: 20}, (_, i)=>`<tr><td>${i < 18 ? 'ZZmatch' : 'other'} ${i + 1}</td></tr>`).join('')}</tbody></table></div>`);
+      await new Promise(z=>setTimeout(z, 200));
+      const t0 = document.getElementById('zzFt');
+      const before = t0.__pgBar ? t0.__pgBar.querySelector('.pg-info').textContent.replace(/\s+/g, ' ').trim() : '';
+      filterTable('zzFt', 'zzmatch');
+      const bar = document.getElementById('zzFt').__pgBar;
+      const shown = [...document.querySelectorAll('#zzFt tbody tr')].filter(r=>getComputedStyle(r).display !== 'none').length;
       return {before, after: bar ? bar.querySelector('.pg-info').textContent.replace(/\s+/g, ' ').trim() : '', shown};
     });
-    if(!/of (2\d|[3-9]\d)$/.test(r.before) || !/^Page 1 of 2 · 1–15 of 18$/.test(r.after) || r.shown !== 15) throw new Error(JSON.stringify(r));
+    if(!/1–15 of 20$/.test(r.before) || !/^Page 1 of 2 · 1–15 of 18$/.test(r.after) || r.shown !== 15) throw new Error(JSON.stringify(r));
     return r.before + ' → filtered: ' + r.after;
   });
 

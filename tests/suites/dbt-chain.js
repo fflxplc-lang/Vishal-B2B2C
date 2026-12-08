@@ -54,7 +54,7 @@ suite(async t => {
      after the amount. They are asked only when the transaction type
      says monthly, which the SIP suite checks; here they have to be in
      the list and in their place. */
-  const DBT_FORM = ['dbtType','clientId','leadId','sourceOfBusiness','productCategory',
+  const DBT_FORM = ['dbtType','clientId','leadId','sourceOfBusiness','reviewId','productCategory',
     'platform','transactionType','executionDate','amount','sipStartDate','sipTenure','status'];
 
   await t.step('the form asks what the firm wrote down, in that order', async () => {

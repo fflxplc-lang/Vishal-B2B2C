@@ -16,7 +16,7 @@ suite(async t => {
       window.hrClosedDayWhy = () => ''; window.hrIsSunday = () => false;
       DB.hrAttendance = []; await save('hrConfig'); await save('hrAttendance');
       await hrPunchIn();
-      await hrPunchOut();
+      await hrPunchOutNow();
       await new Promise(z=>setTimeout(z, 400));
       const d = document.getElementById('poDone');
       return {shown: !!d, text: d ? d.innerText : '', focused: document.activeElement && document.activeElement.id};
@@ -38,7 +38,7 @@ suite(async t => {
   await t.step('punching out again says so, with the time it replaced; Esc closes it', async () => {
     await t.wait(61000 - (Date.now() % 60000) + 500);        // into the next minute, so the two times differ
     const r = await t.eval(async ()=>{
-      await hrPunchOut();
+      await hrPunchOutNow();
       await new Promise(z=>setTimeout(z, 400));
       const d = document.getElementById('poDone');
       return {text: d ? d.innerText : ''};

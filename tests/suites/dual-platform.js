@@ -18,12 +18,15 @@
    · a level change taking effect at once, and the write log. */
 const http = require('http');
 const {suite, PORT} = require('../lib/harness');
+const BUILD = {id: ''};
 
 /* One request with a chosen Host, so one server can be both platforms. */
 function req(method, host, path, opts){
   opts = opts || {};
   return new Promise((resolve, reject) => {
-    const headers = Object.assign({Host: host + ':' + PORT}, opts.headers || {});
+    /* Saves carry the page build, as a real page does: the server refuses
+       a write from a page of an older build (buildRefusal). */
+    const headers = Object.assign({Host: host + ':' + PORT}, BUILD.id ? {'X-CRM-Build': BUILD.id, 'X-CRM-Stamped': '1'} : {}, opts.headers || {});
     let body = null;
     if(opts.json !== undefined){ body = JSON.stringify(opts.json); headers['Content-Type'] = 'application/json'; }
     if(opts.form){ body = new URLSearchParams(opts.form).toString(); headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
@@ -52,6 +55,8 @@ const STRONG = 'Zz!passw0rd-';
 suite(async t => {
   const H = {combined: 'localhost', partner: 'partner.localhost', company: 'one.localhost'};
   let admin = (await login(H.combined, ADMIN.email, ADMIN.password)).cookie;
+  { const page = await req('GET', H.combined, '/', {cookie: admin});
+    const m = /window\.CRM_BUILD=("[^"]*")/.exec(page.text || ''); BUILD.id = m ? JSON.parse(m[1]) : ''; }
   const get = async (cookie, key, host) => {
     const r = await req('GET', host || H.combined, '/api/storage/' + key, {cookie});
     return r.status === 200 ? JSON.parse(r.json.value) : {status: r.status};
@@ -109,7 +114,7 @@ suite(async t => {
       if(!a.json || !a.json.ok) throw new Error('account for ' + p.id + ': ' + a.text);
       if(p.id === 'P6' && a.json.account.role !== 'user') throw new Error('L6 with Manage Users became a company admin');
       const s = await login(H.combined, p.email, a.json.password);
-      const c = await req('POST', H.combined, '/api/account/password', {cookie: s.cookie, json: {current: a.json.password, password: STRONG + p.id, confirm: STRONG + p.id}});
+      const c = await req('POST', H.combined, '/api/me/password', {cookie: s.cookie, json: {current: a.json.password, password: STRONG + p.id, confirm: STRONG + p.id}});
       if(!c.json || !c.json.ok) throw new Error('password for ' + p.id + ': ' + c.text);
       session[p.id] = c.cookie;
     }
@@ -128,9 +133,11 @@ suite(async t => {
     if(JSON.stringify(out) !== JSON.stringify(want)) throw new Error(JSON.stringify(out));
     const page = await login(H.company, 'p1@zz.test', STRONG + 'P1');
     if(!/Partners sign in at/.test(page.text) || !/Company Platform/.test(page.text)) throw new Error('the refusal does not say where to go');
-    const lp = await req('GET', H.partner, '/login');
-    if(!/Partner Platform/.test(lp.text)) throw new Error('the partner sign-in page is not branded as such');
-    return 'P1 partner-only, E1 company-only, L7 and admin both; each sign-in page says which platform it is';
+    /* The sign-in pages show only the logo — no "Partner Platform" or
+       "Company Platform" under it (28-11-2026). */
+    const lp = await req('GET', H.partner, '/login'), cp = await req('GET', H.company, '/login');
+    if(/class="platform"/.test(lp.text) || /class="platform"/.test(cp.text)) throw new Error('a sign-in page still names its platform');
+    return 'P1 partner-only, E1 company-only, L7 and admin both; the sign-in pages show only the logo';
   });
 
   t.section('what each level is handed');
@@ -230,7 +237,7 @@ suite(async t => {
     // The staff member signs in on the partner platform and works inside P5's business.
     const s = await login(H.partner, 's5@zz.test', r.account.password);
     if(s.status !== 302) throw new Error('staff sign-in ' + s.status);
-    const c = await req('POST', H.partner, '/api/account/password', {cookie: s.cookie, json: {current: r.account.password, password: STRONG + 'S5', confirm: STRONG + 'S5'}});
+    const c = await req('POST', H.partner, '/api/me/password', {cookie: s.cookie, json: {current: r.account.password, password: STRONG + 'S5', confirm: STRONG + 'S5'}});
     const acc = (await req('GET', H.partner, '/api/me/access', {cookie: c.cookie})).json;
     if(!acc || acc.kind !== 'staff' || acc.partnerTeamOf !== 'P5') throw new Error('staff access: ' + JSON.stringify(acc));
     return 'L3 refused, admin flags and company scope refused, S5 added with an ordinary account and signs in as P5’s staff';
@@ -286,7 +293,7 @@ suite(async t => {
     await pg.waitForTimeout(300);
     const teamPage = await pg.evaluate(() => (document.getElementById('ptTable') || {}).textContent || '');
     await ctx.close();
-    if(r.platform !== 'partner' || !/Partner Platform/.test(r.tag) || !/Partner/.test(r.title)) throw new Error('branding: ' + JSON.stringify(r));
+    if(r.platform !== 'partner' || r.tag !== '' || !/Partner/.test(r.title)) throw new Error('branding: ' + JSON.stringify(r));
     if(r.leads !== '') throw new Error('P5 holds leads it does not own (or seeded samples): ' + r.leads);
     if(r.settings || r.hr || !r.team) throw new Error('menus: ' + JSON.stringify({settings: r.settings, hr: r.hr, team: r.team}));
     if(!/ZZ Staff of P5/.test(teamPage)) throw new Error('My Team does not list S5: ' + teamPage.slice(0, 200));

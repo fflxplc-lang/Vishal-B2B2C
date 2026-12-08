@@ -19,13 +19,13 @@ suite(async t => {
 
   t.section('the section');
 
-  await t.step('the rail carries Partner Journey with its six modules', async () => {
+  await t.step('the rail carries Partner Journey with its seven modules (PNG since 07-12-2026)', async () => {
     const r = await t.eval(()=>{
       const g = railNavGroups().find(x=>x.id==='partnerjourney');
       return g ? {label: g.label, items: railItems(g).map(v=>navFullOf(v))} : null;
     });
     if(!r) throw new Error('no Partner Journey group in the rail');
-    if(r.items.length !== 6) throw new Error('expected six modules, got ' + JSON.stringify(r.items));
+    if(r.items.length !== 7 || !r.items.includes('PNG · Partner Nurture Group')) throw new Error('expected seven modules, got ' + JSON.stringify(r.items));
     return r.items.join(' · ');
   });
 
@@ -196,7 +196,7 @@ suite(async t => {
   t.section('PMS — fee to onboarding');
 
   await t.step('the ARN question reads ARN Holder / Not an ARN Holder', async () => {
-    const r = await t.eval(()=>getBlueprint('PMS').transitions.filter(x=>x.from==='oneToOne' && x.kind==='forward').map(x=>x.label));
+    const r = await t.eval(()=>getBlueprint('PMS').transitions.filter(x=>x.from==='oneToOne' && x.kind==='forward' && x.to!==PNG_STATE).map(x=>x.label));
     if(r.join('|') !== 'Not an ARN Holder|ARN Holder') throw new Error(r.join('|'));
     return r.join(' / ');
   });

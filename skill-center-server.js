@@ -13,12 +13,18 @@
       may not see. Admins and course managers see and manage every course,
       drafts included. Only they may save the library.
 
-   2. VIDEOS AND THUMBNAILS, uploaded straight into a lesson. A file is
-      streamed to disk as it arrives (no base64, no JSON), kept with a small
-      sidecar of what it is, and served back with byte ranges so the HTML5
-      player can seek. Media lives in CRM_SDC_MEDIA_DIR (deploy puts it
-      beside data/, not inside it, so the data backups taken on every deploy
-      do not copy gigabytes of video each time).
+   2. THE VIDEOS ARE THE FIRM'S VIDEO LIBRARY. Videos are uploaded in
+      Setup › Import (lms-videos.js): straight from the browser to the
+      private S3 bucket on AWS, to the server's disk on one machine. A lesson
+      picks one of them (lesson.lmsVideoId) and plays it through a short-lived
+      signed link. Whoever may see a course that uses a library video may
+      play it (courseAllowsVideo, used by lms-videos.js).
+
+   3. THUMBNAILS AND COVERS are small images uploaded from the builder:
+      kept in the private S3 bucket (with their note in the shared database)
+      on AWS, beside data.json on one machine, and served back through the
+      same permission check. Older lessons whose video was uploaded straight
+      into them (lesson.videoId, on one machine) still play.
 
    Course managers: a company admin account, a team member with the Admin
    role or Manage Module Settings, or a partner on L7. Partners below L7 and
@@ -34,11 +40,17 @@ const VIDEO_TYPES = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/ogg': '
 const IMAGE_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
 const ACCESS_MODES = ['all', 'employees', 'partners', 'selected'];
 
-function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDir, microsoft }) {
+function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDir, s3, cluster, preload, putList, writeToDisk, microsoft }) {
   const MEDIA_DIR = process.env.CRM_SDC_MEDIA_DIR || path.join(dataDir, 'sdc-media');
+  /* On AWS (an S3 bucket and the shared database): images in S3, notes in
+     crm_kv (namespace sdcmedia), kept in memory on every instance. */
+  const useS3 = !!(s3 && s3.enabled() && cluster);
+  const s3Meta = new Map(Object.entries((preload && preload.sdcmedia) || {}).map(([k, v]) => { try { return [k, JSON.parse(v)]; } catch (e) { return [k, null]; } }).filter((x) => x[1]));
+  if (useS3) cluster.on('sdcmedia', (list) => list.forEach((r) => { try { if (r.v) s3Meta.set(r.k, JSON.parse(r.v)); else s3Meta.delete(r.k); } catch (e) { /* skip */ } }));
+  const s3Key = (meta) => 'sdc-media/' + meta.id + meta.ext;
   const VIDEO_MAX = (Number(process.env.CRM_SDC_VIDEO_MAX_MB) || 1024) * 1024 * 1024;
   const IMAGE_MAX = 8 * 1024 * 1024;
-  try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (e) { console.error('Skill Development media folder:', e.message); }
+  if (!useS3) { try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (e) { console.error('Skill Development media folder:', e.message); } }
 
   /* ---- who is asking ---- */
   function memberOf(user) {
@@ -82,20 +94,141 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     if (!Array.isArray(list)) return text;
     const m = memberOf(user);
     return JSON.stringify(list.filter((c) => maySee(c, user, m, false)).map((c) => {
+      let out = c;
       // Who else is on a course's list is the manager's business, not the learner's.
-      if (!c.access || !Array.isArray(c.access.users)) return c;
-      return Object.assign({}, c, { access: { mode: c.access.mode } });
+      if (c.access && Array.isArray(c.access.users)) out = Object.assign({}, out, { access: { mode: c.access.mode } });
+      // The assignment's answers stay on the server: it grades them.
+      if (c.assignment) out = Object.assign({}, out, { assignment: learnerAssignment(c.assignment) });
+      return out;
     }));
   }
+
+  /* ---- the course assignment ----------------------------------------
+     A course may end in a short assignment (course.assignment), opened to
+     a learner once they have finished every lesson. Questions: one answer
+     (single), several (multi), true / false, or a short written answer
+     (text — scored when the course gives keywords, kept for review when it
+     does not). Graded here, never in the page; the result is a row of
+     sdcResults that the person's profile reads (Learning Analytics). */
+  const QTYPES = ['single', 'multi', 'truefalse', 'text'];
+  function learnerAssignment(a) {
+    return Object.assign({}, a, { questions: (a.questions || []).map((q) => {
+      const o = { id: q.id, type: q.type, text: q.text, points: q.points };
+      if (q.type === 'single' || q.type === 'multi') o.options = (q.options || []).map((x) => ({ id: x.id, text: x.text }));
+      return o;
+    }) });
+  }
+  const norm = (x) => String(x === undefined || x === null ? '' : x).trim().toLowerCase().replace(/\s+/g, ' ');
+  function grade(a, answers) {
+    let earned = 0, max = 0, pending = 0;
+    const review = (a.questions || []).filter((q) => q && QTYPES.includes(q.type)).map((q) => {
+      const pts = Math.max(0, Number(q.points) || 1);
+      const given = answers && Object.prototype.hasOwnProperty.call(answers, q.id) ? answers[q.id] : undefined;
+      let correct = null;
+      if (q.type === 'single') correct = given !== undefined && String(given) === String((q.correct || [])[0]);
+      else if (q.type === 'multi') {
+        const want = (q.correct || []).map(String).sort(), got = (Array.isArray(given) ? given : []).map(String).sort();
+        correct = want.length > 0 && want.length === got.length && want.every((x, i) => x === got[i]);
+      } else if (q.type === 'truefalse') correct = given !== undefined && String(given) === String(!!q.answer);
+      else {
+        const keys = (q.keywords || []).map(norm).filter(Boolean);
+        if (keys.length) correct = keys.every((k) => norm(given).includes(k));
+        else { pending++; correct = null; }
+      }
+      if (correct !== null) { max += pts; if (correct) earned += pts; }
+      return { qid: q.id, correct, points: correct ? pts : 0, of: correct === null ? 0 : pts };
+    });
+    const pct = max ? Math.round((earned / max) * 100) : 100;
+    return { earned, max, pct, review, pending };
+  }
+  /* What the learner sees after submitting: right / wrong per question, the
+     explanation, and the right answer once they have passed or used every
+     attempt — never before, so the next attempt is not a lookup. */
+  function feedback(a, g, reveal) {
+    const byId = new Map((a.questions || []).map((q) => [q.id, q]));
+    return g.review.map((r) => {
+      const q = byId.get(r.qid) || {};
+      const out = { qid: r.qid, correct: r.correct, points: r.points, of: r.of };
+      if (q.explanation) out.explanation = q.explanation;
+      if (reveal) out.answer = q.type === 'truefalse' ? !!q.answer : q.type === 'text' ? (q.keywords || []) : (q.correct || []);
+      return out;
+    });
+  }
+  function courseDone(course, memberId) {
+    const lessons = (course.modules || []).flatMap((m) => (m.lessons || []).filter(Boolean));
+    if (!lessons.length) return false;
+    const p = storeList('sdcProgress').find((r) => r && r.userId === memberId && r.courseId === course.id && !r.deletedAt);
+    return !!(p && p.done && lessons.every((l) => p.done[l.id]));
+  }
+  /* POST /api/sdc/assignment/:courseId  { answers: {questionId: value}, startedAt } */
+  app.post('/api/sdc/assignment/:courseId', checkApiKey, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const user = signedInUser(req);
+    const m = memberOf(user);
+    if (!m) return res.status(403).json({ ok: false, message: 'Your sign-in is not linked to a team member, so there is no profile to keep the result on.' });
+    const course = storeList('sdcCourses').find((c) => c && c.id === req.params.courseId && !c.deletedAt);
+    if (!course || !maySee(course, user, m, false)) return res.status(404).json({ ok: false, message: 'That course has not been given to you.' });
+    const a = course.assignment;
+    if (!a || !a.enabled || !(a.questions || []).length) return res.status(404).json({ ok: false, message: 'This course has no assignment.' });
+    if (!courseDone(course, m.id)) return res.status(409).json({ ok: false, message: 'Finish every lesson of the course first — the assignment opens at 100%.' });
+    const mine = storeList('sdcResults').filter((r) => r && !r.deletedAt && r.userId === m.id && r.courseId === course.id);
+    const maxAttempts = Number(a.maxAttempts) || 0;
+    if (mine.some((r) => r.passed)) return res.status(409).json({ ok: false, message: 'You have already passed this assignment.' });
+    if (maxAttempts && mine.length >= maxAttempts) return res.status(409).json({ ok: false, message: 'You have used all ' + maxAttempts + ' attempts at this assignment.' });
+    /* Only the course's own questions are read, each answer capped in size:
+       nothing else a page sends is graded or kept (review 27-11-2026). */
+    const raw = (req.body && typeof req.body.answers === 'object' && req.body.answers) || {};
+    const answers = {};
+    (a.questions || []).forEach((q) => {
+      if (!q || !Object.prototype.hasOwnProperty.call(raw, q.id)) return;
+      const v = raw[q.id];
+      answers[q.id] = q.type === 'multi' ? (Array.isArray(v) ? v.slice(0, 20).map((x) => String(x).slice(0, 64)) : []) : String(v === undefined || v === null ? '' : v).slice(0, 2000);
+    });
+    const g = grade(a, answers);
+    const passPct = Math.min(100, Math.max(0, Number(a.passPct) || 0));
+    // Nothing that could be marked (only unscored written answers) is not a pass.
+    const passed = g.max > 0 && g.pct >= passPct;
+    const attempt = mine.length + 1;
+    const now = new Date();
+    const started = Date.parse(req.body && req.body.startedAt);
+    const row = {
+      id: 'SDR-' + crypto.randomBytes(8).toString('hex'), userId: m.id, memberName: m.name || '', branch: m.branch || '',
+      partner: isPartnerSide(m), courseId: course.id, courseTitle: course.title || '', category: course.category || '',
+      assignmentTitle: a.title || 'Course assignment', attempt, earned: g.earned, max: g.max, pct: g.pct, passPct, passed,
+      /* The written answers are kept, for somebody to read; the options a
+         person picked are not — the result is read by their managers, and
+         picks beside right / wrong marks would hand them the answer key. */
+      pending: g.pending, answers: Object.fromEntries((a.questions || []).filter((q) => q && q.type === 'text' && answers[q.id] !== undefined).map((q) => [q.id, answers[q.id]])),
+      review: g.review.map((r) => ({ qid: r.qid, correct: r.correct === null ? null : !!r.correct })),
+      startedAt: isFinite(started) ? new Date(started).toISOString() : null, submittedAt: now.toISOString(),
+      durationSec: isFinite(started) ? Math.max(0, Math.round((now.getTime() - started) / 1000)) : null,
+    };
+    putList('sdcResults', storeList('sdcResults').concat([row]));
+    writeToDisk();
+    const left = maxAttempts ? Math.max(0, maxAttempts - attempt) : null;
+    const reveal = passed || left === 0;
+    res.json({ ok: true, result: Object.assign({}, row, { feedback: feedback(a, g, reveal), attemptsLeft: left, revealed: reveal }) });
+  });
 
   /* ---- media ---- */
   const idOk = (id) => /^SDM-[0-9a-f]{32}$/.test(String(id || ''));
   const metaPath = (id) => path.join(MEDIA_DIR, id + '.json');
-  function readMeta(id) { try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch (e) { return null; } }
+  function readMeta(id) {
+    if (useS3) { const m = s3Meta.get(id); return m ? Object.assign({}, m) : null; }
+    try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch (e) { return null; }
+  }
   /* The courses that use a file, as a video, a thumbnail or a cover. */
   function coursesUsing(id) {
     return storeList('sdcCourses').filter((c) => c && !c.deletedAt && (c.coverId === id
-      || (c.modules || []).some((m) => (m.lessons || []).some((l) => l && (l.videoId === id || l.posterId === id || l.odItemId === id)))));
+      || (c.modules || []).some((m) => (m.lessons || []).some((l) => l && (l.videoId === id || l.posterId === id || l.lmsVideoId === id || l.odItemId === id)))));
+  }
+  /* May this person play this library video (Setup › Import) because a
+     course they may see uses it? Course managers may play any. */
+  function courseAllowsVideo(user, lmvId) {
+    if (!user || !lmvId) return false;
+    if (mayManage(user)) return true;
+    const m = memberOf(user);
+    return coursesUsing(lmvId).some((c) => maySee(c, user, m, false));
   }
 
   /* POST /api/sdc/media?kind=video|image&name=…   body: the file itself.
@@ -106,6 +239,9 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     if (!mayManage(user)) return res.status(403).json({ ok: false, message: 'Only an admin or a course manager can upload course videos.' });
     const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const kind = String(req.query.kind || (mime.startsWith('image/') ? 'image' : 'video'));
+    /* Videos come from the firm's video library, uploaded in Setup › Import
+       (to S3 on AWS) — not straight into a lesson. */
+    if (kind !== 'image') return res.status(400).json({ ok: false, message: 'Videos are uploaded in Setup › Import / Export & Backup › Import, then chosen for the lesson.' });
     const types = kind === 'image' ? IMAGE_TYPES : VIDEO_TYPES;
     if (!types[mime]) {
       return res.status(415).json({ ok: false, message: kind === 'image'
@@ -115,6 +251,25 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     const declared = Number(req.headers['content-length'] || 0);
     if (declared > max) return res.status(413).json({ ok: false, message: 'That file is larger than ' + Math.round(max / 1048576) + ' MB.' });
     const id = 'SDM-' + crypto.randomBytes(16).toString('hex');
+    if (useS3) {
+      /* An image is small: gathered in memory, then one PUT to S3. */
+      const chunks = []; let got = 0, over = false;
+      req.on('data', (c) => { got += c.length; if (got > max) { over = true; req.destroy(); } else chunks.push(c); });
+      req.on('aborted', () => { if (!res.headersSent) res.status(400).json({ ok: false, message: 'The upload was interrupted.' }); });
+      req.on('end', async () => {
+        if (over) return res.status(413).json({ ok: false, message: 'That file is larger than ' + Math.round(max / 1048576) + ' MB.' });
+        if (!got) return res.status(400).json({ ok: false, message: 'The file is empty.' });
+        const meta = { id, kind, mime, ext: types[mime], size: got, name: String(req.query.name || '').slice(0, 200),
+          by: (user && user.email) || '', at: new Date().toISOString() };
+        try {
+          await cluster.track(s3.put(s3Key(meta), Buffer.concat(chunks), mime));
+          s3Meta.set(id, meta);
+          await cluster.track(cluster.put('sdcmedia', [{ k: id, v: JSON.stringify(meta) }]));
+          res.json({ ok: true, id, url: '/api/sdc/media/' + id, size: got, mime, name: meta.name });
+        } catch (e) { if (!res.headersSent) res.status(500).json({ ok: false, message: 'The file could not be stored: ' + e.message }); }
+      });
+      return;
+    }
     const file = path.join(MEDIA_DIR, id + types[mime]);
     const tmp = file + '.part';
     const out = fs.createWriteStream(tmp);
@@ -163,6 +318,13 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     }
     res.set('Cache-Control', 'private, max-age=3600');
     res.type(meta.mime);
+    if (useS3) {
+      return s3.get(s3Key(meta)).then((obj) => {
+        if (obj.ContentLength) res.set('Content-Length', String(obj.ContentLength));
+        obj.Body.on('error', () => res.destroy());
+        obj.Body.pipe(res);
+      }, () => { if (!res.headersSent) res.status(404).end(); });
+    }
     // dotfiles: the folder is ours, and may sit under a hidden directory (a test
     // run's .work/), which send() would otherwise answer with nothing.
     res.sendFile(path.join(MEDIA_DIR, id + meta.ext), { acceptRanges: true, lastModified: true, dotfiles: 'allow', headers: { 'Content-Type': meta.mime } }, (err) => {
@@ -170,6 +332,8 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     });
   });
 
+  /* VIDEOS KEPT IN ONEDRIVE (08-12-2026), from the B2B2C repo: a lesson can play a video that stays in the
+     firm's OneDrive, through the Microsoft 365 connection (Setup › Connections), streamed with byte ranges. */
   /* ---- videos kept in OneDrive ----
      A lesson can play a video that stays in the firm's OneDrive (or a SharePoint
      library): Setup → Connections → Microsoft 365 names whose OneDrive and which
@@ -383,7 +547,8 @@ function install({ app, checkApiKey, signedInUser, storeList, storeValue, dataDi
     } catch (e) { if (!res.headersSent) res.status(e.status || 502).type('text/plain').send(e.message); }
   });
 
-  return { mayManage, maySee, filterCourses, memberOf, MEDIA_DIR };
+  const videoInCourses = (lmvId) => coursesUsing(lmvId).length > 0;
+  return { mayManage, maySee, filterCourses, memberOf, courseAllowsVideo, videoInCourses, MEDIA_DIR };
 }
 
 module.exports = { install, ACCESS_MODES };

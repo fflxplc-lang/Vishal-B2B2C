@@ -1,4 +1,4 @@
-/* SKILL DEVELOPMENT CENTER — VIDEOS KEPT IN ONEDRIVE.
+/* SKILL DEVELOPMENT CENTER — VIDEOS KEPT IN ONEDRIVE (08-12-2026).
 
      1. not connected: the picker says what to set up, in Setup → Connections
      2. the course-video folder named on the Microsoft 365 connection is
@@ -98,7 +98,7 @@ async function signInAs(admin, member){
   if(!a.json || !a.json.ok) throw new Error('account for ' + member.id + ': ' + a.text);
   const s = await req('POST', '/login', {form: {email: member.email, password: a.json.password}});
   const pw = 'Zz!learner-' + member.id;
-  const c = await req('POST', '/api/account/password', {cookie: s.cookie, json: {current: a.json.password, password: pw, confirm: pw}});
+  const c = await req('POST', '/api/me/password', {cookie: s.cookie, json: {current: a.json.password, password: pw, confirm: pw}});
   return {cookie: c.cookie};
 }
 
@@ -163,9 +163,12 @@ suite(async t => {
       DB.team.push({id: 'ZO1', name: 'ZZ Learner One', email: 'zo1@zz.test', role: 'Relationship Manager', scope: 'own', status: 'Active', perms: {}},
                    {id: 'ZO2', name: 'ZZ Learner Two', email: 'zo2@zz.test', role: 'Relationship Manager', scope: 'own', status: 'Active', perms: {}});
       await save('team');
-      sdcStepTo(3); sdcAccMode('selected'); sdcAccSearch('ZZ Learner One');
+      sdcStepTo(4); sdcAccMode('selected'); sdcAccSearch('ZZ Learner One');
       document.querySelector('#sdcAccList input[value="ZO1"]').click();
+      sdcAccToggle(currentUser, true);
       await sdcSaveCourse('Published');
+      const c = sdcCourses().find(x => x.title === 'ZZ OneDrive Course');
+      navigate('skills'); sdcOpen(c.id);
       await new Promise(r => setTimeout(r, 900));
       const v = document.getElementById('sdcVideo');
       const meta = await new Promise(res => { if(v && v.readyState >= 1) return res(true); if(!v) return res(false); v.addEventListener('loadedmetadata', () => res(true), {once: true}); setTimeout(() => res(false), 8000); });

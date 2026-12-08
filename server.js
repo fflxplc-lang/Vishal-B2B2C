@@ -73,7 +73,7 @@ if (!usersDb.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'rol
 //   member_id       the CRM team member this account is                                     
 //   crm_role        their role in the CRM, kept for display — the gate only knows admin/user
 //   active          a deactivated member cannot sign in, and any open session ends at once
-//   issued_password retired: a password is never kept readable (see the scrub below)
+//   issued_password the password BOSS issued, sealed, until it is used (see the note below)
 //   password_set_at when the password now on the account was set
 //   password_set_by 'system' (made with the account), 'admin-reset' or 'user' (they chose it)
 //   must_change     1 while a temporary password is on the account: they choose their own next
@@ -100,13 +100,35 @@ const USER_COLUMNS = {
 for (const [column, ddl] of Object.entries(USER_COLUMNS)) {
   if (!usersDb.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = ?").get(column)) usersDb.exec(ddl);
 }
-/* NO PASSWORD IS KEPT READABLE. A generated password used to be stored as
-   it was, for an admin to read until the person first signed in. It is
-   gone: anyone still holding one unused keeps it working (it was emailed to
-   them) and is asked to choose their own at their next sign-in. */
-usersDb.exec("UPDATE users SET must_change = 1, password_set_by = COALESCE(password_set_by, 'system') "
-  + "WHERE issued_password IS NOT NULL AND issued_password <> ''");
-usersDb.exec("UPDATE users SET issued_password = NULL WHERE issued_password IS NOT NULL");
+/* AN ISSUED PASSWORD AN ADMIN CAN READ, UNTIL IT IS USED (05-12-2026).
+   The firm asked for it back: a password the CRM generated (a new account,
+   a temporary password) can be revealed by an admin from the member's
+   profile, so it can be handed over when the email did not arrive. It is
+   kept encrypted (AES-256-GCM, the key made from CRM_SESSION_SECRET), not in
+   plain text; it is wiped the moment the person signs in or chooses their
+   own; and every reveal goes into the audit trail. A password somebody
+   chose is never kept readable — only its hash. An old plain-text value is
+   dropped, as before. */
+usersDb.exec("UPDATE users SET must_change = 1, issued_password = NULL WHERE issued_password IS NOT NULL AND issued_password NOT LIKE 'v1:%'");
+/* Without a session secret the key lasts only until the server restarts,
+   like the sign-in cookies; a reveal after that says to issue a new one. */
+const ISSUED_KEY = process.env.CRM_SESSION_SECRET
+  ? crypto.createHash('sha256').update('issued-password|' + process.env.CRM_SESSION_SECRET).digest()
+  : crypto.randomBytes(32);
+function sealIssued(plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', ISSUED_KEY, iv);
+  const ct = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+  return 'v1:' + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+}
+function openIssued(sealed) {
+  try {
+    const b = Buffer.from(String(sealed || '').replace(/^v1:/, ''), 'base64');
+    const d = crypto.createDecipheriv('aes-256-gcm', ISSUED_KEY, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch (e) { return null; }
+}
 const findUserByEmail = usersDb.prepare('SELECT * FROM users WHERE email = ?');
 const findUserById = usersDb.prepare('SELECT * FROM users WHERE id = ?');
 const findUserByMember = usersDb.prepare('SELECT * FROM users WHERE member_id = ?');
@@ -117,15 +139,14 @@ const listUsers = usersDb.prepare('SELECT * FROM users ORDER BY id');
    (scripts/user.js) has its own statement for the first account on a
    fresh system, which is the one case Team Members cannot cover. */
 const insertMemberUser = usersDb.prepare(
-  "INSERT INTO users (email, password_hash, role, member_id, crm_role, active, must_change, password_set_by, password_set_at) "
-  + "VALUES (?, ?, ?, ?, ?, ?, 1, 'system', datetime('now'))");
+  "INSERT INTO users (email, password_hash, role, member_id, crm_role, active, issued_password, must_change, password_set_by, password_set_at) "
+  + "VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'system', datetime('now'))");
 const updateUserAccount = usersDb.prepare(
   'UPDATE users SET email = ?, role = ?, member_id = ?, crm_role = ?, active = ? WHERE id = ?');
 /* An issued password (a new account, a temporary one) is hashed like any
-   other and never kept readable; the person must replace it when they sign in. */
-const setIssuedPassword = usersDb.prepare("UPDATE users SET password_hash = ?, issued_password = NULL, must_change = 1, password_set_by = 'admin-reset', password_set_at = datetime('now'), reset_hash = NULL, reset_expires = NULL WHERE id = ?");
-// The FreedomLifex code calls an admin's reset by this name.
-const updateUserPassword = setIssuedPassword;
+   other, and kept sealed (above) for an admin to reveal until it is used;
+   the person must replace it when they sign in. */
+const setIssuedPassword = usersDb.prepare("UPDATE users SET password_hash = ?, issued_password = ?, must_change = 1, password_set_by = 'admin-reset', password_set_at = datetime('now'), reset_hash = NULL, reset_expires = NULL WHERE id = ?");
 const setOwnPassword = usersDb.prepare("UPDATE users SET password_hash = ?, issued_password = NULL, must_change = 0, password_set_by = 'user', password_set_at = datetime('now'), reset_hash = NULL, reset_expires = NULL WHERE id = ?");
 const setResetToken = usersDb.prepare("UPDATE users SET reset_hash = ?, reset_expires = ?, reset_requested_at = datetime('now') WHERE id = ?");
 const findUserByReset = usersDb.prepare('SELECT * FROM users WHERE reset_hash = ?');
@@ -172,6 +193,8 @@ function accountJson(u) {
     resetRequestedAt: u.reset_requested_at || null,
     resetPending: !!(u.reset_hash && u.reset_expires && u.reset_expires > Date.now()),
     passwordSetBy: u.password_set_by || null,
+    // Whether an admin can still reveal the issued password — not the password.
+    issuedRevealable: !!(u.issued_password && u.must_change),
     twoFactor: !!u.two_factor,
   };
 }
@@ -211,6 +234,54 @@ if (fs.existsSync(DB_FILE)) {
    about them changes. See linkIds (19-11-2026). */
 try { const l = store.docLinks ? JSON.parse(store.docLinks) : null; if (Array.isArray(l) && linkIds(l)) store.docLinks = JSON.stringify(l); } catch (e) {}
 let writePending = false, writeAgain = false;
+/* A CLIENT MAPPED TO A PARTNER BELONGS TO THE PARTNER (03-12-2026).
+   The client's owner (rmName — what reminders, dashboards and "own clients"
+   follow) is the partner's own sign-in: the team member made from the
+   partner's PMS record, or the sign-in that record shares. Held on every
+   client save, and put right once at start-up for clients already on file.
+   A partner with no sign-in yet leaves the owner as it is. */
+function partnerClientOwners(teamRaw, pobRaw) {
+  const owners = new Map();
+  try {
+    const team = JSON.parse(teamRaw || '[]'), pobs = JSON.parse(pobRaw || '[]');
+    const live = (Array.isArray(team) ? team : []).filter((t) => t && t.id && !t.deletedAt);
+    live.forEach((t) => { if (t.partnerPobId && !owners.has(t.partnerPobId)) owners.set(t.partnerPobId, t.id); });
+    const ids = new Set(live.map((t) => t.id));
+    (Array.isArray(pobs) ? pobs : []).forEach((r) => { if (r && r.id && !r.deletedAt && r.sharedLoginOf && ids.has(r.sharedLoginOf) && !owners.has(r.id)) owners.set(r.id, r.sharedLoginOf); });
+  } catch (e) { /* unreadable: nothing changes */ }
+  return owners;
+}
+function ownClientsByPartner(clientsRaw) {
+  let list;
+  try { list = JSON.parse(clientsRaw || '[]'); } catch (e) { return null; }
+  if (!Array.isArray(list)) return null;
+  const owners = partnerClientOwners(store.team, store.pjOnboarding);
+  if (!owners.size) return null;
+  let n = 0;
+  list.forEach((c) => {
+    if (!c || c.deletedAt || !c.partnerPobId) return;
+    const o = owners.get(c.partnerPobId);
+    if (o && c.rmName !== o) { c.rmName = o; n++; }
+  });
+  return n ? { value: JSON.stringify(list), changed: n } : null;
+}
+setTimeout(() => {
+  const fixed = ownClientsByPartner(store.clients);
+  if (fixed) { store.clients = fixed.value; writeToDisk(); console.log('Partner clients now owned by their partner: ' + fixed.changed); }
+}, 0);
+/* THE FIRM'S NAME (01-12-2026). The company is FreedomLifex Pvt Ltd; the
+   settings still carried the name it was set up under, which the sign-in
+   page, the tab and the emails show. Replaced once, only while it still
+   reads exactly the old name — a name set in Setup › Company Settings since
+   is never touched. Saved once start-up has finished. */
+try {
+  const cfg = store.config ? JSON.parse(store.config) : null;
+  if (cfg && cfg.company && String(cfg.company.name || '').trim() === 'Finowise Freedom LLP') {
+    cfg.company.name = 'FreedomLifex Pvt Ltd';
+    store.config = JSON.stringify(cfg);
+    setTimeout(() => { writeToDisk(); console.log('Company name updated to FreedomLifex Pvt Ltd'); }, 0);
+  }
+} catch (e) { console.error('Company name update skipped:', e.message); }
 
 /* BACKUPS OF THE STORE. data.json is the whole database and each write
    replaces it. A copy is kept at most once an hour, and once at start-up,
@@ -255,6 +326,56 @@ function teamGuard(oldRaw, newRaw) {
   }
   return '';
 }
+/* A PERSON NEVER REPORTS TO THEMSELVES (01-12-2026), whatever the ids say:
+   the same person can be on the team twice — an FBM and an FBP login — and
+   is known by their email, their PAN (from their partner record) or their
+   mobile with their name. Only people whose reporting line this write
+   changes are checked, so lines already wrong do not block other saves;
+   Setup › Users & Access finds and fixes those. */
+function selfReportGuard(oldRaw, newRaw) {
+  let before, after, pobs;
+  try { before = JSON.parse(oldRaw || '[]'); after = JSON.parse(newRaw || '[]'); pobs = JSON.parse(store.pjOnboarding || '[]'); } catch (e) { return ''; }
+  if (!Array.isArray(after)) return '';
+  const pobById = new Map((Array.isArray(pobs) ? pobs : []).filter((r) => r && r.id).map((r) => [r.id, r]));
+  const was = new Map((Array.isArray(before) ? before : []).filter((t) => t && t.id).map((t) => [t.id, t]));
+  const byId = new Map(after.filter((t) => t && t.id).map((t) => [t.id, t]));
+  const keys = (t) => {
+    const r = (t.partnerPobId && pobById.get(t.partnerPobId)) || {};
+    const email = String(t.email || r.email || '').trim().toLowerCase();
+    const pan = String(t.pan || r.pan || '').trim().toUpperCase();
+    const mobile = String(t.mobile || r.mobile || '').replace(/\D/g, '').slice(-10);
+    const name = String(t.name || [r.firstName, r.lastName].filter(Boolean).join(' ')).toLowerCase().replace(/[^a-z]/g, '');
+    const out = [];
+    if (email) out.push('email:' + email);
+    if (/^[A-Z]{5}\d{4}[A-Z]$/.test(pan)) out.push('PAN:' + pan);
+    if (mobile.length === 10 && name) out.push('mobile and name:' + mobile + '|' + name);
+    return out;
+  };
+  const lineOf = (t) => JSON.stringify([t.parentUserId || null].concat(Array.isArray(t.managerIds) ? t.managerIds : []));
+  for (const t of after) {
+    if (!t || !t.id || t.deletedAt) continue;
+    const w = was.get(t.id);
+    if (w && lineOf(w) === lineOf(t)) continue;
+    const mine = new Set(keys(t));
+    for (const id of [t.parentUserId].concat(Array.isArray(t.managerIds) ? t.managerIds : [])) {
+      if (!id) continue;
+      const up = byId.get(id);
+      if (id === t.id) return (t.name || 'Somebody') + ' cannot report to themselves.';
+      const hits = up ? keys(up).filter((k) => mine.has(k)) : [];
+      /* A PAN alone is not one person when the two have their own, different
+         name, email and mobile — a firm on its owner's PAN (04-12-2026). */
+      const own = (x) => { const r = (x.partnerPobId && pobById.get(x.partnerPobId)) || {};
+        return [String(x.email || r.email || '').trim().toLowerCase(), String(x.mobile || r.mobile || '').replace(/\D/g, '').slice(-10),
+          String(x.name || [r.firstName, r.lastName].filter(Boolean).join(' ')).toLowerCase().replace(/[^a-z]/g, '')]; };
+      const [ea, ma, na] = own(t), [eb, mb, nb] = up ? own(up) : ['', '', ''];
+      const apart = ea && eb && ea !== eb && ma.length === 10 && mb.length === 10 && ma !== mb && na && nb && na !== nb;
+      const hit = hits.length && !(apart && hits.every((k) => k.startsWith('PAN:'))) ? hits[0] : '';
+      if (hit) return (t.name || 'This person') + ' cannot report to ' + (up.name || id) + ': they are the same person (the same '
+        + hit.split(':')[0] + ') under two IDs. A person cannot report to themselves.';
+    }
+  }
+  return '';
+}
 /* ---------------------------------------------------------------------
    LIVE UPDATES — one stream for the whole system
 
@@ -275,6 +396,8 @@ function teamGuard(oldRaw, newRaw) {
    nobody's access.
    --------------------------------------------------------------------- */
 let storeVersion = 0;
+/* storeRevision (declared with the store) moves on every write at once, while
+   storeVersion moves on a short timer: the access cache is keyed on the first. */
 const liveStreams = new Set();
 /* The last few hundred changes, so a browser can ask what it missed rather
    than only being told as it happens. An EventSource is the fast path and
@@ -318,17 +441,71 @@ function publishChange(keys, origin) {
 }
 
 const storeHashCache = new Map();   // fingerprints of whole stores, for /api/storage-batch
+/* person|store -> {key, src, st, h}: the fingerprint of what this person was last sent of a store, with
+   the store text and access stamp it came from (access.readStamp). Same text, same stamp: same answer,
+   so an unchanged store is answered "same" without filtering it again (04-12-2026). */
+const readCache = new Map();
+/* WRITING data.json RE-ENCODES ONLY WHAT CHANGED (01-12-2026). Every save
+   used to run JSON.stringify over the whole store — 16 MB on a firm-sized
+   one, about a quarter of a second with the server unable to answer anybody,
+   for each save (measured with tests/perf; a save took 0.2–0.4 s). Each
+   store's piece of the file is kept, and made again only when that store's
+   value is no longer the same; the file written is byte for byte what
+   JSON.stringify(store) wrote. */
+const diskFrag = new Map();
+function storeFileParts() {
+  const parts = [];
+  const keys = Object.keys(store);
+  const live = new Set(keys);
+  for (const k of keys) {
+    const v = store[k];
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;   // as JSON.stringify leaves them out
+    let f = diskFrag.get(k);
+    if (!f || f.v !== v) { f = { v, t: JSON.stringify(k) + ':' + JSON.stringify(v) }; diskFrag.set(k, f); }
+    parts.push(f.t);
+  }
+  if (diskFrag.size > live.size) diskFrag.forEach((_, k) => { if (!live.has(k)) diskFrag.delete(k); });
+  return parts;
+}
+function storeFileText() { return '{' + storeFileParts().join(',') + '}'; }
+/* WRITTEN IN PIECES (04-12-2026). The file is 126 MB on the live server; joined into one string and turned
+   into bytes in one go, each save held the server for a few hundred milliseconds. The same bytes now go
+   out store by store, and between pieces the server answers whoever is waiting. The pieces are taken
+   when the write starts, so the file is the store as it was at that moment, whatever changes meanwhile
+   (that change writes the file again). */
+function writeStoreFile(file, done) {
+  const parts = storeFileParts();
+  let out;
+  try { out = fs.createWriteStream(file); } catch (e) { return done(e); }
+  let i = 0, finished = false;
+  const end = (err) => { if (finished) return; finished = true; done(err || null); };
+  out.on('error', (err) => { try { out.destroy(); } catch (e) { /* already gone */ } end(err); });
+  out.on('finish', () => end(null));
+  const pump = () => {
+    while (i < parts.length) {
+      const chunk = (i === 0 ? '{' : ',') + parts[i]; i++;
+      if (!out.write(chunk)) { out.once('drain', pump); return; }
+    }
+    out.end(parts.length ? '}' : '{}');
+  };
+  pump();
+}
+/* Fingerprints kept against a store's text are dropped when that store's text changes — only those
+   (04-12-2026). Emptying them all on every save made the next load re-fingerprint all 126 MB. */
+function forgetStaleFingerprints() {
+  storeHashCache.forEach((c, k) => { if (store[k] !== c.t) storeHashCache.delete(k); });
+  readCache.forEach((c, k) => { if (store[c.key] !== c.src) readCache.delete(k); });
+}
 function writeToDisk() {
   storeRevision++;
-  /* Something was written: no fingerprint is kept against an old copy of a store. */
-  storeHashCache.clear();
+  forgetStaleFingerprints();
   if (writePending) { writeAgain = true; return; } // coalesce rapid back-to-back writes into one
   writePending = true;
   const tmpFile = DB_FILE + '.tmp';
   /* The write is finished only once the new file has replaced the old: a
      save arriving while the swap is still under way waits its turn, instead
      of starting to rewrite the very file being swapped in (17-11-2026). */
-  fs.writeFile(tmpFile, JSON.stringify(store), (err) => {
+  writeStoreFile(tmpFile, (err) => {
     if (err) {
       console.error('Failed writing data.json:', err);
       writePending = false;
@@ -918,14 +1095,13 @@ const DEFAULT_LOGO = FALLBACK_LOGO;
 const PREVIOUS_SHIPPED_LOGO_SIG = 'iVBORw0KGgoAAAANSUhEUgAAAlgAAAH7CAYAAAAQBuEBAAEAAElEQVR42ux9d6BlVXX+t/Y+5bb3pjN0UBBwBCwggm3ECoLdIZbYFY0tlp8aEw0h1RSNUWMS';
 
 function branding() {
-  const fallback = { name: 'BOSS', tagline: 'Wealth Management', logo: DEFAULT_LOGO };
+  const fallback = { name: 'BOSS', tagline: 'Wealth Management', logo: null };
   try {
     const company = (JSON.parse(store.config || '{}').company) || {};
     return {
       name: company.name || fallback.name,
       tagline: company.tagline || fallback.tagline,
-      logo: (company.logoDataUrl && !company.logoDataUrl.includes(PREVIOUS_SHIPPED_LOGO_SIG) ? company.logoDataUrl : null)
-        || company.logoUrl || DEFAULT_LOGO,
+      logo: company.logoDataUrl || company.logoUrl || null,
     };
   } catch (e) { return fallback; }
 }
@@ -1508,6 +1684,20 @@ function checkApiKey(req, res, next) {
   next();
 }
 
+/* Partners and their staff, and everybody else, are decided by one policy here
+   (access.js). Upstream keeps the partner half in partner-access.js; the names
+   it uses are kept so its code reads the same. */
+const partnerAccess = access;
+function partnerSideOf(user) {
+  if (!user) return null;
+  const p = access.principal(user);
+  return p && access.isPartnerSide(p) ? p : null;
+}
+/* Who the signed-in person is, as the server treats them, so the page draws the platform it is on. */
+function accessSummary(user, req) {
+  if (!user) return null;
+  return access.summary(access.principal(user), platformOf(req));
+}
 /* THE WRITE LOG — who changed which records, from which platform. Kept by
    the server, one JSON line per save, so it holds whatever the page does or
    does not remember to record itself: created, modified and removed ids,
@@ -1528,7 +1718,10 @@ function auditDiff(beforeText, afterText, patch) {
   was.forEach((r, k) => { if (k !== null && !now.has(k)) removed.push(k); });
   return { changed: changed.slice(0, 200), added: added.slice(0, 200), removed: removed.slice(0, 200) };
 }
+/* Called as writeAudit(req, who, key, detail), or writeAudit(req, key, detail) when the caller has not
+   worked out who is asking: then it is worked out here. */
 function writeAudit(req, who, key, detail) {
+  if (typeof who === 'string') { detail = key; key = who; const u = signedInUser(req); who = u ? access.principal(u) : null; }
   const d = detail || {};
   if (!d.refused && !d.whole && !(d.changed || []).length && !(d.added || []).length && !(d.removed || []).length) return;
   const line = JSON.stringify(Object.assign({
@@ -1591,6 +1784,45 @@ function sendJsonFast(req, res, obj, status) {
   });
 }
 
+app.get('/api/audit/writes', checkApiKey, (req, res) => {
+  const u = signedInUser(req);
+  if (!u || u.role !== 'admin') return res.status(403).json({ error: 'Only an admin can read the write log.' });
+  fs.readFile(AUDIT_FILE, 'utf8', (err, text) => {
+    const lines = err ? [] : String(text).trim().split('\n').filter(Boolean);
+    const key = String(req.query.key || ''), id = String(req.query.id || ''), by = String(req.query.by || '').toLowerCase();
+    const rows = [];
+    for (let i = lines.length - 1; i >= 0 && rows.length < Math.min(Number(req.query.limit) || 200, 2000); i--) {
+      let r; try { r = JSON.parse(lines[i]); } catch (e) { continue; }
+      if (key && r.key !== key) continue;
+      if (by && String(r.by || '').toLowerCase() !== by) continue;
+      if (id && ![].concat(r.changed || [], r.added || [], r.removed || []).map(String).includes(id)) continue;
+      rows.push(r);
+    }
+    res.set('Cache-Control', 'no-store').json({ rows });
+  });
+});
+/* Who the signed-in person is, as the server will treat them. */
+app.get('/api/me/access', checkApiKey, (req, res) => {
+  res.set('Cache-Control', 'no-store').json(accessSummary(signedInUser(req), req) || {});
+});
+// GET /api/storage/:key -> { key, value } | 404
+app.get('/api/storage/:key', checkApiKey, (req, res) => {
+  const value = store[req.params.key];
+  if (value === undefined) return res.status(404).json({ error: 'not found' });
+  const u = signedInUser(req), ps = partnerSideOf(u);
+  if (ps) {
+    // A store that is not a partner's to read answers as if it were not there.
+    const v = partnerAccess.read(req.params.key, value, ps);
+    if (v === null) return res.status(404).json({ error: 'not found' });
+    return sendJsonFast(req, res, { key: req.params.key, value: sdcRead(req.params.key, v, u) });
+  }
+  sendJsonFast(req, res, { key: req.params.key, value: sdcRead(req.params.key, access.filterRead(u, req.params.key, value), u) });
+});
+/* The course library: only the courses this person has been given
+   (skill-center-server.js). Every other store passes through untouched. */
+function sdcRead(key, text, user) {
+  return key === 'sdcCourses' && typeof sdcServer !== 'undefined' && sdcServer ? sdcServer.filterCourses(text, user) : text;
+}
 /* POST /api/storage-batch {keys:[...]} -> { values: {key: text | null} }.
    null is "no such store", what a single read answers 404 for. */
 /* Only what changed (18-11-2026): the browser keeps each store it read, with
@@ -1611,26 +1843,50 @@ function textHash(key, text) {
   if (whole) storeHashCache.set(key, { t: text, h });
   return h;
 }
+/* ONLY THE NEW ROWS (04-12-2026). Most of what changes between two loads is rows added at the end of a
+   list — the audit log above all (10 MB on the live server, sent whole on nearly every load because
+   somebody had done something). A browser names the length of the copy it holds (haveLen); when the
+   list it would be sent now is that copy with rows added after it — the same text up to its closing
+   bracket, then a comma — only what follows is sent ("tails"), with the new fingerprint, which the
+   browser checks before keeping the result. Anything else (a row changed or gone) is sent whole. */
+function appendedTail(text, heldHash, heldLen) {
+  const L = Number(heldLen);
+  if (!heldHash || !(L > 2) || text.length <= L || text.charCodeAt(0) !== 91 || text.charAt(L - 1) !== ',') return null;
+  const h = crypto.createHash('sha1').update(text.slice(0, L - 1)).update(']').digest('base64').slice(0, 27);
+  return h === heldHash ? text.slice(L - 1) : null;
+}
 app.post('/api/storage-batch', checkApiKey, (req, res) => {
   const t0 = Date.now();
-  const keys = Array.isArray(req.body && req.body.keys) ? req.body.keys.filter((k) => typeof k === 'string').slice(0, 1000) : null;
+  /* every store the page asks for (1,170 on the live server): the limit was 1,000, and the rest were
+     then read one request at a time (04-12-2026) */
+  const keys = Array.isArray(req.body && req.body.keys) ? req.body.keys.filter((k) => typeof k === 'string').slice(0, 20000) : null;
   if (!keys) return res.status(400).json({ error: 'keys must be a list' });
   const have = req.body && req.body.have && typeof req.body.have === 'object' ? req.body.have : {};
-  const user = signedInUser(req), values = {}, hashes = {}, same = [];
+  const haveLen = req.body && req.body.haveLen && typeof req.body.haveLen === 'object' ? req.body.haveLen : {};
+  const user = signedInUser(req), values = {}, hashes = {}, same = [], tails = {};
   /* Whose copy this is, as an opaque tag: a browser that finds a different
      person's tag on its cache wipes it. */
   const who = user ? crypto.createHash('sha1').update('boss-cache:' + user.id).digest('hex').slice(0, 16) : '';
+  const uk = user ? String(user.id) : '-';
   keys.forEach((k) => {
     const v = store[k];
     if (v === undefined) { values[k] = null; return; }
-    let text = access.filterRead(user, k, v);
-    if (text === null) { values[k] = null; return; }
-    if (k === 'sdcCourses') text = sdcServer.filterCourses(text, user);
+    const ps = partnerSideOf(user);
+    /* A partner's read is worked out afresh each time (access.js), not cached here. */
+    const st = ps ? 'full' : access.readStamp(user, k);
+    const ck = uk + '|' + k, c = st === 'full' || st === 'plain' ? null : readCache.get(ck);
+    if (c && c.src === v && c.st === st && have[k] && have[k] === c.h) { same.push(k); return; }
+    const read = ps ? partnerAccess.read(k, v, ps) : access.filterRead(user, k, v);
+    if (read === null) { values[k] = null; return; }
+    const text = sdcRead(k, read, user);
     const h = textHash(k, text);
-    if (have[k] && have[k] === h) same.push(k);
-    else { values[k] = text; hashes[k] = h; }
+    if (st !== 'full' && st !== 'plain') readCache.set(ck, { key: k, src: v, st, h });
+    if (have[k] && have[k] === h) { same.push(k); return; }
+    hashes[k] = h;
+    const tail = appendedTail(text, have[k], haveLen[k]);
+    if (tail !== null) tails[k] = tail; else values[k] = text;
   });
-  sendJsonFast(req, res, { values, hashes, same, who, ms: Date.now() - t0 });
+  sendJsonFast(req, res, { values, hashes, same, tails, who, ms: Date.now() - t0 });
 });
 
 /* HOW LONG OPENING TOOK, AS IT HAPPENED (18-11-2026). Each browser reports
@@ -1722,6 +1978,163 @@ function attendanceOutMoved(a, b) {
   if (JSON.stringify(newH.slice(0, oldH.length)) !== JSON.stringify(oldH)) return false;
   const kept = newH[newH.length - 1] || {};
   return ATT_OUT.every((k) => JSON.stringify(kept[k] === undefined ? null : kept[k]) === JSON.stringify(a[k] === undefined ? null : a[k]));
+}
+/* LEARNING & GROWTH, SHARED AT PUNCH-OUT (04-12-2026).
+
+   Before the day's first punch-out each person says where they learned something (Client, Management,
+   Team, Self, Other), how much it moved them on (1–5 stars) and, if they like, what it was. It feeds KPIs
+   and appraisals, so it is held like attendance: a row is written once, by the person whose day it is,
+   one per person per day, and never edited or dropped afterwards (an empty array — Reset System — aside). */
+const LEARNING_SOURCES = ['Client', 'Management', 'Team', 'Self', 'Other'];
+const LEARNING_FIXED = ['userId', 'date', 'at', 'employeeId'];
+/* UPDATING A SHARE AFTER IT IS SUBMITTED (05-12-2026). Asked: "add an option to update the learning after
+   submitting" — "only the same date edit". The person a share belongs to may change its source, growth impact
+   and remark on the day the share is for (the firm's date) — nobody else, never on a later day, and never its
+   person, date or time of sharing. The same rules as a new share apply (a source from the list,
+   1–5 stars, a remark). Nothing is lost: each update adds one line to the share's `edits` with the answers
+   as they were before it, and stamps editedAt; earlier lines can be neither changed nor dropped. */
+/* 07-12-2026 (Changes_B2C_07-12 §1): the punch-out share carries three categories, each with as many
+   entries as the person writes — Learning (mandatory, at least one; `remark` is its first entry, so every
+   older reader keeps working), Breakthrough and Breakdown (optional). */
+const LEARNING_LISTS = ['learnings', 'breakthroughs', 'breakdowns'];
+const LEARNING_NEED_ONE = 'Please add at least one entry in Learning, Breakthrough, or Breakdown to proceed with Punch-Out.';
+const LEARNING_EDITABLE = ['source', 'impact', 'remark'].concat(LEARNING_LISTS);
+const LEARNING_MAX_ENTRIES = 20;
+function learningValuesOk(r) {
+  if (LEARNING_SOURCES.indexOf(r.source) < 0) return 'Pick where the learning came from: ' + LEARNING_SOURCES.join(', ') + '.';
+  if (!(Number.isInteger(r.impact) && r.impact >= 1 && r.impact <= 5)) return 'Rate the growth impact from 1 to 5 stars.';
+  if (r.remark !== undefined && r.remark !== null && (typeof r.remark !== 'string' || r.remark.length > 2000))
+    return 'The remark can be up to 2000 characters.';
+  /* 08-12-2026: at least one entry in ANY of the three categories — Learning, Breakthrough or Breakdown;
+     none of them is required on its own. The remark is the first entry of the first category that has one
+     (every older reader shows it). A share without the lists (an older page) still needs its remark. */
+  const hasLists = LEARNING_LISTS.some((k) => Array.isArray(r[k]));
+  if (!hasLists && (typeof r.remark !== 'string' || !r.remark.trim())) return LEARNING_NEED_ONE;
+  for (const k of LEARNING_LISTS) {
+    const v = r[k];
+    if (v === undefined || v === null) continue;
+    if (!Array.isArray(v) || v.length > LEARNING_MAX_ENTRIES) return 'Each category takes up to ' + LEARNING_MAX_ENTRIES + ' entries.';
+    if (v.some((x) => typeof x !== 'string' || !x.trim() || x.length > 2000)) return 'Each entry is written out, up to 2000 characters — remove an empty one.';
+  }
+  if (hasLists) {
+    const first = LEARNING_LISTS.map((k) => (Array.isArray(r[k]) ? r[k] : [])).find((v) => v.length);
+    if (!first) return LEARNING_NEED_ONE;
+    if (first[0] !== r.remark) return 'The share\'s remark is its first entry.';
+  }
+  return null;
+}
+/* LEARNING RATED BY MANAGEMENT, AND APPRECIATION POINTS (07-12-2026, Changes_B2C_07-12 §3).
+   The person rates their own learning (the growth impact). An Admin, or a member given "Rate Learning
+   (Appreciation)", rates it too — never their own, and only a share they can see (access.js scopes the
+   rows). Both ratings, weighed by the firm's factors (config.appreciation), give the Appreciation Points;
+   they are worked out and checked here, so a page cannot award itself more. A rating can be revised: the
+   one it replaces goes into reviewHistory, which is only ever added to. */
+const APPRECIATION_DEFAULTS = { selfWeight: 30, mgmtWeight: 70, pointsPerStar: 20 };
+function appreciationConfig() {
+  const c = ((storeValue('config', {}) || {}).appreciation) || {};
+  const n = (v, d) => (isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
+  const out = { selfWeight: n(c.selfWeight, APPRECIATION_DEFAULTS.selfWeight), mgmtWeight: n(c.mgmtWeight, APPRECIATION_DEFAULTS.mgmtWeight),
+    pointsPerStar: n(c.pointsPerStar, APPRECIATION_DEFAULTS.pointsPerStar) };
+  if (!(out.selfWeight + out.mgmtWeight > 0)) { out.selfWeight = APPRECIATION_DEFAULTS.selfWeight; out.mgmtWeight = APPRECIATION_DEFAULTS.mgmtWeight; }
+  return out;
+}
+function appreciationOf(self, mgmt, w) {
+  const score = Math.round(((Number(self) || 0) * w.selfWeight + mgmt * w.mgmtWeight) / (w.selfWeight + w.mgmtWeight) * 100) / 100;
+  return { score, points: Math.round(score * w.pointsPerStar) };
+}
+function learningRaterOk(member) {
+  if (!member) return true;                       // the API key itself (scripts, the page before sign-in)
+  return member.role === 'Admin' || !!(member.adminFlags && member.adminFlags.rateLearning);
+}
+function learningReviewGuard(was, r, member) {
+  const j = (v) => JSON.stringify(v === undefined ? null : v);
+  const oldH = Array.isArray(was.reviewHistory) ? was.reviewHistory : [];
+  const newH = r.reviewHistory === undefined || r.reviewHistory === null ? [] : r.reviewHistory;
+  if (!Array.isArray(newH) || j(newH.slice(0, oldH.length)) !== j(oldH)) return 'a learning share\'s rating history is kept as it is (' + r.id + ')';
+  if (j(was.review) === j(r.review)) return newH.length === oldH.length ? null : 'a learning share\'s rating history is kept as it is (' + r.id + ')';
+  if (member && was.userId === member.id) return 'Your own learning is rated by your management, not by you.';
+  if (!learningRaterOk(member)) return 'Only an Admin or a member allowed to rate learning can rate it.';
+  const v = r.review;
+  if (!v || typeof v !== 'object') return 'a rating cannot be removed once it is given — give a new one instead';
+  if (!(Number.isInteger(v.rating) && v.rating >= 1 && v.rating <= 5)) return 'Rate the learning from 1 to 5 stars.';
+  if (member && v.by !== member.id) return 'a rating is given in the rater\'s own name';
+  if (!v.at || isNaN(Date.parse(v.at))) return 'a rating carries when it was given';
+  if (v.note !== undefined && v.note !== null && (typeof v.note !== 'string' || v.note.length > 1000)) return 'The rating note can be up to 1000 characters.';
+  if (Number(v.selfRating) !== Number(r.impact)) return 'a rating records the self-rating it was weighed with';
+  const w = appreciationConfig();
+  const a = appreciationOf(r.impact, v.rating, w);
+  if (Number(v.selfWeight) !== w.selfWeight || Number(v.mgmtWeight) !== w.mgmtWeight || Number(v.pointsPerStar) !== w.pointsPerStar
+    || Number(v.score) !== a.score || Number(v.points) !== a.points)
+    return 'The appreciation points are worked out from the firm\'s factors (' + w.selfWeight + ' self : ' + w.mgmtWeight + ' management, ' + w.pointsPerStar + ' points a star) — reload and rate again.';
+  if (was.review) {
+    if (newH.length !== oldH.length + 1 || j(newH[newH.length - 1]) !== j(was.review)) return 'a revised rating keeps the one it replaces in the rating history';
+  } else if (newH.length !== oldH.length) return 'a learning share\'s rating history is kept as it is (' + r.id + ')';
+  return null;
+}
+function learningEditGuard(was, r, member) {
+  const same = (k) => JSON.stringify(was[k] === undefined ? null : was[k]) === JSON.stringify(r[k] === undefined ? null : r[k]);
+  const reviewWrong = learningReviewGuard(was, r, member);
+  if (reviewWrong) return reviewWrong;
+  const oldEdits = Array.isArray(was.edits) ? was.edits : [];
+  const newEdits = r.edits === undefined || r.edits === null ? [] : r.edits;
+  if (!Array.isArray(newEdits)) return 'a learning share\'s edit history must be a list';
+  if (JSON.stringify(newEdits.slice(0, oldEdits.length)) !== JSON.stringify(oldEdits))
+    return 'a learning share\'s edit history is kept as it is (' + r.id + ')';
+  const changed = LEARNING_EDITABLE.some((k) => !same(k));
+  if (!changed) {
+    if (newEdits.length !== oldEdits.length || !same('editedAt') || !same('editedBy')) return 'a learning share\'s edit history is kept as it is (' + r.id + ')';
+    return null;
+  }
+  if (member && r.userId !== member.id) return 'a learning share can only be updated by the person it belongs to';
+  /* "only the same date edit": a share is updated only on the day it is for (the firm's date, BUSINESS_TZ). */
+  if (bizNow().date !== was.date) return 'The learning for ' + was.date + ' can only be updated on that day.';
+  const bad = learningValuesOk(r);
+  if (bad) return bad;
+  if (newEdits.length !== oldEdits.length + 1) return 'an update to a learning share adds one line to its edit history';
+  const line = newEdits[newEdits.length - 1] || {};
+  if (LEARNING_EDITABLE.some((k) => JSON.stringify(line[k] === undefined ? null : line[k]) !== JSON.stringify(was[k] === undefined ? null : was[k])))
+    return 'an update to a learning share keeps the answers as they were before it';
+  if (!r.editedAt || line.at !== r.editedAt) return 'an update to a learning share is stamped with when it was made';
+  return null;
+}
+function learningGuard(before, after, member) {
+  let old, next;
+  try { old = JSON.parse(before || '[]'); } catch (e) { old = []; }
+  try { next = JSON.parse(after); } catch (e) { return 'that is not valid JSON'; }
+  if (!Array.isArray(next)) return 'the learning shares must be a list';
+  if (!next.length) return null;                       // a full wipe (Reset System)
+  if (!Array.isArray(old)) old = [];
+  const byId = new Map(old.filter((r) => r && r.id).map((r) => [r.id, r]));
+  const days = new Map();
+  old.forEach((r) => { if (r && r.userId && r.date) days.set(r.userId + '|' + r.date, r.id); });
+  const seen = new Set();
+  for (const r of next) {
+    if (!r || !r.id) return 'a learning share has no id';
+    seen.add(r.id);
+    const was = byId.get(r.id);
+    if (was) {
+      for (const k of LEARNING_FIXED) {
+        if (JSON.stringify(was[k] === undefined ? null : was[k]) !== JSON.stringify(r[k] === undefined ? null : r[k]))
+          return 'a learning share is not changed once it is shared (' + r.id + ' tried to change ' + k + ')';
+      }
+      const wrong = learningEditGuard(was, r, member);
+      if (wrong) return wrong;
+      continue;
+    }
+    if (member && r.userId !== member.id) return 'a learning share can only be written by the person it belongs to';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''))) return 'a learning share needs the date it is for';
+    /* 05-12-2026: the remark is mandatory on a new share (shares made before stay as they are). */
+    const bad = learningValuesOk(r);
+    if (bad) return bad;
+    if (r.edits !== undefined && !(Array.isArray(r.edits) && !r.edits.length)) return 'a new learning share has no edit history';
+    if ((r.review !== undefined && r.review !== null) || (r.reviewHistory !== undefined && !(Array.isArray(r.reviewHistory) && !r.reviewHistory.length)))
+      return 'a new learning share is rated by management after it is shared';
+    const day = r.userId + '|' + r.date;
+    if (days.has(day)) return 'The learning share for ' + r.date + ' has already been submitted — it is shared once a day.';
+    days.set(day, r.id);
+  }
+  for (const r of old) if (r && r.id && !seen.has(r.id)) return 'a learning share cannot be removed (' + r.id + ')';
+  return null;
 }
 function attendanceGuard(before, after) {
   let old;
@@ -1880,57 +2293,14 @@ function attendanceRulesGuard(before, after) {
 /* A service task's Due Date cannot be earlier than its Assigned Date. Only a
    task this write adds, or whose dates it changes, is judged: an old row
    with odd dates does not block somebody else's edit. */
-// Depth in the reporting tree (parentUserId), the same measure the page uses
-// for "your level and below". A ring counts as top level.
-function teamDepths(team) {
-  const by = {};
-  team.forEach((t) => { if (t && t.id) by[t.id] = t; });
-  const depth = {};
-  Object.keys(by).forEach((start) => {
-    if (depth[start] !== undefined) return;
-    const path = []; const walked = new Set();
-    let cur = start;
-    while (cur && by[cur] && !walked.has(cur) && depth[cur] === undefined) { walked.add(cur); path.push(cur); cur = by[cur].parentUserId; }
-    if (cur && walked.has(cur)) { path.forEach((id) => { depth[id] = 0; }); return; }
-    let d = (cur && depth[cur] !== undefined) ? depth[cur] : -1;
-    for (let i = path.length - 1; i >= 0; i--) depth[path[i]] = ++d;
-  });
-  return depth;
-}
-// May this member give work to that one? Administrators and people who
-// administer users may give it to anybody; everyone else to their own level
-// of the reporting tree or below, never upwards.
-function mayAssignTask(member, toId, team) {
-  if (!member || !toId || toId === member.id) return true;
-  const f = member.adminFlags || {};
-  if (member.role === 'Admin' || f.manageUsers || f.managePermissions) return true;
-  const d = teamDepths(team);
-  return (d[toId] === undefined ? 0 : d[toId]) >= (d[member.id] === undefined ? 0 : d[member.id]);
-}
-/* WHO A TASK MAY BE GIVEN TO, CHECKED WHERE A PERSON GIVES IT (01-12-2026). The rule — your own level
-   or below — is about a person assigning or reassigning, so it is held on the saves that do that: the
-   DST form and the Edit Task dialog ("X-CRM-Form: dst:<task id>", checking that task and its
-   sub-tasks) and the DST list's bulk Assign ("dst", checking every row it changed). It was held on
-   every save of the task list, so a task BOSS raises by itself for somebody else — the lead's RM, a
-   manager's approval — refused every later task save of the person whose action raised it. */
+/* WHO A TASK MAY BE GIVEN TO (04-12-2026): anybody, whatever their position in the reporting line —
+   the firm asked for it. The "your own level or below" check (01-12-2026) is no longer held here. */
 function tasksGuard(before, after, member, fromForm, formRecord) {
   let old, next;
   try { old = JSON.parse(before || '[]'); next = JSON.parse(after); } catch (e) { return null; }
   if (!Array.isArray(next)) return null;
   const byId = new Map((Array.isArray(old) ? old : []).filter((r) => r && r.id).map((r) => [r.id, r]));
-  const team = storeList('team');
-  const today = bizNow().date;
-  for (const t of next) {
-    if (!t || t.deletedAt) continue;
-    const was = byId.get(t.id);
-    const assigning = fromForm && (!formRecord || t.id === formRecord || t.parentTaskId === formRecord);
-    if (assigning && member && t.assignTo && (!was || was.assignTo !== t.assignTo) && !mayAssignTask(member, t.assignTo, team)) {
-      const to = team.find((x) => x && x.id === t.assignTo);
-      return 'You can assign or reassign a task only to people at your own level or below you in the reporting line. '
-        + ((to && to.name) || t.assignTo) + ' is above you' + (t.id ? ' (' + t.id + ')' : '') + '.';
-    }
-    /* An Assigned Date in the past is allowed (27-11-2026, asked for by the firm). */
-  }
+  /* An Assigned Date in the past is allowed (27-11-2026, asked for by the firm). */
   for (const t of next) {
     if (!t || t.deletedAt || !t.assignedDate || !t.dueDate) continue;
     const was = byId.get(t.id);
@@ -2091,7 +2461,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/review/review-report.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -2116,14 +2486,14 @@ function buildRefusal(req) {
 const HISTORY_DIR = path.join(path.dirname(DB_FILE), 'history');
 const HISTORY_SKIP = new Set(['auditLog', 'notifications', 'errorLog', 'apiReqLog', 'apiSyncRuns', 'settingsAudit',
   'automationExecutionLog', 'exportHistory', 'hrAttendance', 'changeLog']);
-const HISTORY_SKIP_PREFIX = /^(assetRows|assetFile|importReport|importFailed|queryFile|reviewFile|creativeFile)\./;
+const HISTORY_SKIP_PREFIX = /^(assetRows|assetFile|importReport|importFailed|queryFile|reviewFile|creativeFile|cifFile)\./;
 const HISTORY_QUIET_FIELDS = new Set(['_mt', 'updatedAt', 'updatedBy']);
 function historyFile(d) { return path.join(HISTORY_DIR, (d || new Date()).toISOString().slice(0, 7) + '.jsonl'); }
 function historyCap(v) { const t = JSON.stringify(v === undefined ? null : v); return t && t.length > 20000 ? '[' + t.length + ' characters — too large to keep in the history]' : v; }
-function writeHistory(key, beforeText, afterValue, by) {
+function writeHistory(key, beforeText, afterValue, by, onlyIds, beforeParsed) {
   try {
     if (HISTORY_SKIP.has(key) || HISTORY_SKIP_PREFIX.test(key)) return;
-    const before = parseOr(beforeText === undefined ? 'null' : beforeText, null);
+    const before = beforeParsed !== undefined ? beforeParsed : parseOr(beforeText === undefined ? 'null' : beforeText, null);
     const at = new Date().toISOString();
     const lines = [];
     const entry = (o) => lines.push(JSON.stringify(Object.assign({ hid: at.replace(/\D/g, '').slice(0, 17) + '-' + crypto.randomBytes(3).toString('hex'), at, key, by: by || '' }, o)));
@@ -2134,6 +2504,7 @@ function writeHistory(key, beforeText, afterValue, by) {
       afterValue.forEach((r) => {
         const k = rowKey(r); if (k === null) return;
         now.add(k);
+        if (onlyIds && !onlyIds.has(k) && !was.has(k)) return;   // the stored row itself: nothing changed in it
         const old = was.get(k);
         if (!old) { if (Array.isArray(before)) entry({ id: k, op: 'add' }); return; }
         const fromV = {}, toV = {};
@@ -2186,20 +2557,54 @@ function sameRow(a, b) {
   return strip(a) === strip(b);
 }
 /* Stamp the records that changed between two versions of a list. */
-function stampRows(beforeList, afterList) {
+/* onlyIds (a patch's touched rows): every other row is the stored row itself,
+   so it is not compared — comparing all of them, each turned into text twice,
+   was most of a save's time on a large list (01-12-2026). */
+function stampRows(beforeList, afterList, onlyIds) {
   if (!Array.isArray(afterList)) return afterList;
   const was = new Map();
-  (Array.isArray(beforeList) ? beforeList : []).forEach((r) => { const k = rowKey(r); if (k !== null) was.set(k, r); });
+  (Array.isArray(beforeList) ? beforeList : []).forEach((r) => { const k = rowKey(r); if (k !== null && (!onlyIds || onlyIds.has(k))) was.set(k, r); });
   const mt = nextMt();
   return afterList.map((r) => {
     const k = rowKey(r);
     if (k === null) return r;
+    if (onlyIds && !onlyIds.has(k)) return r;
     const old = was.get(k);
     if (old && sameRow(old, r)) return old._mt !== undefined && r._mt !== old._mt ? Object.assign({}, r, { _mt: old._mt }) : r;
     return Object.assign({}, r, { _mt: mt });
   });
 }
 function parseOr(text, fallback) { try { const v = JSON.parse(text); return v === undefined ? fallback : v; } catch (e) { return fallback; } }
+/* The stores whose save guards read the saved text (the PUT handler below): a patch to any other store is
+   turned into text once, after stamping. */
+const SAVE_GUARDED_TEXT = new Set(['hrAttendance', 'hrLearning', 'hrLeave', 'hrCompOff', 'tasks', 'clients']);
+/* ONLY NEW ROWS, WRITTEN WITHOUT READING THE LIST (04-12-2026). On the live server every action adds an
+   audit line to a 10 MB list, and each save parsed it, rebuilt it and turned it into text twice — about
+   0.4 s with the server answering nobody, many times a minute. A save that only adds rows, none of whose
+   ids is anywhere in the stored text (so none can already be there), is the stored text with the new rows
+   stamped and put after it — byte for byte what the long way writes, and the same history lines. Anything
+   else (a change, a removal, an id that might be there, a store with its own rules on save) goes the long
+   way, as before. */
+function appendOnlySave(key, before, patch) {
+  /* team: its own guards (teamGuard, selfReportGuard) read the whole list on every save. */
+  if (SAVE_GUARDED_TEXT.has(key) || key === 'reviews' || key === 'docLinks' || key === 'config' || key === 'team' || STAGE_FIELD[key]) return null;
+  if (!patch || patch.kind !== 'rows' || patch.force) return null;
+  if ((Array.isArray(patch.changes) && patch.changes.length) || (Array.isArray(patch.removed) && patch.removed.length)) return null;
+  const adds = Array.isArray(patch.adds) ? patch.adds : [];
+  if (!adds.length || typeof before !== 'string' || before.length < 2 || before.charCodeAt(0) !== 91 || before.charCodeAt(before.length - 1) !== 93) return null;
+  const ids = new Set();
+  for (const r of adds) {
+    const k = rowKey(r);
+    if (k === null || ids.has(k)) return null;
+    ids.add(k);
+    if (before.indexOf('"id":' + JSON.stringify(k)) >= 0) return null;
+    if (/^-?\d/.test(k) && before.indexOf('"id":' + k) >= 0) return null;   // stored as a number
+  }
+  const mt = nextMt();
+  const rows = adds.map((r) => { const a = Object.assign({}, r); delete a._mt; a._mt = mt; return a; });
+  const body = rows.map((r) => JSON.stringify(r)).join(',');
+  return { text: before.length === 2 ? '[' + body + ']' : before.slice(0, -1) + ',' + body + ']', rows, ids };
+}
 /* Apply a browser's patch to the store as the server holds it now. */
 function applyStorePatch(storedText, patch) {
   let cur = storedText === undefined ? null : parseOr(storedText, undefined);
@@ -2211,6 +2616,9 @@ function applyStorePatch(storedText, patch) {
     const at = new Map();
     cur.forEach((r, i) => { const k = rowKey(r); if (k !== null) at.set(k, i); });
     const touched = new Set(), gone = [], conflicts = [];
+    /* each touched row as it was before this patch (01-12-2026): the save stamps and records only
+       these, so the stored list is not parsed a second time to find them */
+    const oldRows = new Map();
     /* the same data in another field order is the same data (19-11-2026) */
     const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = canon(v[k]); return o; }, {}) : v);
     const j = (v) => (v === undefined ? '\u0000none' : JSON.stringify(canon(v)));
@@ -2241,19 +2649,20 @@ function applyStorePatch(storedText, patch) {
       const row = Object.assign({}, cur[i]);
       Object.entries(c.set && typeof c.set === 'object' ? c.set : {}).forEach(([f, v]) => { if (f !== 'id' && f !== '_mt') row[f] = v; });
       (Array.isArray(c.unset) ? c.unset : []).forEach((f) => { if (f !== 'id' && f !== '_mt') delete row[f]; });
+      if (!oldRows.has(k)) oldRows.set(k, cur[i]);
       cur[i] = row; touched.add(k);
     });
     (Array.isArray(patch.adds) ? patch.adds : []).forEach((r) => {
       const k = rowKey(r); if (k === null) return;
       const add = Object.assign({}, r); delete add._mt;
       const i = at.get(k);
-      if (i !== undefined) cur[i] = Object.assign({}, cur[i], add);
+      if (i !== undefined) { if (!oldRows.has(k)) oldRows.set(k, cur[i]); cur[i] = Object.assign({}, cur[i], add); }
       else { at.set(k, cur.length); cur.push(add); }
       touched.add(k);
     });
     const rm = new Set((Array.isArray(patch.removed) ? patch.removed : []).map(String));
-    if (rm.size) cur = cur.filter((r) => { const k = rowKey(r); return k === null || !rm.has(k); });
-    return { value: cur, touched, gone, conflicts };
+    if (rm.size) cur = cur.filter((r) => { const k = rowKey(r); if (k !== null && rm.has(k)) { if (!oldRows.has(k)) oldRows.set(k, r); return false; } return true; });
+    return { value: cur, touched, gone, conflicts, oldRows };
   }
   if (patch.kind === 'obj') {
     if (cur === null) cur = {};
@@ -2299,7 +2708,7 @@ function keepNewerRows(storedText, incomingText) {
    old stage. A stage moves only from the stage it is at now — a move made on
    a screen that saw another stage keeps everything else and leaves the stage
    where it is. */
-const KEEP_ROWS = new Set(['docLinks', 'docSubmissions']);
+const KEEP_ROWS = new Set(['docLinks', 'docSubmissions', 'hrLearning']);
 /* A client link had no id — only its token — so every save of the list was
    a whole write, and the rule that keeps rows a person cannot see (an RM sees
    only their own clients' links) never applied to it: each RM sending a form
@@ -2355,6 +2764,52 @@ function reviewKey(r) {
   return r.clientId + '|' + String(r.reviewType || 'Portfolio Review').trim().toLowerCase() + '|' + String(r.meetingDate).slice(0, 10);
 }
 function blankValue(v) { return v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length); }
+/* DWT ITEMS REMOVED ON 02/03-12-2026 COME BACK (03-12-2026). Asked: "if any DWT is deleted yesterday due to
+   changes, recover it". The one change that deleted DWT items was "Remove the extra" (02-12-2026): it marked a
+   copy deleted with deleteReason "Copy of …". Every such item is put back, once (copyRestoredAt marks it, so an
+   item removed again later stays removed). As a net, any DWT row the version history shows was taken out of the
+   list outright on 2 or 3 December, and is not on file now, is added back from the copy the history kept. */
+function restoreDwtRemoved() {
+  const list = storeList('workActivities');
+  if (!Array.isArray(list)) return 0;
+  const now = new Date().toISOString();
+  let n = 0;
+  list.forEach((a) => {
+    if (a && a.deletedAt && /^Copy of /.test(String(a.deleteReason || '')) && !a.copyRestoredAt) {
+      a.restoredFrom = { deletedAt: a.deletedAt, deletedBy: a.deletedBy || '', deleteReason: a.deleteReason };
+      delete a.deletedAt; delete a.deletedBy; delete a.deleteReason;
+      a.copyRestoredAt = now; a.updatedAt = now; a.updatedBy = 'system';
+      n++;
+    }
+  });
+  /* the version history's copy of a row removed outright on 2–3 December */
+  const have = new Set(list.filter((a) => a && a.id).map((a) => String(a.id)));
+  const back = [];
+  try {
+    const file = path.join(HISTORY_DIR, '2026-12.jsonl');
+    if (fs.existsSync(file)) {
+      fs.readFileSync(file, 'utf8').split('\n').forEach((line) => {
+        if (!line) return;
+        let e; try { e = JSON.parse(line); } catch (x) { return; }
+        if (!e || e.key !== 'workActivities' || e.op !== 'remove' || !e.record || !e.id) return;
+        const day = String(e.at || '').slice(0, 10);
+        if (day !== '2026-12-02' && day !== '2026-12-03') return;
+        if (have.has(String(e.id))) return;
+        const r = Object.assign({}, e.record, { restoredAt: now, restoredFrom: { removedAt: e.at, by: e.by || '' } });
+        delete r.deletedAt;
+        back.push(r); have.add(String(e.id));
+      });
+    }
+  } catch (e) { console.error('DWT restore: history not read', e && e.message); }
+  if (!n && !back.length) return 0;
+  const before = store.workActivities;
+  const next = list.concat(back);
+  store.workActivities = JSON.stringify(next);
+  writeHistory('workActivities', before, next, 'server / DWT items removed on 2–3 Dec restored');
+  publishChange(['workActivities'], 'dwt-restore');
+  console.log('DWT: ' + n + ' item(s) removed by "Remove the extra" restored, ' + back.length + ' removed outright put back.');
+  return n + back.length;
+}
 function mergeDuplicateReviews() {
   const list = storeList('reviews');
   const groups = new Map();
@@ -2482,6 +2937,37 @@ app.get('/api/build', checkApiKey, (req, res) => { res.set('Cache-Control', 'no-
 app.put('/api/storage/:key', checkApiKey, (req, res) => {
   const stale = buildRefusal(req);
   if (stale) return res.status(409).json(stale);
+  /* SKILL DEVELOPMENT CENTER (01-12-2026, from the FreedomLifex build).
+     The video library is written by its own endpoints (lms-videos.js) and
+     nothing else — only an admin restoring a backup may write it whole. */
+  if (req.params.key === 'lmsVideos' && !(((signedInUser(req) || {}).role === 'admin') && req.get('X-CRM-Replace') === '1')) {
+    console.warn('refused: ' + ((signedInUser(req) || {}).email || '?') + ' wrote lmsVideos directly');
+    return res.status(403).json({ error: 'Videos are added and removed in Setup › Skill Development Center › Video Library.', refused: true });
+  }
+  /* Lesson progress: each person writes their own rows only (userId); an admin may write any. */
+  if (req.params.key === 'sdcProgress' && (signedInUser(req) || {}).role !== 'admin') {
+    const m = sdcServer.memberOf(signedInUser(req));
+    const mineId = m ? m.id : null;
+    const cur = storeList('sdcProgress');
+    const ownerOf = (id) => { const r = cur.find((x) => x && String(x.id) === String(id)); return r ? r.userId : undefined; };
+    const p = (req.body || {}).patch;
+    let foreign = false;
+    if (p && p.kind === 'rows') {
+      (p.adds || []).forEach((r) => { if (!r || r.userId !== mineId || (ownerOf(r.id) !== undefined && ownerOf(r.id) !== mineId)) foreign = true; });
+      (p.changes || []).forEach((c) => { const o = ownerOf(c && c.id); if (o !== undefined && o !== mineId) foreign = true; if (c && c.set && 'userId' in c.set && c.set.userId !== mineId) foreign = true; });
+      (p.removed || []).forEach((id) => { const o = ownerOf(id); if (o !== undefined && o !== mineId) foreign = true; });
+    } else if (typeof (req.body || {}).value === 'string') {
+      // A whole-list save keeps everybody else's rows as they are and takes only this person's.
+      let incoming = []; try { incoming = JSON.parse(req.body.value); } catch (e) { incoming = []; }
+      if (!Array.isArray(incoming)) incoming = [];
+      req.body.value = JSON.stringify(cur.filter((r) => r && r.userId !== mineId).concat(incoming.filter((r) => r && r.userId === mineId)));
+    }
+    if (foreign) return res.status(403).json({ error: 'You can only record your own progress.', refused: true });
+  }
+  // Assignment results are written by the server when an assignment is graded
+  // (skill-center-server.js), never by a page — only an admin may correct one.
+  if (req.params.key === 'sdcResults' && !((signedInUser(req) || {}).role === 'admin'))
+    return res.status(403).json({ error: 'Assignment results are recorded by BOSS when an assignment is submitted.', refused: true });
   let { value } = req.body || {};
   let patch = (req.body || {}).patch;
   /* every save keeps to one name per branch */
@@ -2518,8 +3004,11 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (v.patch) { patch = v.patch; value = undefined; }
   }
   let merged = 0, touched = null, gone = [], keptStale = [], conflicts = [];
+  /* the list a patch produced, while nothing after it has changed it: read once, not parsed again */
+  let patchedList = null, patchedText = null, patchedOld = null;
   /* Only what this person may change goes through; the rest is left as it
-     is and said back, so the page can put its copy right. */
+     is and said back, so the page can put its copy right. Partners and their
+     staff were held to their reach above (access.authorize). */
   const guard = access.guardWrite(signedInUser(req), req.params.key, before, patch && typeof patch === 'object' ? patch : null,
     value, Array.isArray((req.body || {}).removed) ? req.body.removed.slice() : null);
   const denied = guard.denied || [];
@@ -2578,6 +3067,17 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
         denied.push({ id: c.id, why: 'the stage had already moved on to ' + now[sf], quiet: true });
       });
     }
+    /* A save that only adds new rows at the end — every audit line, notification, communication —
+       is written without reading the stored list (04-12-2026; see appendOnlySave). */
+    const fast = appendOnlySave(req.params.key, before, patch);
+    if (fast) {
+      store[req.params.key] = fast.text;
+      writeToDisk();
+      writeHistory(req.params.key, before, fast.rows, (signedInUser(req) || {}).email || 'browser', fast.ids, []);
+      writeAudit(req, who, req.params.key, auditDiff(before, fast.text, patch));   // ids only, read off the patch
+      publishChange([req.params.key], req.get('X-Client-Id') || '');
+      return res.json({ key: req.params.key, ok: true, rows: fast.rows, gone: [], kept: [], merged: 0, conflicts: [], denied });
+    }
     /* Only what the browser changed, applied to the store as it is now. */
     const r = applyStorePatch(before, patch);
     if (r.error) return res.status(409).json({ error: r.error });
@@ -2588,7 +3088,9 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       const current = parseOr(before || '[]', []).filter((x) => x && ids.has(String(x.id)));
       return res.status(409).json({ error: 'conflict', conflicts: r.conflicts, rows: current });
     }
-    value = JSON.stringify(r.value);
+    /* turned into text once, at the end — unless a guard below reads the text (04-12-2026: it was done twice) */
+    value = SAVE_GUARDED_TEXT.has(req.params.key) ? JSON.stringify(r.value) : r.value;
+    patchedList = r.value; patchedText = value; patchedOld = r.oldRows || null;
     touched = r.touched || null; gone = r.gone || []; conflicts = r.conflicts || [];
   } else {
     if (typeof value !== 'string') return res.status(400).json({ error: 'body.value must be a string (the CRM already JSON.stringifies before sending)' });
@@ -2645,6 +3147,12 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       console.error('Refused a team write:', wrong);
       return res.status(409).json({ error: wrong });
     }
+    const self = selfReportGuard(store.team, value);
+    if (self) return res.status(422).json({ error: self });
+  }
+  if (req.params.key === 'hrLearning') {
+    const wrong = learningGuard(store.hrLearning, value, memberOfUser(signedInUser(req)));
+    if (wrong) return res.status(422).json({ error: wrong });
   }
   if (req.params.key === 'hrLeave') {
     const wrong = leaveGuard(store.hrLeave, value);
@@ -2658,6 +3166,10 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     const form = String(req.get('X-CRM-Form') || '');
     const wrong = tasksGuard(store.tasks, value, memberOfUser(signedInUser(req)), form === 'dst' || form.startsWith('dst:'), form.startsWith('dst:') ? form.slice(4) : '');
     if (wrong) return res.status(422).json({ error: wrong });
+  }
+  if (req.params.key === 'clients' && typeof value === 'string') {
+    const owned = ownClientsByPartner(value);
+    if (owned) value = owned.value;
   }
   if (req.params.key === 'clients') {
     const checked = clientsGuard(store.clients, value, req.get('X-CRM-Form') === 'client');
@@ -2680,13 +3192,18 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       if (hit) value = JSON.stringify(tl);
     }
   }
-  const finalList = parseOr(value, null);
+  const untouchedSincePatch = patchedList && value === patchedText;
+  const finalList = untouchedSincePatch ? patchedList : parseOr(value, null);
   if (Array.isArray(finalList)) {
-    const stamped = stampRows(parseOr(before || '[]', []), finalList);
+    /* Only a patch nothing changed afterwards (no guard rewrote other rows) may skip the untouched rows. */
+    const onlyIds = untouchedSincePatch && touched && patchedOld ? touched : null;
+    /* with onlyIds, the rows that changed as they were is all stamping and the history need */
+    const beforeList = onlyIds ? Array.from(patchedOld.values()) : parseOr(before || '[]', []);
+    const stamped = stampRows(beforeList, finalList, onlyIds);
     value = JSON.stringify(stamped);
     store[req.params.key] = value;
     writeToDisk();
-    writeHistory(req.params.key, before, stamped, (signedInUser(req) || {}).email || 'browser');
+    writeHistory(req.params.key, before, stamped, (signedInUser(req) || {}).email || 'browser', onlyIds, before !== undefined && Array.isArray(beforeList) ? beforeList : undefined);
     /* What the tab needs back: the records it touched as they now stand,
        and any it does not hold the server's version of. */
     let sent = null;
@@ -2702,6 +3219,7 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     writeAudit(req, who, req.params.key, auditDiff(before, value, patch));
     return res.json({ key: req.params.key, ok: true, rows, gone, kept: keptStale, merged, conflicts, denied });
   }
+  if (typeof value !== 'string') value = JSON.stringify(value);    // a record patched (see SAVE_GUARDED_TEXT)
   store[req.params.key] = value;
   writeToDisk();
   writeHistory(req.params.key, before, parseOr(value, null), (signedInUser(req) || {}).email || 'browser');
@@ -2722,6 +3240,10 @@ const CORE_STORE_KEYS = ['team', 'clients', 'leads', 'reviews', 'tasks', 'transa
 app.delete('/api/storage/:key', checkApiKey, (req, res) => {
   const stale = buildRefusal(req);
   if (stale) return res.status(409).json(stale);
+  if (req.params.key === 'sdcResults' && !((signedInUser(req) || {}).role === 'admin'))
+    return res.status(403).json({ error: 'Only an admin can remove assignment results.' });
+  if (req.params.key === 'lmsVideos' && !((signedInUser(req) || {}).role === 'admin'))
+    return res.status(403).json({ error: 'Only an admin can remove the video library.' });
   if (!access.mayDeleteStore(signedInUser(req), req.params.key)) return res.status(403).json({ error: 'forbidden', message: 'Only an administrator can remove that whole list.' });
   if (store[req.params.key] === undefined) return res.status(404).json({ error: 'not found' });
   /* Deleting a key is emptying it in one go, past every guard a PUT has.
@@ -2759,13 +3281,15 @@ app.delete('/api/storage/:key', checkApiKey, (req, res) => {
    actually tested. Field keys must agree between the two.
    --------------------------------------------------------------------- */
 const CONNECTOR_KIND = {
-  email:       'smtp',
+  email:       'smtp',      // the External channel: clients and everyone outside the firm (noreply@)
+  emailInternal: 'smtp',    // the Internal channel: employees, partners, management (BOSS@) — 07-12-2026
   whatsapp:    'https',
   sms:         'https',
   gcal:        'https',
   outlook:     'graph',
   txnplatform: 'https',
   exchange:    'https',
+  marketdata:  'https',   // the Market Snapshot's API (07-12-2026)
   // AI Insights. Two of these are APIs the server can call and two are
   // editors that can only call us, so they are not the same kind of thing
   // and are not implemented as though they were.
@@ -2975,6 +3499,7 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
     if (before.enabled !== !!existing.enabled) aiAudit(req, existing.enabled ? 'connector.enabled' : 'connector.disabled', { connector: id });
     if (changed.indexOf('privacyVerified') >= 0) aiAudit(req, existing.config.privacyVerified ? 'privacy.verified' : 'privacy.withdrawn', { connector: id, note: String(existing.config.privacyNote || '').slice(0, 300) });
   }
+  if (id === 'marketdata') marketSnapCache = null;
   res.json({ connection: publicConnection(id) });
 });
 
@@ -3765,6 +4290,133 @@ app.get('/api/market/candles', checkApiKey, async (req, res) => {
   }
 });
 
+/* =====================================================================
+   MARKET SNAPSHOT (07-12-2026)
+
+   Asked: at Punch In, and from a button left of Approvals, a market snapshot —
+   the last traded price of Nifty, Sensex, Gold, Silver and Crude oil, each
+   one's trend (Positive / Negative / Sideways), and the important economy
+   events — read through the firm's own market data API.
+
+   Where the numbers come from:
+     - the firm's API, once Setup › Integrations › Market Data is filled in,
+       enabled and the provider is not the built-in feed. The Quote endpoint
+       is a URL with {{symbol}} in it; each instrument has its own symbol; the
+       JSON paths say where the price, the previous close (or the change %)
+       and the time are in the answer. The credential is held on the server
+       (connections.json) and goes only to that API — never to a browser.
+     - otherwise the built-in feed BOSS already uses for prices (Yahoo
+       Finance: free, unofficial, may be delayed), always labelled as such.
+       Gold, silver and crude are then the international futures, in USD.
+   Trend: the day's change against a band (Setup, default ±0.25%): above it
+   Positive, below it Negative, inside it Sideways.
+   Economy events: what an admin lists on the snapshot itself (config
+   marketEvents), plus the API's own events endpoint when one is set.
+   Answers are kept for a minute; the page asks again on Refresh.
+   ===================================================================== */
+const MARKET_INSTRUMENTS = [
+  { key: 'nifty', label: 'Nifty 50', cfg: 'symNifty', builtin: '^NSEI', builtinUnit: 'points' },
+  { key: 'sensex', label: 'Sensex', cfg: 'symSensex', builtin: '^BSESN', builtinUnit: 'points' },
+  { key: 'gold', label: 'Gold', cfg: 'symGold', builtin: 'GC=F', builtinUnit: 'USD / oz (COMEX futures)' },
+  { key: 'silver', label: 'Silver', cfg: 'symSilver', builtin: 'SI=F', builtinUnit: 'USD / oz (COMEX futures)' },
+  { key: 'crude', label: 'Crude Oil', cfg: 'symCrude', builtin: 'CL=F', builtinUnit: 'USD / barrel (NYMEX futures)' },
+];
+const MARKET_BUILTIN_SOURCE = 'Built-in feed (Yahoo Finance — free, may be delayed)';
+let marketSnapCache = null;
+/* "data.quotes.0.ltp", "data.quotes[0].ltp" — a dotted path into the API's answer. */
+function marketJsonPath(obj, path) {
+  if (!path) return undefined;
+  return String(path).replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)
+    .reduce((o, k) => (o == null ? undefined : o[k]), obj);
+}
+function marketNum(v) {
+  if (v == null || v === '') return null;
+  const n = Number(String(v).replace(/[,\s₹$%]/g, ''));
+  return isFinite(n) ? n : null;
+}
+function marketTrendOf(pct, band) {
+  if (pct == null || !isFinite(pct)) return null;
+  return pct > band ? 'Positive' : pct < -band ? 'Negative' : 'Sideways';
+}
+function marketCustomOn(c) {
+  const cfg = (c && c.config) || {};
+  return !!(c && c.enabled && cfg.provider && !/built-in/i.test(cfg.provider) && cfg.testUrl);
+}
+/* One call to the firm's API, with its credential. Plain http only to this machine itself (a local relay). */
+function marketApiGet(cfg, secrets, url) {
+  return new Promise((resolve) => {
+    const probe = buildHttpsProbe(Object.assign({}, cfg, { testUrl: url }), secrets || {});
+    if (probe.error) return resolve({ ok: false, message: probe.error });
+    let loop = false; try { loop = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(new URL(probe.url).hostname); } catch (e) {}
+    httpsProbeJson(Object.assign({}, probe, { timeout: 10000, allowHttp: loop }), resolve);
+  });
+}
+async function marketCustomItem(inst, cfg, secrets, band) {
+  const sym = String(cfg[inst.cfg] || '').trim();
+  const base = { key: inst.key, label: inst.label, symbol: sym, unit: cfg[inst.cfg + 'Unit'] || '' };
+  if (!sym) return Object.assign(base, { error: 'No symbol is set for ' + inst.label + ' in Setup › Integrations & API › Connections › Market Data.' });
+  const url = String(cfg.testUrl).replace(/\{\{symbol\}\}/g, encodeURIComponent(sym));
+  const r = await marketApiGet(cfg, secrets, url);
+  if (!r.ok || !r.json) return Object.assign(base, { error: r.ok ? 'The API did not answer with JSON.' : r.message });
+  const price = marketNum(marketJsonPath(r.json, cfg.pricePath || 'price'));
+  if (price == null) return Object.assign(base, { error: 'No price at "' + (cfg.pricePath || 'price') + '" in the API’s answer.' });
+  const prev = marketNum(marketJsonPath(r.json, cfg.prevClosePath));
+  let pct = marketNum(marketJsonPath(r.json, cfg.changePctPath));
+  if (pct == null && prev) pct = (price / prev - 1) * 100;
+  let change = marketNum(marketJsonPath(r.json, cfg.changePath));
+  if (change == null && prev) change = price - prev;
+  const t = marketJsonPath(r.json, cfg.timePath);
+  return Object.assign(base, { price: marketRound(price), prevClose: marketRound(prev), change: marketRound(change), changePct: marketRound(pct),
+    trend: marketTrendOf(pct, band), time: t ? (isFinite(Number(t)) ? new Date(Number(t) > 1e12 ? Number(t) : Number(t) * 1000).toISOString() : String(t)) : '' });
+}
+async function marketBuiltinItem(inst, band) {
+  const base = { key: inst.key, label: inst.label, symbol: inst.builtin, unit: inst.builtinUnit };
+  try {
+    const q = await marketQuote(inst.builtin);
+    if (!q) return Object.assign(base, { error: 'The built-in feed has no price for ' + inst.label + '.' });
+    return Object.assign(base, { price: q.price, prevClose: q.prevClose, change: q.change, changePct: q.changePct, trend: marketTrendOf(q.changePct, band), time: q.time });
+  } catch (e) {
+    return Object.assign(base, { error: 'The built-in feed could not be read: ' + (e && e.message || e) });
+  }
+}
+async function marketSnapshot(force) {
+  const ttl = marketTtl(60 * 1000);
+  if (!force && marketSnapCache && Date.now() - marketSnapCache.at < ttl) return marketSnapCache.value;
+  const c = connections.marketdata || {};
+  const cfg = c.config || {}, secrets = c.secrets || {};
+  const custom = marketCustomOn(c);
+  const band = Math.max(0, Number(cfg.trendBand) || 0.25);
+  const items = await Promise.all(MARKET_INSTRUMENTS.map((i) => (custom ? marketCustomItem(i, cfg, secrets, band) : marketBuiltinItem(i, band))));
+  const today = bizNow().date, until = new Date(Date.parse(today + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+  const events = ((storeValue('config', {}) || {}).marketEvents || []).filter((e) => e && e.title && e.date >= today && e.date <= until)
+    .map((e) => ({ date: e.date, time: e.time || '', title: e.title, impact: e.impact || '', country: e.country || '', source: 'BOSS' }));
+  let eventsError = '';
+  if (custom && cfg.eventsUrl) {
+    const r = await marketApiGet(cfg, secrets, String(cfg.eventsUrl));
+    const list = r.ok && r.json ? marketJsonPath(r.json, cfg.eventsPath) : null;
+    const arr = Array.isArray(list) ? list : (r.ok && Array.isArray(r.json) && !cfg.eventsPath ? r.json : null);
+    if (!arr) eventsError = r.ok ? 'No list of events at "' + (cfg.eventsPath || '(the whole answer)') + '".' : r.message;
+    else arr.slice(0, 40).forEach((x) => {
+      const title = marketJsonPath(x, cfg.eventTitlePath || 'title');
+      if (!title) return;
+      const when = String(marketJsonPath(x, cfg.eventDatePath || 'date') || '');
+      events.push({ date: when.slice(0, 10), time: when.length > 10 ? when.slice(11, 16) : '', title: String(title).slice(0, 200),
+        impact: String(marketJsonPath(x, cfg.eventImpactPath || 'impact') || ''), country: String(marketJsonPath(x, cfg.eventCountryPath || 'country') || ''), source: 'API' });
+    });
+  }
+  events.sort((a, b) => String(a.date + a.time).localeCompare(String(b.date + b.time)));
+  const value = { ok: true, custom, source: custom ? (cfg.provider || 'Your market data API') : MARKET_BUILTIN_SOURCE,
+    fetchedAt: new Date().toISOString(), trendBand: band, items, events, eventsError };
+  marketSnapCache = { at: Date.now(), value };
+  return value;
+}
+// GET /api/market/snapshot[?refresh=1] — anybody signed in.
+app.get('/api/market/snapshot', checkApiKey, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try { res.json(await marketSnapshot(req.query.refresh === '1')); }
+  catch (e) { res.json({ ok: false, message: 'The market snapshot could not be read: ' + (e && e.message || e) }); }
+});
+
 // One send, whether it came from the CRM or from a client's own page. `allowed`
 // is null for a signed-in sender and a list of addresses for a public one, so a
 // form link can write to the people it concerns and to nobody else.
@@ -3773,9 +4425,62 @@ function sendMailRequest(body, res, allowed) {
 }
 // The same send for the server's own letters (a sign-in code), which have
 // no request to answer: done(status, { ok, message }).
+/* TWO CHANNELS: INTERNAL AND EXTERNAL (07-12-2026, Changes_B2C_07-12 §4).
+
+   Every mail BOSS sends — from a page, a client's own link, a sign-in code, a reminder — comes through
+   sendMail(), so the channel is chosen here and nowhere else:
+
+   - INTERNAL (connector `emailInternal`, BOSS@finowise.in): every recipient is one of the firm's own
+     people — a team member's address on file, or a sign-in account's.
+   - EXTERNAL (connector `email`, noreply@finowise.in): anything with even one recipient outside the
+     firm — a client, a lead, anybody else. A letter to a client copied to the RM is client-facing.
+
+   A sender may name the channel (body.channel). Naming "internal" for a letter that reaches somebody
+   outside is refused, so an internal message cannot leak out through the wrong door; naming "external"
+   is always allowed. A channel that is set up but switched off, or failing its test, sends nothing and
+   says so — never a quiet detour through the other one.
+
+   Until the Internal channel is set up at all (no SMTP host saved on it), internal mail keeps going the
+   way all mail went before, through the one connector the firm has, and is logged as such — so sign-in
+   codes and password links keep arriving while the firm sets the second channel up. Every attempt, sent
+   or not, is written to the delivery log (mail-log.json beside connections.json), channel by channel. */
+const MAIL_LOG_FILE = process.env.CRM_MAIL_LOG_FILE || path.join(path.dirname(CONN_FILE), 'mail-log.json');
+const MAIL_LOG_MAX = 4000;
+let mailLog = (() => { try { const v = JSON.parse(fs.readFileSync(MAIL_LOG_FILE, 'utf8')); return Array.isArray(v) ? v : []; } catch (e) { return []; } })();
+let mailLogTimer = null;
+function mailLogAdd(row) {
+  mailLog.push(Object.assign({ id: 'ML-' + crypto.randomBytes(5).toString('hex'), at: new Date().toISOString() }, row));
+  if (mailLog.length > MAIL_LOG_MAX) mailLog = mailLog.slice(-MAIL_LOG_MAX);
+  if (mailLogTimer) return;
+  mailLogTimer = setTimeout(() => {
+    mailLogTimer = null;
+    try { fs.writeFileSync(MAIL_LOG_FILE, JSON.stringify(mailLog), { mode: 0o600 }); } catch (e) { console.error('mail log not written:', e.message); }
+  }, 300);
+}
+/* Every address that is one of the firm's own people. */
+function internalAddresses() {
+  const set = new Set();
+  const add = (a) => { if (a && ADDRESS_RE.test(String(a).trim())) set.add(String(a).trim().toLowerCase()); };
+  storeList('team').forEach((m) => { if (m && !m.deletedAt) ['email', 'officialEmail', 'personalEmail', 'workEmail'].forEach((k) => add(m[k])); });
+  try { listUsers.all().forEach((u) => { if (u.active !== 0) add(u.email); }); } catch (e) { /* no accounts table */ }
+  ['email', 'emailInternal'].forEach((id) => { const c = (connections[id] || {}).config || {}; add(c.fromEmail || c.username); });
+  return set;
+}
+function mailChannelSetUp(id) { const c = connections[id]; return !!(c && c.config && c.config.host); }
+/* Which channel a letter goes by, and which connector carries it. */
+function mailRoute(to, cc, asked) {
+  const mine = internalAddresses();
+  const outside = to.concat(cc).filter((a) => !mine.has(a.toLowerCase()));
+  const want = asked === 'internal' || asked === 'external' ? asked : '';
+  if (want === 'internal' && outside.length)
+    return { error: 'This is an internal message, and ' + outside[0] + ' is not one of the firm\'s people. Internal mail goes only to the firm\'s own addresses.' };
+  const channel = want || (outside.length ? 'external' : 'internal');
+  if (channel === 'internal' && !mailChannelSetUp('emailInternal'))
+    return { channel, id: 'email', single: true };          // not set up yet: the one connector the firm has
+  return { channel, id: channel === 'internal' ? 'emailInternal' : 'email', single: false };
+}
+const MAIL_CHANNEL_NAME = { internal: 'Internal', external: 'External' };
 function sendMail(body, allowed, done) {
-  const c = connections.email;
-  const config = (c && c.config) || {}, secrets = (c && c.secrets) || {};
   const to = cleanAddresses(body.to), cc = cleanAddresses(body.cc);
   if (!to.length) return done(400, { ok: false, message: 'No recipient.' });
   const bad = to.concat(cc).find(a => !ADDRESS_RE.test(a));
@@ -3786,17 +4491,27 @@ function sendMail(body, allowed, done) {
     if (outside) return done(403, { ok: false,
       message: 'This link may only write to the people it concerns, not to ' + outside + '.' });
   }
+  const route = mailRoute(to, cc, String(body.channel || '').toLowerCase());
+  const log = (ok, message, extra) => mailLogAdd(Object.assign({ channel: route.channel || 'internal', connector: route.id || '', single: !!route.single,
+    to, cc, subject: String(body.subject || '(no subject)').slice(0, 300), ok: !!ok, status: ok ? 'Sent' : 'Failed', message: String(message || '').slice(0, 500),
+    source: String(body.source || (allowed ? 'Client page' : 'BOSS')).slice(0, 80) }, extra || {}));
+  const refuse = (status, json) => { log(false, json.message, { status: 'Not Sent' }); return done(status, Object.assign({ channel: route.channel ? MAIL_CHANNEL_NAME[route.channel] : '' }, json)); };
+  if (route.error) return refuse(409, { ok: false, message: route.error });
+  const c = connections[route.id];
+  const config = (c && c.config) || {}, secrets = (c && c.secrets) || {};
+  const label = route.id === 'emailInternal' ? 'The Internal email channel' : route.single ? 'The email connector' : 'The External email channel';
+  const where = ' (Setup → Communication Management)';
 
-  if (!c || !config.host) return done(409, { ok: false, notConfigured: true,
-    message: 'No email connector is set up yet. Add your SMTP details under Setup → Developer Hub → Connections.' });
-  if (!c.enabled) return done(409, { ok: false, notConfigured: true,
-    message: 'The email connector is switched off. Tick "Enable this channel" on it and test the connection.' });
-  if (c.status !== 'Connected') return done(409, { ok: false, notConfigured: true,
-    message: 'The email connector has not passed a connection test' + (c.lastTestMessage ? ' — ' + c.lastTestMessage : '') + '.' });
+  if (!c || !config.host) return refuse(409, { ok: false, notConfigured: true,
+    message: route.single ? 'No email connector is set up yet. Add your SMTP details under Setup → Communication Management.' : label + ' is not set up yet' + where + '.' });
+  if (!c.enabled) return refuse(409, { ok: false, notConfigured: true,
+    message: label + ' is switched off. Tick "Enable this channel" on it and test the connection' + where + '.' });
+  if (c.status !== 'Connected') return refuse(409, { ok: false, notConfigured: true,
+    message: label + ' has not passed a connection test' + (c.lastTestMessage ? ' — ' + c.lastTestMessage : '') + '.' });
 
   const fromEmail = (config.fromEmail || config.username || '').trim();
-  if (!ADDRESS_RE.test(fromEmail)) return done(409, { ok: false, notConfigured: true,
-    message: 'The connector has no usable From address. Set From Email on it.' });
+  if (!ADDRESS_RE.test(fromEmail)) return refuse(409, { ok: false, notConfigured: true,
+    message: label + ' has no usable From address. Set From Email on it.' });
 
   // Attachments are capped well under the JSON body limit, so a huge file is
   // refused with a sentence rather than by the request dying halfway.
@@ -3807,7 +4522,7 @@ function sendMail(body, allowed, done) {
     if (!/^[A-Za-z0-9+/=\s]*$/.test(a.content)) return done(400, { ok: false, message: 'An attachment was not base64.' });
     attachBytes += Math.ceil(a.content.replace(/\s/g, '').length * 3 / 4);
   }
-  if (attachBytes > 12 * 1024 * 1024) return done(413, { ok: false,
+  if (attachBytes > 12 * 1024 * 1024) return refuse(413, { ok: false,
     message: 'The attachments come to ' + Math.round(attachBytes / (1024 * 1024)) + 'MB. Most mailboxes refuse anything over about 10MB — send a link instead.' });
 
   const msg = buildMessage({
@@ -3826,10 +4541,49 @@ function sendMail(body, allowed, done) {
     password: secrets.password || '',
     message: { from: fromEmail, to: to.concat(cc), body: msg.text },
   }, (result) => {
+    log(result.ok, result.message, { from: fromEmail });
     done(200, { ok: !!result.ok, message: result.message, messageId: result.ok ? msg.messageId : undefined,
-      from: fromEmail, to, cc });
+      from: fromEmail, to, cc, channel: MAIL_CHANNEL_NAME[route.channel], singleChannel: !!route.single });
   });
 }
+/* Who may read the delivery log and the channels' state: an Admin, or a member who manages module settings. */
+function mailAdminOk(req) {
+  const user = signedInUser(req);
+  if (!user) return true;                                   // the API key alone (scripts, tests before sign-in)
+  if (user.role === 'admin') return true;
+  const m = memberOfUser(user);
+  return !!(m && (m.role === 'Admin' || (m.adminFlags && m.adminFlags.manageModuleSettings)));
+}
+function mailChannelState(id) {
+  const c = connections[id] || {}, cfg = c.config || {};
+  return { setUp: !!cfg.host, enabled: !!c.enabled, connected: c.status === 'Connected', status: c.status || '',
+    from: cfg.fromEmail || cfg.username || '', fromName: cfg.fromName || '', host: cfg.host || '', lastTestAt: c.lastTestAt || '', lastTestMessage: c.lastTestMessage || '' };
+}
+// GET /api/mail/channels — the two channels, and whether internal mail is still on the single connector.
+app.get('/api/mail/channels', checkApiKey, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const since = Date.now() - 7 * 86400000;
+  const recent = (ch) => { const l = mailLog.filter((r) => r.channel === ch && Date.parse(r.at) >= since);
+    return { sent: l.filter((r) => r.ok).length, failed: l.filter((r) => !r.ok).length, last: (l[l.length - 1] || {}).at || '' }; };
+  res.json({ ok: true, internal: Object.assign(mailChannelState('emailInternal'), { last7: recent('internal') }),
+    external: Object.assign(mailChannelState('email'), { last7: recent('external') }), singleChannel: !mailChannelSetUp('emailInternal') });
+});
+// GET /api/mail/log?channel=internal|external&status=Sent|Failed|Not Sent&q=&limit= — newest first.
+app.get('/api/mail/log', checkApiKey, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!mailAdminOk(req)) return res.status(403).json({ ok: false, message: 'Only an Admin, or a member who manages module settings, can read the delivery log.' });
+  const ch = String(req.query.channel || ''), st = String(req.query.status || ''), q = String(req.query.q || '').toLowerCase();
+  const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 200));
+  const rows = [];
+  for (let i = mailLog.length - 1; i >= 0 && rows.length < limit; i--) {
+    const r = mailLog[i];
+    if (ch && r.channel !== ch) continue;
+    if (st && r.status !== st) continue;
+    if (q && ![r.subject, (r.to || []).join(' '), (r.cc || []).join(' '), r.message, r.source].join(' ').toLowerCase().includes(q)) continue;
+    rows.push(r);
+  }
+  res.json({ ok: true, rows, total: mailLog.length });
+});
 
 /* ---------------------------------------------------------------------
    API CONNECTORS
@@ -4187,7 +4941,8 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
       message: 'No client secret is stored. Paste the secret VALUE (not its ID) from Certificates & secrets, then save.' });
     return graphToken(config, secrets, (err, token) => {
       if (err) return finish({ ok: false, message: err });
-      /* The course-video folder too, when one is set: the test answers for the whole connection. */
+      /* The course-video folder too, when one is set (Skill Development videos kept in OneDrive): the test
+         answers for the whole connection. */
       const odUser = String(config.oneDriveUser || config.userId || '').trim(), odFolder = String(config.oneDriveFolder || '').trim().replace(/^\/+|\/+$/g, '');
       const checkOneDrive = (msg) => {
         if (!config.oneDriveUser && !config.oneDriveFolder) return finish({ ok: true, message: msg });
@@ -4199,8 +4954,9 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
         }, (r) => finish(r.ok
           ? { ok: true, message: msg + ' Course videos: the OneDrive of ' + odUser + (odFolder ? ' and its folder “' + odFolder + '”' : '') + ' can be read.' }
           : { ok: false, message: msg + ' But the course-video ' + (odFolder ? 'folder “' + odFolder + '” in the OneDrive of ' : 'OneDrive of ') + odUser + ' could not be read — '
-              + (/generalException|mysite|ResourceNotFound/i.test(String(r.message)) ? 'this user has no OneDrive yet: it needs a Microsoft 365 licence that includes OneDrive and must have opened OneDrive once (a shared mailbox or an alias such as noreply has none).'
-                : /40[13]/.test(String(r.message)) ? 'the app registration needs the Files.Read.All application permission, with admin consent.' : /404/.test(String(r.message)) ? 'check that this user has OneDrive and that the folder exists with exactly this name.' : r.message) }));
+              + (/generalException|mysite|ResourceNotFound/i.test(String(r.message)) ? 'this user has no OneDrive yet: it needs a Microsoft 365 licence that includes OneDrive and must have opened OneDrive once.'
+                : /40[13]/.test(String(r.message)) ? 'the app registration needs the Files.Read.All application permission, with admin consent.'
+                : /404/.test(String(r.message)) ? 'check that this user has OneDrive and that the folder exists.' : r.message) }));
       };
       if (!config.userId) return checkOneDrive('Microsoft 365 issued a token, so the tenant, application and secret are right. Add the mailbox (a user principal name, like you@firm.com) to create meeting links.');
       httpsProbe({
@@ -4210,6 +4966,24 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
         ? checkOneDrive('Connected. Microsoft 365 issued a token and the mailbox ' + config.userId + ' was found.')
         : finish({ ok: false, message: 'A token was issued, but the mailbox could not be read — ' + r.message }));
     });
+  }
+
+  /* Market Data: the test is a real snapshot through the saved settings — each instrument's price, or why not. */
+  if (id === 'marketdata') {
+    if (!config.provider || /built-in/i.test(config.provider))
+      return marketSnapshot(true).then((v) => finish({ ok: v.items.some((i) => i.price != null),
+        message: 'Using the built-in feed (no key needed): ' + v.items.map((i) => i.label + ' ' + (i.price != null ? i.price : '— ' + i.error)).join(' · ') }));
+    if (!config.testUrl) return finish({ ok: false, message: 'No Quote endpoint is set. Paste your API’s quote URL with {{symbol}} where the symbol goes, and save.' });
+    const was = c.enabled; c.enabled = true; connections[id] = c;
+    return marketSnapshot(true).then((v) => {
+      c.enabled = was; marketSnapCache = null;
+      const got = v.items.filter((i) => i.price != null);
+      finish({ ok: got.length === v.items.length,
+        message: (got.length === v.items.length ? 'Connected. ' : got.length ? 'Partly working. ' : 'Not working. ')
+          + v.items.map((i) => i.label + ': ' + (i.price != null ? i.price + (i.changePct != null ? ' (' + (i.changePct > 0 ? '+' : '') + i.changePct + '%, ' + i.trend + ')' : '') : i.error)).join(' · ')
+          + (config.eventsUrl ? ' · Events: ' + (v.eventsError || v.events.filter((e) => e.source === 'API').length + ' read') : '')
+          + (got.length === v.items.length && !was ? ' — tick "Enable this channel" and save to use it.' : '') });
+    }).catch((e) => { c.enabled = was; finish({ ok: false, message: 'The test failed: ' + (e && e.message || e) }); });
   }
 
   if (kind === 'smtp') {
@@ -5166,8 +5940,8 @@ app.get('/api/users', checkApiKey, requireApiAdmin, (req, res) => {
 function requireAccountManager(req, res, next) {
   const user = signedInUser(req);
   if (user && user.role === 'admin') return next();
-  const p = access.principal(user);
-  const memberId = String((req.body || {}).memberId || '').trim();
+  const p = user ? partnerAccess.principal(user) : null;
+  const memberId = String((req.body || {}).memberId || req.params.memberId || '').trim();
   const row = storeList('team').find((t) => t && t.id === memberId);
   if (p && p.kind === 'partner' && !p.unrestricted && p.level && PartnerLevelsLib.has(p.level, 'buildTeam')
       && row && row.partnerTeamOf === p.member.id) { req.teamOnly = true; return next(); }
@@ -5225,7 +5999,9 @@ app.post('/api/users/sync', checkApiKey, requireAccountManager, (req, res) => {
 
   const password = String(body.password || '') || generatePassword();
   if (password.length < 8) return res.status(400).json({ ok: false, message: 'A password needs at least 8 characters.' });
-  insertMemberUser.run(email, hashPassword(password), role, memberId, crmRole, active);
+  insertMemberUser.run(email, hashPassword(password), role, memberId, crmRole, active, sealIssued(password));
+  // Returned below to be emailed, and kept sealed for an admin until first sign-in. They choose their own then.
+  usersDb.prepare('UPDATE users SET must_change = 1 WHERE email = ?').run(email);
   const made = findUserByEmail.get(email);
   res.json({ ok: true, created: true, password, account: accountJson(made) });
 });
@@ -5309,8 +6085,24 @@ app.post('/api/users/:memberId/password', checkApiKey, requireApiAdmin, (req, re
   }
   if (!user) return res.status(404).json({ ok: false, message: 'That team member has no sign-in account yet.' });
   const password = generatePassword();
-  setIssuedPassword.run(hashPassword(password), user.id);
+  setIssuedPassword.run(hashPassword(password), sealIssued(password), user.id);
   res.json({ ok: true, password, account: accountJson(findUserById.get(user.id)) });
+});
+
+/* Reveal an issued password the person has not used yet (05-12-2026). Admins
+   only; gone once they sign in; each reveal is written to the audit trail. */
+app.post('/api/users/:memberId/issued-password', checkApiKey, requireApiAdmin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const user = findUserByMember.get(String(req.params.memberId || ''));
+  if (!user) return res.status(404).json({ ok: false, message: 'That team member has no sign-in account yet.' });
+  const plain = user.issued_password && user.must_change ? openIssued(user.issued_password) : null;
+  if (!plain) {
+    return res.status(404).json({ ok: false, message: user.last_login_at && !user.must_change
+      ? 'They have signed in and chosen their own password, so there is nothing to show. Send a reset link or issue a temporary password.'
+      : 'There is no unused issued password to show. Issue a temporary password instead.' });
+  }
+  writeAudit(req, 'users', { changed: ['issued password revealed'], account: user.email, memberId: user.member_id || '' });
+  res.json({ ok: true, password: plain, email: user.email });
 });
 
 /* Two-step sign-in for somebody else, from Setup (changes 15-11-2026).
@@ -5463,6 +6255,14 @@ function storeList(key) {
   const raw = store[key];
   if (raw === undefined) return [];
   try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+/* Setup › Automations can switch off the task the website raises; a missing
+   or unset value keeps the default (on), so nothing changes until someone does. */
+function automationTaskOn(id) {
+  const settings = storeValue('settings', {}) || {};
+  const rec = settings['automation.task.' + id];
+  if (rec && rec.value === false) return false;
+  return true;
 }
 function storeValue(key, fallback) {
   const raw = store[key];
@@ -5822,6 +6622,35 @@ function scrubForClient(record) {
 // answers live under their own key and a page that only saw one of them must
 // not be able to wipe the others. The planner's half of a 7 Events sheet is
 // never sent out, so it is put back from what is on file.
+/* A CLIENT'S PAGE MOVES A STAGE ONLY FROM THE STAGE IT IS AT (05-12-2026). Reported: a client the team
+   had skipped on to Family Mapping went back to Documents Verification when they submitted the CIF they had
+   opened earlier — their page's copy still read Awaiting CIF, it moved that copy, and this route took its
+   stage and its whole stage history as they came, over the client's. The staff route has held stages since
+   19-11 (a stage moves only from the stage it is at now); this route never did. Now:
+   - a stage change stands only when the page names the stage it saw (__was) and that is the stage on file;
+     a finished journey (Converted to RMS) is never reopened from here;
+   - a history list (blueprintHistory, …History, history) is added to, never replaced: entries on file stay,
+     and the page's new entries are appended — none for a stage move that was held.
+   The rest of what the page sent (the client's answers, dates) is kept. */
+const PUBLIC_HISTORY_FIELD = /(^history$|History$)/;
+function publicStageGuard(key, stored, set, was) {
+  const f = STAGE_FIELD[key];
+  let held = false;
+  if (f && Object.prototype.hasOwnProperty.call(set, f) && set[f] !== stored[f]) {
+    const fin = FINAL_STAGE[key];
+    const known = was && typeof was === 'object' && Object.prototype.hasOwnProperty.call(was, f);
+    const knew = known ? (was[f] === null ? undefined : was[f]) : '\u0000unknown';
+    if ((fin && stored[f] === fin) || knew !== stored[f]) { delete set[f]; held = true; }
+  }
+  Object.keys(set).forEach((k) => {
+    if (!PUBLIC_HISTORY_FIELD.test(k) || !Array.isArray(set[k])) return;
+    const mine = Array.isArray(stored[k]) ? stored[k] : [];
+    const seen = new Set(mine.map((x) => JSON.stringify(x)));
+    const extra = held && k === 'blueprintHistory' ? [] : set[k].filter((x) => !seen.has(JSON.stringify(x)));
+    set[k] = mine.concat(extra);
+  });
+  return held ? (stored.id + ' stayed at ' + stored[f]) : '';
+}
 function mergeFromClient(stored, incoming) {
   const out = Object.assign({}, stored, incoming, { id: stored.id });
   if (incoming && (incoming.formData || stored.formData)) {
@@ -6041,6 +6870,31 @@ app.post('/api/public/patch', (req, res) => {
         : 'Some of what was sent is not valid: ' + wrong.map((w) => w.message).join(' ') });
   }
 
+  /* A CONSENT IS ANSWERED ONLY ON THE PLAN'S CURRENT LINK, WHILE IT IS WITH THE CLIENT (07-12-2026).
+     The adviser may take a plan back from the client to change it, and send the changed plan on a fresh
+     link; that loop runs until the client approves. A page still open on the old link must not approve
+     (or query) a plan that is being changed underneath it, or one that has gone out again on a newer
+     link — so an answer (an ALLOC submission, or the plan's status moving) is taken only when the plan
+     on file is "Sent to Client" and its link (clientLinkToken) is this one. Nothing is written otherwise. */
+  const recsNow = storeList('recommendations');
+  const stale = (rec) => rec && (rec.status !== 'Sent to Client' || (rec.clientLinkToken && rec.clientLinkToken !== scope.token));
+  const revising = [];
+  (Array.isArray(appends.docSubmissions) ? appends.docSubmissions : []).forEach((row) => {
+    if (!row || row.type !== 'ALLOC' || !row.allocationId) return;
+    const rec = recsNow.find((x) => x && x.id === row.allocationId);
+    if (stale(rec)) revising.push(rec.id);
+  });
+  Object.entries((updates && updates.recommendations) || {}).forEach(([id, row]) => {
+    const rec = recsNow.find((x) => x && x.id === id);
+    if (!rec || !row) return;
+    const set = row.__set && typeof row.__set === 'object' ? row.__set : row;
+    if (Object.prototype.hasOwnProperty.call(set, 'status') && set.status !== rec.status && stale(rec)) revising.push(rec.id);
+  });
+  if (revising.length) {
+    return res.status(409).json({ ok: false, revising: Array.from(new Set(revising)),
+      message: 'Your relationship manager is revising this plan, so it cannot be answered here any more. You will receive the updated plan on a new link.' });
+  }
+
   // Rows this submission creates, which its other rows may hang off.
   const fresh = new Set();
   for (const [key, rows] of Object.entries(appends)) {
@@ -6124,11 +6978,18 @@ app.post('/api/public/patch', (req, res) => {
       // copy, which is still merged as it always was.
       if (row && row.__set && typeof row.__set === 'object') {
         const set = withoutLockedChanges(list[idx], row.__set); delete set.id; delete set._mt;
+        const heldWhy = publicStageGuard(key, list[idx], set, row.__was);
+        if (heldWhy) console.log('[public] stage held — ' + key + ' ' + heldWhy + ' (the page had an older copy)');
         const next = mergeFromClient(list[idx], set);
         (Array.isArray(row.__unset) ? row.__unset : []).forEach((f) => {
           if (f !== 'formData' && !PUBLIC_LOCKED_FIELDS.includes(f)) delete next[f]; });
         list[idx] = next;
-      } else list[idx] = mergeFromClient(list[idx], withoutLockedChanges(list[idx], row));
+      } else {
+        /* an older page sends its whole copy: the same hold — it names no stage it saw, so it moves none */
+        const whole = Object.assign({}, row); delete whole.__was;
+        publicStageGuard(key, list[idx], whole, null);
+        list[idx] = mergeFromClient(list[idx], withoutLockedChanges(list[idx], whole));
+      }
       touched = true;
     }
     if (touched) putList(key, list);
@@ -6200,6 +7061,45 @@ app.post('/api/approvals', checkApiKey, (req, res) => {
 });
 // An approval given by the person the document was sent to. The link is the
 // authority: whatever it is scoped to is what the approval may name.
+/* CIF DOCUMENTS UPLOADED FROM THE CLIENT'S OWN LINK (05-12-2026). The CIF's document checklist
+   (PAN card, Aadhaar, cancelled cheque…) used to be tick-boxes only; each line now takes the file
+   itself, optionally. The page holds no API key, so the file comes here: the token must open a
+   client page (a CIF/doc link), only an image or a PDF of up to 10 MB is taken, and a link may store
+   at most CIF_FILE_MAX_PER_LINK files. The file is a key of its own (cifFile.<id>, like a ticket's
+   queryFile.<id>); the form's answers carry only its id, name and size, under
+   "<checklist key>_files", and staff open it from the record. */
+const CIF_FILE_MAX_BYTES = 10 * 1024 * 1024;
+const CIF_FILE_MAX_PER_LINK = 60;
+const CIF_FILE_TYPES = /^(image\/(png|jpe?g|webp|gif|heic|heif)|application\/pdf)$/i;
+function cifFileCheck(body) {
+  const name = String((body && body.name) || '').replace(/[\\/\u0000-\u001f]/g, '').slice(0, 160);
+  const type = String((body && body.type) || '').toLowerCase();
+  const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String((body && body.dataUrl) || ''));
+  if (!name) return { error: 'The file has no name.' };
+  if (!m || !CIF_FILE_TYPES.test(m[1]) || (type && !CIF_FILE_TYPES.test(type))) return { error: 'Only a photo (JPG, PNG) or a PDF can be uploaded.' };
+  const bytes = Math.floor(m[2].replace(/\s/g, '').length * 3 / 4);
+  if (bytes > CIF_FILE_MAX_BYTES) return { error: 'That file is larger than 10 MB. Please upload a smaller copy.' };
+  return { name, type: m[1].toLowerCase(), size: bytes, dataUrl: 'data:' + m[1] + ';base64,' + m[2].replace(/\s/g, '') };
+}
+app.post('/api/public/file', (req, res) => {
+  const scope = publicScope(String(req.query.token || ''));
+  res.set('Cache-Control', 'no-store');
+  if (!scope || scope.kind !== 'doc') return res.status(404).json({ ok: false, message: 'This link is not valid any more.' });
+  const f = cifFileCheck(req.body || {});
+  if (f.error) return res.status(400).json({ ok: false, message: f.error });
+  // The token is written first in each file's JSON, so a link's files are counted without parsing them.
+  const head = '{"token":' + JSON.stringify(scope.token) + ',';
+  const mine = Object.keys(store).filter((k) => k.startsWith('cifFile.') && String(store[k]).startsWith(head)).length;
+  if (mine >= CIF_FILE_MAX_PER_LINK) return res.status(429).json({ ok: false, message: 'This link has had as many files as it can take. Please send the rest to your adviser.' });
+  const id = 'CF-' + crypto.randomBytes(9).toString('hex');
+  const at = new Date().toISOString();
+  const r = scope.records || {};
+  store['cifFile.' + id] = JSON.stringify({ token: scope.token, recordId: (r.client && r.client.id) || (r.lead && r.lead.id) || '',
+    doc: String((req.body || {}).doc || '').slice(0, 200), id, name: f.name, type: f.type, size: f.size, at, by: 'Client', dataUrl: f.dataUrl });
+  writeToDisk();
+  res.json({ ok: true, file: { id, name: f.name, type: f.type, size: f.size, at } });
+});
+
 app.post('/api/public/approval', (req, res) => {
   const token = String(req.query.token || '');
   const scope = publicScope(token);
@@ -6344,10 +7244,64 @@ function websiteLeadId() {
   return 'LMS-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4);
 }
 
+/* A REFERRAL CODE THAT IS A PARTNER'S CODE (04-12-2026).
+   The website's FQ test asks for an optional Referral Code. When it is the
+   partner code of a live partner on file (Partner Onboarding: the current
+   code, or one they held before), the lead is that partner's: it carries
+   partnerPobId — which is what puts it in the partner's own LMS on
+   partner.freedomlifex.in (partner-access.js, POB_FIELDS) — and the partner's
+   sign-in is told. Codes are compared ignoring case and spaces. A code that
+   matches nobody, or a partner who is inactive or suspended, maps nothing:
+   the code is kept on the lead as typed. */
+function wlCodeKey(v) { return String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase(); }
+function websiteLeadPartner(code) {
+  const k = wlCodeKey(code);
+  if (!k) return null;
+  let pobs;
+  try { pobs = JSON.parse(store.pjOnboarding || '[]'); } catch (e) { return null; }
+  if (!Array.isArray(pobs)) return null;
+  const team = storeList('team').filter((t) => t && t.id && !t.deletedAt);
+  const live = pobs.filter((r) => r && r.id && !r.deletedAt);
+  const hit = live.find((r) => wlCodeKey(r.partnerCode) === k)
+    || live.find((r) => (Array.isArray(r.otherCodes) ? r.otherCodes : []).some((c) => wlCodeKey(c) === k));
+  if (!hit) return null;
+  const member = team.find((t) => t.partnerPobId === hit.id)
+    || (hit.sharedLoginOf ? team.find((t) => t.id === hit.sharedLoginOf) : null);
+  /* The partner's own status decides (07-12-2026), not their sign-in: an
+     Inactive or demapped partner's code no longer takes referrals; a
+     Dormant one's still does. */
+  if (hit.operationalStatus === 'Inactive' || hit.operationalStatus === 'Demap') return null;
+  const name = String(hit.name || hit.fullName || [hit.firstName, hit.lastName].filter(Boolean).join(' ') || (member && member.name) || '').trim();
+  return { pobId: hit.id, code: String(hit.partnerCode || code), name, memberId: member ? member.id : '' };
+}
+
 app.options('/api/public/website-lead', (req, res) => {
   if (!websiteLeadCors(req, res)) return res.status(403).end();
   res.status(204).end();
 });
+/* One preferred call time from the website, as YYYY-MM-DDTHH:MM in India
+   time, or what was sent (so it is refused with the usual message) when it
+   is no time at all. */
+function wlSlot(v) {
+  let t = String(v === undefined || v === null ? '' : v).trim();
+  if (!t) return '';
+  const ist = (d) => {
+    if (isNaN(d)) return '';
+    const x = new Date(d.getTime() + 330 * 60000);
+    return x.toISOString().slice(0, 16);
+  };
+  const ampm = (h, m, ap) => { h = Number(h) % 12; if (/p/i.test(ap)) h += 12; return String(h).padStart(2, '0') + ':' + m; };
+  // An ISO time with a zone: the instant it names, said in India time.
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(t)) return ist(new Date(t.replace(' ', 'T')));
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*(am|pm)?$/i.exec(t);
+  if (!m) {
+    const d = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})[T ,]+(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?$/i.exec(t);
+    if (d) m = [d[0], d[3], d[2], d[1], d[4], d[5], d[6]];
+  }
+  if (!m) return t;
+  const hhmm = m[6] ? ampm(m[4], m[5], m[6]) : String(m[4]).padStart(2, '0') + ':' + m[5];
+  return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0') + 'T' + hhmm;
+}
 app.post('/api/public/website-lead', (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!websiteLeadCors(req, res)) return res.status(403).json({ ok: false, message: 'This website is not allowed to send leads.' });
@@ -6368,7 +7322,9 @@ app.post('/api/public/website-lead', (req, res) => {
   const mobile = digits.slice(-10);
   const email = wlText(b.email, 120);
   const city = wlText(b.city, 60);
-  const referralName = wlText(b.referralName, 80);
+  const referralCode = wlCodeKey(wlText(b.referralCode, 40));
+  const partner = websiteLeadPartner(referralCode);
+  const referralName = partner ? (partner.name || partner.code) : wlText(b.referralName, 80);
   const occupation = wlText(b.occupation, 60);
   const wrong = [];
   if (consent || name) { if (name.length < 2) wrong.push('Please enter your full name.'); }
@@ -6391,19 +7347,29 @@ app.post('/api/public/website-lead', (req, res) => {
   /* Up to three times the client would like to be called, as the LMS's own
      FQ page takes them: "YYYY-MM-DDTHH:MM" in India time. None is fine —
      they would rather the RM offered one. */
-  const rawSlots = Array.isArray(b.slots) ? b.slots : [];
+  /* The website may send a time in more than one shape: "2026-11-25T10:30",
+     with seconds, with a space, as an ISO time with a zone ("…Z" — turned
+     into India time), day first ("25-11-2026 10:30" or "25/11/2026"), or on
+     the 12-hour clock ("10:30 AM"). All of them are read as the same
+     YYYY-MM-DDTHH:MM in India time; one that is none of these is refused
+     as before. A single time sent as a string, or as slot1/slot2/slot3,
+     counts too. */
+  const rawSlots = Array.isArray(b.slots) ? b.slots
+    : (typeof b.slots === 'string' && b.slots.trim() ? b.slots.split(/[,;|]/)
+      : [b.slot1, b.slot2, b.slot3, b.preferredTime, b.callTime].filter((x) => x !== undefined && x !== null && String(x).trim()));
   const slots = [];
   rawSlots.slice(0, 10).forEach((v) => {
-    const t = String(v || '').trim();
+    const t = wlSlot(v);
     if (t && !slots.includes(t)) slots.push(t);
   });
   /* The client chooses "Select Preferred Time" (1-3 times) or "Any Time".
      The choice is kept on the lead as said, never left blank, and no time is
      made up for an Any Time request. (Older pages send no choice: times
      given = Preferred Time, none = Any Time.) */
-  const prefRaw = String(b.timePreference || '').toLowerCase();
+  const prefRaw = String(b.timePreference || b.callPreference || '').toLowerCase().replace(/[^a-z]/g, '');
   const timePreference = step === 'details' ? 'Not chosen yet'
-    : prefRaw === 'any' ? 'Any Time' : prefRaw === 'preferred' ? 'Preferred Time' : (slots.length ? 'Preferred Time' : 'Any Time');
+    : /^any(time)?$/.test(prefRaw) ? 'Any Time'
+    : /preferred|select|specific/.test(prefRaw) ? 'Preferred Time' : (slots.length ? 'Preferred Time' : 'Any Time');
   if (timePreference !== 'Preferred Time') slots.length = 0;
   else if (!slots.length) wrong.push('Please give at least one preferred time, or choose Any Time.');
   const note = wlText(b.note, 500);
@@ -6441,7 +7407,7 @@ app.post('/api/public/website-lead', (req, res) => {
     points: hasPoints ? points : null, maxPoints: hasPoints ? maxPoints : null, sections,
     completedAt: isNaN(completed) ? now : completed.toISOString(),
     receivedAt: now, consentToConnect: step === 'call', consentAt: step === 'call' ? now : null,
-    referralName, occupation, city, timePreference,
+    referralName, referralCode, partnerPobId: partner ? partner.pobId : '', occupation, city, timePreference,
     callSlots: step === 'call' ? slots.slice() : [], callNote: step === 'call' ? note : '',
   };
   // The result itself, kept whatever the visitor chose.
@@ -6475,7 +7441,9 @@ app.post('/api/public/website-lead', (req, res) => {
   const when = new Date(fqTest.completedAt).toLocaleString('en-IN', { timeZone: BUSINESS_TZ });
   const summary = 'Website FQ Test — score ' + score + '/100' + (hasPoints ? ' · ' + points + ' of ' + maxPoints + ' points' : '')
     + (fqTest.band ? ' (' + fqTest.band + ')' : '') + (fqTest.stageLabel ? ' · ' + fqTest.stageLabel : '')
-    + ', completed ' + when + '.\nReferral: ' + (referralName || '—') + ' · Occupation: ' + (occupation || '—')
+    + ', completed ' + when + '.\nReferral: ' + (referralName || '—')
+    + (referralCode ? ' · Referral code: ' + referralCode + (partner ? ' (partner ' + partner.code + ' — mapped to them)' : ' (no partner has this code)') : '')
+    + ' · Occupation: ' + (occupation || '—')
     + ' · City: ' + city + '\n' + (step === 'call' ? 'Client consented to connect with the team. ' : 'Client gave their details to see the FQ result. ') + timesLine + '\n'
     + answers.map((a) => a.no + '. [' + a.pillar + '] ' + a.question + ' → ' + (a.option ? a.option + ') ' : '') + a.answer).join('\n');
 
@@ -6521,7 +7489,7 @@ app.post('/api/public/website-lead', (req, res) => {
       + '): ' + timesLine + (note ? '\nWhat they would like to cover: ' + note : '');
     lead.updatedAt = now;
     putList('leads', leads);
-    if (lead.assignedTo) {
+    if (lead.assignedTo && automationTaskOn('webMeetingRequest')) {
       const tasks = storeList('tasks');
       tasks.push({ id: 'DST-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
         taskType: 'Client Meeting Request', leadId: lead.id, assignTo: lead.assignedTo,
@@ -6561,6 +7529,8 @@ app.post('/api/public/website-lead', (req, res) => {
     if (!lead.email && email) lead.email = email;
     if (!lead.city) lead.city = city;
     if (referralName) lead.referralName = referralName;
+    if (referralCode) lead.referralCode = referralCode;
+    if (partner && !lead.partnerPobId) { lead.partnerPobId = partner.pobId; lead.partnerCode = partner.code; }
     if (occupation) lead.occupation = occupation;
     if (!lead.branch) lead.branch = websiteLeadBranch(city);
     if (!lead.assignedTo) lead.assignedTo = websiteLeadRm(lead.branch, leads);
@@ -6596,6 +7566,8 @@ app.post('/api/public/website-lead', (req, res) => {
       createdAt: now, createdBy: 'Website',
     };
     if (earlier.length) lead.earlierLeadIds = earlier.slice(0, 10).map((l) => l.id);
+    if (referralCode) lead.referralCode = referralCode;
+    if (partner) { lead.partnerPobId = partner.pobId; lead.partnerCode = partner.code; }
     Object.assign(lead, fqFields);
     leads.push(lead);
   }
@@ -6608,7 +7580,7 @@ app.post('/api/public/website-lead', (req, res) => {
   putList('leads', leads);
 
   // The same task the LMS raises when a client asks to meet from their FQ page.
-  if (lead.assignedTo && step === 'call') {
+  if (lead.assignedTo && step === 'call' && automationTaskOn('webMeetingRequest')) {
     const tasks = storeList('tasks');
     tasks.push({ id: 'DST-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
       taskType: 'Client Meeting Request', leadId: lead.id, assignTo: lead.assignedTo,
@@ -6641,8 +7613,21 @@ app.post('/api/public/website-lead', (req, res) => {
   const results = storeList('websiteFqResults');
   results.push(resultRow);
   putList('websiteFqResults', results.slice(-20000));
+  // The partner whose code brought them hears of it on their own platform.
+  if (partner && partner.memberId && lead.partnerPobId === partner.pobId && partner.memberId !== lead.assignedTo) {
+    const list = storeList('notifications');
+    list.push({
+      id: 'NTF-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
+      at: now, userId: partner.memberId,
+      title: (created ? 'New lead from your referral code: ' : 'Your referred lead took the FQ test again: ') + name,
+      body: 'FQ score ' + score + '/100 · ' + city + ' · referral code ' + referralCode + '. '
+        + (step === 'call' ? 'They asked to talk to the team. ' : '') + timesLine,
+      view: 'lms', arg: lead.id, kind: 'submission', by: 'Website',
+    });
+    putList('notifications', list);
+  }
   writeToDisk();
-  res.json({ ok: true, created, stored: true, id: resultRow.id, leadId: lead.id, message: thanks });
+  res.json({ ok: true, created, stored: true, id: resultRow.id, leadId: lead.id, partnerMapped: !!(partner && lead.partnerPobId === partner.pobId), message: thanks });
 });
 
 /* The live team member a sign-in account is: the one it is linked to, or,
@@ -6673,9 +7658,9 @@ app.get('/config.js', (req, res) => {
   // identity — that page talks only to the public endpoints, with its token.
   if (!user) {
     return res.type('application/javascript').set('Cache-Control', 'no-store')
-      .send('window.CRM_API_KEY = "";window.CRM_IS_ADMIN = false;'
-          + 'window.CRM_USER_EMAIL = "";window.CRM_MEMBER_ID = "";'
-          + 'window.BOSS_PLATFORM = ' + JSON.stringify(platformOf(req)) + ';window.BOSS_ACCESS = null;');
+      .send('window.BOSS_PLATFORM = ' + JSON.stringify(platformOf(req)) + ';window.BOSS_ACCESS = null;'
+          + 'window.CRM_API_KEY = "";window.CRM_IS_ADMIN = false;'
+          + 'window.CRM_USER_EMAIL = "";window.CRM_MEMBER_ID = "";');
   }
   res.type('application/javascript').set('Cache-Control', 'no-store')
      .send('window.CRM_API_KEY = ' + JSON.stringify(API_KEY || '') + ';'
@@ -6686,10 +7671,9 @@ app.get('/config.js', (req, res) => {
          + 'window.CRM_MEMBER_ID = ' + JSON.stringify((user && user.member_id) || '') + ';'
          + 'window.CRM_MUST_CHANGE_PASSWORD = ' + JSON.stringify(!!(user && user.must_change)) + ';'
          + 'window.CRM_PASSWORD_SET_AT = ' + JSON.stringify((user && user.password_set_at) || '') + ';'
-         // Which platform this is (partner / company / combined) and how the
-         // server treats this person on it (access.js).
+         // Which platform this is (partner / company / combined) and how the server treats this person on it.
          + 'window.BOSS_PLATFORM = ' + JSON.stringify(platformOf(req)) + ';'
-         + 'window.BOSS_ACCESS = ' + JSON.stringify(access.summary(access.principal(user), platformOf(req))) + ';');
+         + 'window.BOSS_ACCESS = ' + JSON.stringify(accessSummary(user, req)) + ';');
 });
 
 /* ---------------------------------------------------------------------
@@ -7342,12 +8326,6 @@ const partnerJourney = require('./partner-journey').install({ app, storeList, st
    A door of its own, with accounts of its own: see partner-portal.js. */
 require('./partner-portal').install({ app, storeList, storeValue, putList, writeToDisk,
   pj: partnerJourney, publicDir: path.join(__dirname, 'public') });
-/* SKILL DEVELOPMENT CENTER — per-course access and the lesson videos
-   (skill-center-server.js). */
-const sdcServer = require('./skill-center-server').install({ app, checkApiKey, signedInUser, storeList, storeValue,
-  dataDir: path.dirname(DB_FILE),
-  // Lesson videos kept in OneDrive play through the Microsoft 365 connection (Setup → Connections).
-  microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
 /* RIA AI — DATA ANALYSIS: the Python analysis service and its routes
    (ria-bridge.js, ria/). */
 const riaBridge = require('./ria-bridge').install({ app, checkApiKey, signedInUser, access, rawStore: (k) => store[k], storeList,
@@ -7438,6 +8416,24 @@ function sendPage(req, res, next) {
     return req.method === 'HEAD' ? res.end() : res.end(body);
   });
 }
+/* SKILL DEVELOPMENT CENTER (01-12-2026, taken from the FreedomLifex build):
+   courses with per-course access, thumbnails and covers, the graded course
+   assignment (skill-center-server.js), and its training-video library
+   (lms-videos.js). No S3 here: videos and images are kept on the server's
+   disk and streamed with byte ranges. They are kept in MEDIA_ROOT, NOT in the
+   data folder: every deploy copies the data folder whole and keeps twenty
+   copies (deploy/boss-finowise/autodeploy.sh), which training videos of a GB
+   each would fill the disk with. On the server the data folder is
+   /home/finowise-b2c/data, so the videos go to /home/finowise-b2c/media.
+   CRM_MEDIA_DIR sets the place outright. */
+const MEDIA_ROOT = process.env.CRM_MEDIA_DIR
+  || (path.basename(path.dirname(DB_FILE)) === 'data' ? path.join(path.dirname(path.dirname(DB_FILE)), 'media') : path.join(path.dirname(DB_FILE), 'media'));
+var sdcServer = require('./skill-center-server').install({ app, checkApiKey, signedInUser, storeList, storeValue,
+  dataDir: MEDIA_ROOT, s3: null, cluster: null, preload: null, putList, writeToDisk,
+  // Lesson videos kept in OneDrive play through the Microsoft 365 connection (Setup → Connections).
+  microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
+require('./lms-videos').install({ app, express, checkApiKey, signedInUser, storeList, store, writeToDisk, writeHistory, publishChange,
+  isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   const p = req.path;
@@ -7478,6 +8474,7 @@ app.get('/*splat', (req, res, next) => sendPage(req, res, next));
 const HOST = process.env.HOST || '0.0.0.0'; // in production bind to 127.0.0.1 so only nginx can reach it
 repairFqOnLeads();
 try { if (mergeDuplicateReviews()) writeToDisk(); } catch (e) { console.error('Merging duplicate reviews failed:', e && e.message); }
+try { if (restoreDwtRemoved()) writeToDisk(); } catch (e) { console.error('Restoring DWT items failed:', e && e.message); }
 try { if (mergeBranches()) writeToDisk(); } catch (e) { console.error('Merging branch names failed:', e && e.message); }
 app.listen(PORT, HOST, (err) => {
   /* Express 5 hands a failed listen (the port already taken — an old copy

@@ -58,7 +58,7 @@ suite(async t => {
 
   await t.step('the month view scores Tara against target and the two months before', async () => {
     const r = await t.eval(async () => {
-      Object.assign(PT, {mode: 'month', month: '', role: '', partner: 'POB-PT1'});
+      Object.assign(PT, {tab: 'performance', mode: 'month', month: '', role: '', partner: 'POB-PT1'});
       navigate('ppf'); await new Promise(r => setTimeout(r, 60));
       const row = name => { const tr = Array.from(document.querySelectorAll('#content table tr')).find(x => x.cells[0] && x.cells[0].textContent.startsWith(name));
         return tr ? Array.from(tr.cells).map(c => c.textContent.replace(/\s+/g, ' ').trim()) : null; };
@@ -126,7 +126,7 @@ suite(async t => {
 
   await t.step('all partners: the board ranks them, the imported FBM included', async () => {
     const r = await t.eval(async () => {
-      Object.assign(PT, {mode: 'month', partner: '', role: ''}); render(); await new Promise(r => setTimeout(r, 60));
+      Object.assign(PT, {tab: 'partners', mode: 'month', partner: '', role: ''}); render(); await new Promise(r => setTimeout(r, 60));
       const rows = Array.from(document.querySelectorAll('#ptBoard tbody tr')).map(tr => tr.cells[0].textContent + ' · ' + tr.cells[1].textContent);
       PT.role = PT_NO_ROLE; render();
       const only = Array.from(document.querySelectorAll('#ptBoard tbody tr')).map(tr => tr.cells[0].textContent);

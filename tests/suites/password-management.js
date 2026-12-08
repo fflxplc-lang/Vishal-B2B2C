@@ -1,7 +1,9 @@
-/* PASSWORDS: CHOSEN BY THE PERSON, NEVER READABLE BY ANYBODY.
+/* PASSWORDS: CHOSEN BY THE PERSON, NEVER READABLE ONCE USED.
 
-   - An issued password (new account, temporary) is emailed once, kept only
-     as a hash, and must be replaced at the first sign-in.
+   - An issued password (new account, temporary) is emailed, and must be
+     replaced at the first sign-in. Until then an admin can reveal it from
+     the profile (05-12-2026) — never from the account list — and each
+     reveal is in the server's audit trail. Once they sign in it is gone.
    - Anybody signed in can change their own password from their profile, to
      one that meets the rules, knowing the current one.
    - An admin sees each member's password status, never the password, and
@@ -46,6 +48,33 @@ suite({mail: true}, async t => {
     return 'returned once for the email; the account says "must choose their own"';
   });
 
+  await t.step('until they sign in, an admin can reveal it from the profile', async () => {
+    const r = await t.eval(async (id)=>{
+      await loadAccounts();
+      const t = DB.team.find(x=>x.id === id);
+      const html = memberAccountCardHtml(t);
+      const res = await accountsApi('/' + encodeURIComponent(id) + '/issued-password', {method: 'POST', body: '{}'});
+      return {button: /Show password/.test(html), revealable: accountFor(t).issuedRevealable, res};
+    }, m.id);
+    if(!r.button || !r.revealable) throw new Error('no way to show it: ' + JSON.stringify(r));
+    if(!r.res.ok || r.res.password !== m.password) throw new Error('the reveal did not give the issued password: ' + JSON.stringify(r.res));
+    return 'the "Show password" button, and the issued password itself';
+  });
+
+  await t.step('once they have signed in, there is nothing to reveal', async () => {
+    const {ctx, p} = await fresh();
+    await signIn(p, m.email, m.password);
+    await ctx.close();
+    const r = await t.eval(async (id)=>{
+      await loadAccounts();
+      const t = DB.team.find(x=>x.id === id);
+      const res = await accountsApi('/' + encodeURIComponent(id) + '/issued-password', {method: 'POST', body: '{}'});
+      return {revealable: accountFor(t).issuedRevealable, button: /Show password/.test(memberAccountCardHtml(t)), res};
+    }, m.id);
+    if(r.revealable || r.button || r.res.ok || r.res.password) throw new Error('still revealable after sign-in: ' + JSON.stringify(r));
+    return 'gone at the first sign-in: ' + r.res.message;
+  });
+
   await t.step('signing in with it leads straight to choosing their own; nothing else opens first', async () => {
     const {ctx, p} = await fresh();
     const landed = await signIn(p, m.email, m.password);
@@ -74,7 +103,7 @@ suite({mail: true}, async t => {
       return {html: memberAccountCardHtml(t), a: accountFor(t)};
     }, m.id);
     if(!/Set by them/.test(r.html)) throw new Error('the card does not say they set it: ' + r.html.replace(/<[^>]+>/g, ' ').slice(0, 400));
-    if(/Sunrise#2026|Reveal it/.test(r.html) || r.html.indexOf(m.password) >= 0) throw new Error('a password, or a way to reveal one, is on the card');
+    if(/Sunrise#2026|Reveal it|Show password/.test(r.html) || r.html.indexOf(m.password) >= 0) throw new Error('a password, or a way to reveal one, is on the card');
     if(r.a.mustChange || !r.a.passwordSetAt) throw new Error('the account status did not follow: ' + JSON.stringify(r.a));
     return 'card: "Set by them" with the date; nothing to reveal';
   });

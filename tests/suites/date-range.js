@@ -130,9 +130,11 @@ suite(async t => {
       const el = document.getElementById('f_zzDob');
       el.value = '0026-05-12';
       el.dispatchEvent(new Event('change', {bubbles: true}));
+      /* A date of birth is typed in the DD-MM-YYYY box in front of the date
+         box (25-11-2026), so that is the box that is marked. */
       const after = {value: el.value,
         said: (el.closest('.field').querySelector('.field-error') || {}).textContent || '',
-        marked: el.classList.contains('is-invalid')};
+        marked: (el._dobTwin || el).classList.contains('is-invalid')};
       /* and a good one is left exactly as typed */
       el.value = '1975-06-01';
       el.dispatchEvent(new Event('change', {bubbles: true}));
@@ -159,14 +161,17 @@ suite(async t => {
     await t.eval(()=>openModal('ZZ',
       '<div class="field"><label>Date of Birth</label><input type="date" id="f_zzType"></div>', ''));
     await t.wait(250);
-    await t.page.click('#f_zzType');
-    await t.page.keyboard.type('1205');
+    /* Typed DD-MM-YYYY into the box in front of the date box: the box keeps
+       every digit, and the date box holds nothing until the year is whole. */
+    await t.page.click('#f_zzType__dmy');
+    await t.page.keyboard.type('0512');
     const seen = [];
     for(const d of ['2','0','0','2']){
       await t.page.keyboard.type(d);
       seen.push(await t.eval(()=>{
-        const el = document.getElementById('f_zzType');
-        return {v: el.value, err: (el.closest('.field').querySelector('.field-error') || {}).textContent || ''};
+        const el = document.getElementById('f_zzType__dmy');
+        return {v: el.value, held: document.getElementById('f_zzType').value,
+          err: (el.closest('.field').querySelector('.field-error') || {}).textContent || ''};
       }));
     }
     await t.page.keyboard.press('Tab');
@@ -181,6 +186,9 @@ suite(async t => {
     if(wiped >= 0) throw new Error('the box was cleared after digit ' + (wiped + 1) + ' of the year');
     const shouted = seen.find(x=>x.err);
     if(shouted) throw new Error('it complained mid-typing: ' + shouted.err);
+    const early = seen.slice(0, 3).find(x=>x.held);
+    if(early) throw new Error('a half-typed year was held: ' + early.held);
+    if(seen[3].v !== '05-12-2002') throw new Error('the box reads "' + seen[3].v + '"');
     if(after.v !== '2002-12-05') throw new Error('the finished date reads "' + after.v + '"');
     if(after.err) throw new Error('a good date was complained about: ' + after.err);
     return 'through the years 2, 20, 200 and 2002 without being cleared or complained at, and '
@@ -192,14 +200,14 @@ suite(async t => {
       '<div class="field"><label>Date of Birth</label><input type="date" id="f_zzLeave"></div>'
       + '<div class="field"><label>Next</label><input type="text" id="f_zzNext"></div>', ''));
     await t.wait(250);
-    await t.page.click('#f_zzLeave');
+    await t.page.click('#f_zzLeave__dmy');
     await t.page.keyboard.type('12050026');      // the year 26, finished and left
     await t.page.click('#f_zzNext');
     await t.wait(150);
     const r = await t.eval(()=>{
       const el = document.getElementById('f_zzLeave');
       const out = {v: el.value, err: (el.closest('.field').querySelector('.field-error') || {}).textContent || '',
-        marked: el.classList.contains('is-invalid')};
+        marked: (el._dobTwin || el).classList.contains('is-invalid')};
       closeModal();
       return out;
     });

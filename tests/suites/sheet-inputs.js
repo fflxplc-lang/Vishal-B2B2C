@@ -48,14 +48,16 @@ suite(async t => {
   });
 
   await t.step('the box keeps what is typed, and the sheet holds nothing until it is a year', async () => {
-    const el = await t.page.$('input[data-fslp="personal.dob"]');
+    /* A date of birth is typed DD-MM-YYYY in the box in front of the date box. */
+    const typed = () => { const o = document.querySelector('input[data-fslp="personal.dob"]'); return o && o._dobTwin; };
+    const el = await t.page.evaluateHandle(typed);
     await el.click();
-    await t.page.keyboard.type('1205');
+    await t.page.keyboard.type('0512');
     const seen = [];
     for(const d of ['2','0','0','2']){
       await t.page.keyboard.type(d);
       seen.push(await t.eval(()=>({
-        box: (document.querySelector('input[data-fslp="personal.dob"]') || {}).value,
+        box: ((document.querySelector('input[data-fslp="personal.dob"]') || {})._dobTwin || {}).value,
         model: ((((_fsl || {}).s) || {}).personal || {}).dob,
         err: (() => { const f = document.querySelector('input[data-fslp="personal.dob"]').closest('.field');
           return (f && f.querySelector('.field-error') || {}).textContent || ''; })(),
@@ -65,6 +67,7 @@ suite(async t => {
     await t.wait(400);
     const after = await t.eval(()=>({
       box: (document.querySelector('input[data-fslp="personal.dob"]') || {}).value,
+      shown: ((document.querySelector('input[data-fslp="personal.dob"]') || {})._dobTwin || {}).value,
       model: ((((_fsl || {}).s) || {}).personal || {}).dob,
     }));
     const wiped = seen.findIndex(x=>!x.box);
@@ -74,9 +77,9 @@ suite(async t => {
     const polluted = seen.slice(0, 3).find(x=>x.model);
     if(polluted) throw new Error('a half-typed year reached the sheet: ' + polluted.model);
     if(seen[3].model !== '2002-12-05') throw new Error('the finished year did not reach the sheet: ' + seen[3].model);
-    if(after.box !== '2002-12-05' || after.model !== '2002-12-05')
-      throw new Error('box "' + after.box + '" and sheet "' + after.model + '" disagree after leaving');
-    return 'through the years 2, 20 and 200 with an empty sheet and an untouched box, then 2002-12-05 in both';
+    if(after.box !== '2002-12-05' || after.model !== '2002-12-05' || after.shown !== '05-12-2002')
+      throw new Error('box "' + after.box + '" (shown "' + after.shown + '") and sheet "' + after.model + '" disagree after leaving');
+    return 'through the years 2, 20 and 200 with an empty sheet and an untouched box, then 05-12-2002 shown and 2002-12-05 in the sheet';
   });
 
   await t.step('and a year the rule refuses never reaches the model, on any of the three sheets', async () => {

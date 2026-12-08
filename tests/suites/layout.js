@@ -133,7 +133,10 @@ suite(async t => {
        access level, and printing it across the top of every page
        tells anybody looking over their shoulder how far it reaches.
        It is still on My Profile and in Team Members, where it is
-       somebody's business. */
+       somebody's business.
+       The step before leaves the window on a client's link, and a
+       client's link never draws the staff screens, so go back first. */
+    await t.home();
     const r = await t.eval(()=>{
       navigate('dashboard');
       const el = document.querySelector('.topnav-user-name');

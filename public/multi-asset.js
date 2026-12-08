@@ -980,10 +980,22 @@ function maResolver(allRows){
        no scheme rows exist for that client + category + platform;
      · a SIP is the same rule as a holding.
    ===================================================================== */
-/* A scheme's name without the words platforms spell differently. */
+/* (03-12-2026) The plan and the option stay in the key. "HSBC Value Fund Reg Gr" and "HSBC Value Fund Reg
+   IDCW" on one folio are two schemes, not one written two ways; nor are Regular and Direct. The words are
+   still taken out of the name so "Reg Gr" and "Regular Plan - Growth Option" match, and put back as a tag:
+   r/d for the plan, g/i/b for growth, IDCW (dividend, payout, reinvestment) or bonus. */
+function maPlanTag(n){
+  const s = ' ' + String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
+  const plan = /\s(dir|direct)\s/.test(s) ? 'd' : 'r';
+  const opt = /idcw|\s(div|dividend|dividends|payout|reinvest|reinvestment)\s|income distribution/.test(s) ? 'i'
+    : /\sbonus\s/.test(s) ? 'b' : 'g';
+  return '~' + plan + opt;
+}
+/* A scheme's name without the words platforms spell differently — plus its plan and option. */
 function maSchemeKey(n){
-  return maKey(String(n || '').toLowerCase().replace(/\(\s*sip[^)]*\)/g, ' ').replace(/[^a-z0-9 ]+/g, ' ')
+  const base = maKey(String(n || '').toLowerCase().replace(/\(\s*sip[^)]*\)/g, ' ').replace(/[^a-z0-9 ]+/g, ' ')
     .replace(/\b(fund|scheme|plan|option|reg|regular|dir|direct|gr|growth|idcw|div|dividend|payout|reinvestment|the|of|and)\b/g, ' ')).replace(/\s+/g, '');
+  return base ? base + maPlanTag(n) : '';
 }
 function maState(){
   const c = MA.cache;
@@ -1573,6 +1585,8 @@ function maStyle(){
   s.id = 'maStyle';
   s.textContent = `
     .ma-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin:8px 0 14px}
+    .ma-rta-drop{border:2px dashed var(--line);border-radius:12px;padding:20px 16px;text-align:center;cursor:pointer}
+    .ma-rta-drop:hover,.ma-rta-drop.drag{border-color:var(--navy-2);background:var(--gold-light)}
     .ma-card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--card);cursor:pointer}
     .ma-card:hover{border-color:var(--navy)}
     .ma-card .t{font-weight:700;font-size:13px}.ma-card .v{font-size:18px;font-weight:700;margin:4px 0}
@@ -1965,6 +1979,7 @@ function viewAssetUpload(){
       <div class="small-note" style="margin:6px 0 0">Everything uploaded goes into BOSS itself: the client record, the client's Portfolio tab,
         the Main Dashboard's Live AUM and Live SIP, Portfolio Review and the reports. Blank client details are always filled in from the file.</div>
     </div>
+    ${maRtaCardHtml()}
     <div class="card">
       <div class="between"><div class="section-title" style="margin:0">2. Choose files <span class="small-note">AUM and SIP file for each platform</span></div>
         <button class="btn sm" onclick="MA.addOpen=!MA.addOpen; render()">+ Add platform</button></div>
@@ -1977,7 +1992,7 @@ function viewAssetUpload(){
       <tbody>${plats.map(p=>{
         const la = maLastUpload(p, 'aum'), ls = maLastUpload(p, 'sip');
         const last = [la, ls].filter(Boolean).sort((a, b)=>(b.seq || 0) - (a.seq || 0))[0];
-        const fileCell = kind => `<input type="file" accept=".xlsx,.xls,.csv,.pdf,.dbf,.txt" data-ma="${esc(p.id)}:${kind}" onchange="maPick(this)" ${MA.busy ? 'disabled' : ''}>
+        const fileCell = kind => `<input type="file" accept=".xlsx,.xls,.csv,.txt,.tsv,.dbf,.pdf" data-ma="${esc(p.id)}:${kind}" onchange="maPick(this)" ${MA.busy ? 'disabled' : ''}>
           ${MA.picked[p.id + ':' + kind] ? `<div class="small-note" style="margin:2px 0 0">${esc(MA.picked[p.id + ':' + kind].name)}</div>` : ''}
           <div class="ma-tpl"><a href="javascript:void 0" data-tpl="${esc(p.id)}:${kind}" onclick="maDownloadTemplate('${jsq(p.id)}', '${kind}')"
             title="An Excel sheet laid out as this file should be, with sample rows and a guide to every column">⬇ Sample template</a>${
@@ -2485,11 +2500,22 @@ async function maNjSipReport(file){
       cease: col(/^cease date$/), freq: col(/^frequency$/), amt: col(/^sip installment amount$/), last: col(/latest installment date/)};
     const per = {monthly: 1, quarterly: 1 / 3, weekly: 52 / 12, fortnightly: 26 / 12, daily: 21, yearly: 1 / 12, annual: 1 / 12, 'half yearly': 1 / 6};
     const out = [];
+    /* A SECOND SIP IN THE SAME SCHEME (05-12-2026). Reported: "I uploaded this NJ SIP report, it only shows
+       55,000" — the report had 19 SIPs, 75,000 a month, and 14 were read. NJ prints a further SIP on the same
+       scheme and folio (a step-up registered later) on the row under the first with Sr No, Investor, Scheme
+       and Folio left blank — merged cells — and a row with no scheme was passed over. Those cells are now
+       taken from the row above when a row carries an SIP of its own (an amount, a start date). */
+    let above = null, reportCount = null;
     for(let i = hi + 1; i < rows.length; i++){
       const r = rows[i];
-      if(/^total/i.test(r[0]) || /^note/i.test(r[0])) break;
-      const scheme = C.scheme >= 0 ? r[C.scheme] : '';
+      if(/^total/i.test(r[0]) || /^note/i.test(r[0])){ const m = String(r[0]).match(/no\.?\s*of\s*sip\s*:?\s*(\d+)/i); if(m) reportCount = Number(m[1]); break; }
+      let scheme = C.scheme >= 0 ? r[C.scheme] : '';
+      if(!scheme && above && C.amt >= 0 && P.parseNumber(r[C.amt]) && (C.start < 0 || r[C.start])){
+        ['investor', 'scheme', 'folio'].forEach(k=>{ if(C[k] >= 0 && !r[C[k]]) r[C[k]] = above[C[k]]; });
+        scheme = r[C.scheme];
+      }
       if(!scheme) continue;
+      above = r;
       const cell = k => C[k] >= 0 ? r[C[k]] : '';
       const date = k => { const v = cell(k); return v && v !== '-' ? P.parseDate(v) : null; };
       const amt = P.parseNumber(cell('amt'));
@@ -2503,8 +2529,12 @@ async function maNjSipReport(file){
         monthly_amount: amt === null ? null : Math.round(amt * (per[freq.toLowerCase()] || 1) * 100) / 100});
     }
     const live = out.filter(x=>x.live);
-    return {rows: out, notes: ['Read as NJ’s SIP Valuation Report: ' + out.length + ' SIP' + (out.length === 1 ? '' : 's') + ', ' + live.length + ' live (' +
-      live.reduce((n, x)=>n + (x.monthly_amount || 0), 0).toLocaleString('en-IN') + ' a month)' + (out.length - live.length ? ', ' + (out.length - live.length) + ' ceased' : '') + '. SIP figures only — nothing from it goes into AUM.']};
+    const notes = ['Read as NJ’s SIP Valuation Report: ' + out.length + ' SIP' + (out.length === 1 ? '' : 's') + ', ' + live.length + ' live (' +
+      live.reduce((n, x)=>n + (x.monthly_amount || 0), 0).toLocaleString('en-IN') + ' a month)' + (out.length - live.length ? ', ' + (out.length - live.length) + ' ceased' : '') + '. SIP figures only — nothing from it goes into AUM.'];
+    /* the report says how many SIPs it holds: a different count read is said, never passed over */
+    if(reportCount !== null && reportCount !== out.length)
+      notes.push('Check this file: the report says it holds ' + reportCount + ' SIPs, and ' + out.length + ' could be read from it.');
+    return {rows: out, notes, reportCount};
   }
   return null;
 }
@@ -3034,6 +3064,14 @@ async function maKnownLayout(file, kind){
      (import-management.js): a file of its layout is then refused with the
      reason, rather than half-read by the generic finder. */
   const imG = id => { if(typeof imGuard === 'function') imGuard(id); };
+  /* A CAMS or KFintech report chosen in the matrix is read as what it is. */
+  const hintRta = (window._maReadHint || {}).platform;
+  const rta = hintRta && Object.values(MA_RTA).some(n=>maKey(n) === maKey(hintRta)) ? await maRtaReport(file) : null;
+  if(rta){
+    if(rta.refuse || rta.kind === 'details') return rta;
+    if(rta.kind !== kind) return {fmt: rta.fmt, rows: [], failed: 0, notes: ['This is the ' + rta.fmt.label + ' — upload it as ' + MA_KIND_LABEL[rta.kind] + '; nothing from it goes into ' + MA_KIND_LABEL[kind]]};
+    return rta;
+  }
   const ins = await maInsuranceStatement(file);
   if(ins) imG('ins_policy');
   if(ins) return kind === 'sip'
@@ -3870,11 +3908,11 @@ function maDownloadTemplate(pid, kind, layout){
   const b = maTemplateBook(p, kind, {layout});
   downloadXlsx(b.sheets, b.file);
 }
-const MA_FORMATS = {'.xlsx': 'xlsx', '.xls': 'xls', '.csv': 'xlsx', '.pdf': 'pdf', '.dbf': 'xlsx', '.txt': 'xlsx'};
+const MA_FORMATS = {'.xlsx': 'xlsx', '.xls': 'xls', '.csv': 'xlsx', '.dbf': 'xlsx', '.txt': 'xlsx', '.tsv': 'xlsx', '.pdf': 'pdf'};
 /* The registrars' mailback files are large and plain (a CSV, a dBase table):
    they may be bigger than a workbook or a PDF statement. */
 const MA_MAX_BYTES_PLAIN = 100 * 1024 * 1024;
-const maMaxBytes = name => /\.(csv|dbf|txt)$/i.test(String(name || '')) ? MA_MAX_BYTES_PLAIN : MA_MAX_BYTES;
+const maMaxBytes = name => /\.(csv|dbf|txt|tsv)$/i.test(String(name || '')) ? MA_MAX_BYTES_PLAIN : MA_MAX_BYTES;
 async function maReadFile(file, kind, password, strict){
   /* An Excel file locked with a password is opened here, with the password
      given on the upload page, and read as the workbook it is. */
@@ -3895,7 +3933,7 @@ async function maReadFile(file, kind, password, strict){
   }
   const ext = (String(file.name).match(/\.[^.]+$/) || [''])[0].toLowerCase();
   const format = MA_FORMATS[ext];
-  if(!format) throw new Error('only Excel (.xlsx, .xls, .csv), dBase (.dbf, as CAMS sends) or PDF files can be uploaded.');
+  if(!format) throw new Error('only Excel (.xlsx, .xls), text (.csv, .txt), dBASE (.dbf) or PDF files can be uploaded.');
   if(!file.size) throw new Error('the file is empty.');
   if(file.size > maMaxBytes(file.name)) throw new Error('files must be ' + (maMaxBytes(file.name) / 1024 / 1024) + ' MB or smaller.');
   const buffer = await file.arrayBuffer();
@@ -3968,6 +4006,18 @@ async function maUploadAll(){
     if(j.kind === 'aum' && !jobs.some(x=>x.kind === 'sip' && x.platform === j.platform))
       jobs.splice(jobs.indexOf(j) + 1, 0, Object.assign({}, j, {key: j.platform.id + ':sip:auto', kind: 'sip', auto: true}));
   });
+  const {results, batchId} = await maRunJobs(jobs, {uploadType: MA.uploadType, clientName, client});
+  results.filter(r=>r.ok || r.skipped || r.details || r.refused).forEach(r=>{ delete MA.picked[r.job.key]; });
+  MA.msg = '';
+  MA.result = {results, batchId, uploadType: MA.uploadType, clientName, clientId: client ? client.id : ''};
+  render();
+  maShowResults();
+}
+/* The files of one upload, each read (or already read: job.pre), its
+   clients applied and its rows saved — for the matrix's Upload All and for
+   the CAMS / KFintech drop alike. */
+async function maRunJobs(jobs, ctx){
+  const uploadType = ctx.uploadType, clientName = ctx.clientName || '', client = ctx.client || null;
   const password = (document.getElementById('maPdfPassword') || {}).value || '';
   MA.busy = true; render();
   const batchId = 'MAB-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -3980,9 +4030,9 @@ async function maUploadAll(){
       try {
         if(job.auto && results.some(x=>x.job && x.job.platform === job.platform && x.rta)) continue;   // an RTA file is one report, not a statement with a SIP table
         /* An import template of this platform reads the file first (import-templates.js). */
-        window._maReadHint = {platform: job.platform.name, product: job.platform.product, mode: MA.uploadType};
+        window._maReadHint = {platform: job.platform.name, product: job.platform.product, mode: uploadType};
         let r;
-        try { r = await maReadFile(job.file, job.kind, password, !!job.auto); } finally { window._maReadHint = null; }
+        try { r = job.pre || await maReadFile(job.file, job.kind, password, !!job.auto); } finally { window._maReadHint = null; }
         /* A registrar's file says what it is: a SIP report chosen under AUM
            (or the other way round) is filed as what it is, and said so. */
         const isRta = /^rta_/.test(r.layout || '');
@@ -4005,32 +4055,32 @@ async function maUploadAll(){
         if(job.auto && !r.rows.length){ continue; }
         /* Every file is compared with what BOSS ends up holding (import-compare.js). */
         const cjob = {file: r.plainFile || job.file, kind: job.kind, platform: job.platform.name, product: job.platform.product,
-          uploadType: MA.uploadType, clientName, batchId};
-        if(r.refused || r.layout === 'nj_group' || r.layout === 'branch_summary'){
+          uploadType: uploadType, clientName, batchId};
+        if(r.refused || r.layout === 'nj_group' || r.layout === 'branch_summary' || /_brokerage$/.test(r.layout || '')){
           const refusal = {job, refused: true, rta: isRta, error: r.notes.join('; ')};
-          if(typeof icRecord === 'function') refusal.compare = await icRecord(cjob, r, null, 'refused', refusal.error);
+          if(typeof icRecord === 'function' && !job.merged) refusal.compare = await icRecord(cjob, r, null, 'refused', refusal.error);
           results.push(refusal); continue;
         }
         /* The client record first: details filled in, new clients added,
            so every row lands on a BOSS client before it is saved. */
-        const cl = await maApplyClients(r.rows, {clientId: client ? client.id : '', clientName: MA.uploadType === 'client' ? clientName : '',
+        const cl = await maApplyClients(r.rows, {clientId: client ? client.id : '', clientName: uploadType === 'client' ? clientName : '',
           create: MA.createClients, overwrite: MA.overwrite, rm: MA.rm, platform: job.platform.name, file: job.file.name});
         if(cl.created.length) r.notes.push(cl.created.length + ' new client' + (cl.created.length === 1 ? '' : 's') + ' added to BOSS');
         const nAssigned = Object.values(cl.assigned).reduce((n, l)=>n + l.length, 0);
         if(nAssigned){ r.notes.push(nAssigned + ' client' + (nAssigned === 1 ? '' : 's') + ' given an RM'); await maTellRms(cl.assigned, job.platform.name + ' upload'); }
         if(cl.updated) r.notes.push(cl.updated + ' client record' + (cl.updated === 1 ? '' : 's') + ' updated');
         if(r.detailsOnly){ results.push({job, details: true, rta: isRta, clients: cl, rowsCount: r.rows.length, note: r.notes[0] || ''}); continue; }
-        const created = await maCreateUpload({uploadType: MA.uploadType, clientName, clientId: client ? client.id : '',
+        const created = await maCreateUpload({uploadType: uploadType, clientName, clientId: client ? client.id : '',
           platform: job.platform.name, product: job.platform.product, kind: job.kind, batchId, snapshotDate: MA.snapDate || null,
           file: job.file.name, fileType: job.file.type || '', format: r.format, size: job.file.size, sha256: await maSha256(r.buffer),
           status: r.status, notes: r.notes.join('; '), rows: r.rows, buffer: r.buffer});
-        const compare = typeof icRecord === 'function' ? await icRecord(cjob, r, created.skipped ? null : created, created.skipped ? 'skipped' : 'ok', created.skipped ? created.message : '') : null;
+        const compare = typeof icRecord === 'function' && !job.merged ? await icRecord(cjob, r, created.skipped ? null : created, created.skipped ? 'skipped' : 'ok', created.skipped ? created.message : '') : null;
         if(created.skipped) results.push({job, skipped: true, unchanged: created.unchanged, error: created.message, clients: cl, compare, rta: isRta});
         else results.push({job, ok: true, created, clients: cl, compare, rta: isRta});
       } catch(e){
         const failed = {job, error: (e && e.message) || String(e)};
         if(typeof icRecord === 'function') failed.compare = await icRecord({file: job.file, kind: job.kind, platform: job.platform.name, product: job.platform.product,
-          uploadType: MA.uploadType, clientName, batchId}, null, null, 'failed', failed.error);
+          uploadType: uploadType, clientName, batchId}, null, null, 'failed', failed.error);
         results.push(failed);
       }
     }
@@ -4039,7 +4089,7 @@ async function maUploadAll(){
     if(saved.length){
       await logAudit('Import', batchId, 'Multi-asset files uploaded', saved.map(r=>({field: r.job.platform.name + ' · ' + r.job.platform.product
         + ' · ' + MA_KIND_LABEL[r.job.kind], oldValue: '', newValue: r.job.file.name + ' (v' + r.created.version + ', ' + r.created.rowsCount + ' rows)'})));
-      DB.importHistory.push({id: uid('IMH'), module: 'Platform files · ' + (MA.uploadType === 'client' ? 'Client Wise' : 'Platform Wise'),
+      DB.importHistory.push({id: uid('IMH'), module: 'Platform files · ' + (uploadType === 'client' ? 'Client Wise' : 'Platform Wise'),
         file: saved.map(r=>r.job.file.name).filter((v, i, a)=>a.indexOf(v) === i).join(', '),
         total: saved.reduce((n, r)=>n + r.created.rowsCount, 0), imported: saved.reduce((n, r)=>n + r.created.rowsCount, 0),
         skipped: 0, date: new Date().toISOString(), by: currentUser, batchId});
@@ -4050,11 +4100,317 @@ async function maUploadAll(){
   } finally {
     MA.busy = false;
   }
-  results.filter(r=>r.ok || r.skipped || r.details || r.refused).forEach(r=>{ delete MA.picked[r.job.key]; });
+  return {results, batchId};
+}
+/* CAMS AND KFINTECH — THE REGISTRARS' OWN FILES (05-12-2026).
+
+   The two registrars send their mailback reports in their own layouts, and
+   the headings give each away: CAMS writes snake_case (amc_code, folio_no,
+   inv_name, clos_bal, auto_amoun), KFintech writes words (Product Code,
+   Folio Number, Investor Name, Balance Units). What a file is comes from
+   the columns only that kind carries:
+
+     AUM          a balance — units held and / or their value (CAMS WBR9 with
+                  clos_bal / rupee_bal, a KFintech AUM or valuation report)
+     SIP          an instalment amount, a frequency and a start date (CAMS
+                  WBR49, KFintech SIP registrations)
+     client       a folio master with no balances (WBR9 / MFSD211) or a
+     details      transaction file (WBR2 / MFSD201): who each investor is —
+                  PAN, mobile, email, date of birth, address — and nothing
+                  more, so it fills in the client records and adds no holdings
+     brokerage    paid to the firm, not held by the client: not read here.
+
+   Each file is read on its own; many can be dropped at once, and files of
+   the same registrar and kind are put together into one upload, so a
+   registrar's AUM sent in several pieces is one AUM, not the last piece. */
+const MA_RTA = {CAMS: 'CAMS', KFIN: 'KFintech'};
+const MA_RTA_HEADS = {
+  folio: ['foliono', 'foliochk', 'folio', 'folionumber', 'accountnumber', 'accountno', 'tdacno', 'acno'],
+  name: ['invname', 'investorname', 'investor', 'nameoftheinvestor', 'applicantname', 'firstholdername', 'clientname', 'name'],
+  pan: ['panno', 'pan', 'pannumber', 'pan1', 'invpan', 'itpanno', 'firstholderpan', 'panofinvestor'],
+  email: ['email', 'emailid', 'invemail', 'emailaddress'],
+  mobile: ['mobileno', 'mobilenumber', 'mobile', 'mobno'],
+  dob: ['invdob', 'dateofbirth', 'dob'],
+  street: ['address1', 'add1', 'address'], street2: ['address2', 'add2'], street3: ['address3', 'add3'],
+  city: ['city'], zip: ['pincode', 'pin'], state: ['state'], country: ['country'],
+  /* CAMS phone_res / phone_off, KFintech Phone Residence / Office (07-12-2026): read as the mobile
+     only when the file has no mobile column and the number is an Indian mobile. */
+  phone: ['phoneres', 'resphone', 'phoneresidence', 'phoneoff', 'offphone', 'phoneoffice', 'phone'],
+  scheme: ['schname', 'schemename', 'scheme', 'funddescription', 'funddesc', 'schemedescription', 'schemedesc', 'schdesc'],
+  isin: ['isin', 'schemeisin', 'isinno'],
+  units: ['closbal', 'balanceunits', 'balance', 'unitbalance', 'closingunits', 'closingbalance', 'balunits', 'unitsheld'],
+  value: ['rupeebal', 'currentvalue', 'marketvalue', 'valuation', 'balancevalue', 'closingvalue', 'aum', 'aumvalue', 'value', 'currentvaluers', 'valueinrs'],
+  nav: ['nav', 'navrs', 'closingnav', 'latestnav'],
+  cost: ['costvalue', 'invested', 'investedamount', 'purchasecost', 'costofinvestment', 'totalcost'],
+  asof: ['repdate', 'reportdate', 'navdate', 'asondate', 'valuationdate'],
+  amount: ['autoamoun', 'autoamount', 'sipamount', 'installmentamount', 'instalmentamount', 'siptxnamount', 'amount'],
+  freq: ['periodicit', 'periodicity', 'frequency', 'sipfrequency', 'freq'],
+  start: ['fromdate', 'startdate', 'sipstartdate'],
+  end: ['todate', 'enddate', 'sipenddate'],
+  cease: ['ceasedate', 'terminatedate', 'terminationdate', 'canceldate', 'cancellationdate', 'stopdate'],
+  status: ['sipstatus', 'status'],
+  day: ['periodday', 'sipday', 'sipdate'],
+  trtype: ['trtype'],
+};
+const MA_RTA_CAMS = ['amccode', 'foliono', 'foliochk', 'invname', 'traddate', 'trxnno', 'trxntype', 'prodcode', 'brkageamt', 'procdate', 'schname',
+  'closbal', 'rupeebal', 'panno', 'mobileno', 'usrtrxno', 'purprice', 'brokcode', 'repdate', 'autoamoun', 'autotrno', 'periodicit', 'invdob', 'plotamount'];
+const MA_RTA_KFIN = ['productcode', 'fund', 'funddescription', 'folionumber', 'accountnumber', 'investorname', 'transactiondate', 'transactionnumber',
+  'transactionhead', 'processdate', 'brokerageinrs', 'averageassets', 'pannumber', 'mobilenumber', 'address1', 'pan1', 'invpan', 'balanceunits',
+  'tdacno', 'tdtrdt', 'tdfund', 'tdtrno', 'funddesc', 'schpln', 'agentcode', 'subbrokercode', 'ihno', 'sipregdate', 'dateofbirth',
+  /* KFintech's MFSD230 SIP registrations and MFSD203 AUM (05-12-2026) */
+  'acno', 'schdesc', 'trtype', 'paidinst', 'pendinst', 'instalno', 'ecsno', 'ecsbankname', 'ecsacno', 'regdate', 'add1', 'offphone', 'resphone',
+  'chqtype', 'subbroker', 'stpinscheme', 'pledged', 'holdmode', 'poutcode', 'investorid', 'pldgbank', 'schemeisin'];
+const MA_RTA_TXN = ['trxnno', 'transactionnumber', 'tdtrno', 'usrtrxno'];
+const MA_RTA_BROKERAGE = ['brkageamt', 'brkagetype', 'avgassets', 'brokerageinrs', 'brokerageamount', 'brokeragehead', 'averageassets', 'grossbrokerage', 'trailamount'];
+function maRtaFind(rows){
+  for(let i = 0; i < Math.min(rows.length, 25); i++){
+    const H = (rows[i] || []).map(maLooseHead);
+    if(MA_RTA_HEADS.folio.some(a=>H.includes(a)) && H.filter(Boolean).length >= 4) return i;
+  }
+  return -1;
+}
+/* A folio that went through Excel can come back as 4.77508E+11 — the
+   digits are gone, and two investors' folios read the same. Such a folio
+   is not kept: the line is matched by investor and scheme instead. */
+function maRtaFolio(v){ return /^\d+(\.\d+)?e\+?\d+$/i.test(String(v || '').trim()) ? '' : v; }
+/* Which registrar, and which kind, from the heading row alone. */
+function maRtaDetect(H, fileName){
+  const has = list => list.some(k=>H.includes(k));
+  const cams = MA_RTA_CAMS.filter(k=>H.includes(k)).length, kfin = MA_RTA_KFIN.filter(k=>H.includes(k)).length;
+  const name = String(fileName || '');
+  const byName = /\b(cams|wbr\s*\d+)\b/i.test(name) ? 'CAMS' : /\b(kfin|kfintech|karvy|mfsd\s*\d*)\b/i.test(name) ? 'KFIN' : '';
+  const source = cams >= 3 && cams > kfin ? 'CAMS' : kfin >= 3 && kfin > cams ? 'KFIN' : byName && Math.max(cams, kfin) >= 2 ? byName : '';
+  const amountCols = MA_RTA_HEADS.amount.filter(a=>a !== 'amount');
+  let kind = '';
+  if(has(MA_RTA_BROKERAGE)) kind = 'brokerage';
+  else if(has(MA_RTA_TXN)) kind = 'txn';
+  else if((has(amountCols) || H.includes('amount')) && has(MA_RTA_HEADS.freq) && has(MA_RTA_HEADS.start)) kind = 'sip';
+  else if(has(MA_RTA_HEADS.units) || has(MA_RTA_HEADS.value.filter(v=>v !== 'value' && v !== 'aum'))) kind = 'aum';
+  else if(has(MA_RTA_HEADS.pan) || has(MA_RTA_HEADS.email) || has(MA_RTA_HEADS.mobile)) kind = 'master';
+  return {source, kind, cams, kfin};
+}
+async function maRtaReport(file){
+  if(typeof workbookSheets !== 'function') return null;
+  let book; try { book = await workbookSheets(file); } catch(e){ return null; }
+  const P = MaExtract;
+  for(const sh of (book.sheets || [])){
+    const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : String(v).replace(/\s+/g, ' ').trim()));
+    const hi = maRtaFind(rows);
+    if(hi < 0) continue;
+    const H = rows[hi].map(maLooseHead);
+    const d = maRtaDetect(H, file.name);
+    if(!d.source || !d.kind) continue;
+    const rta = MA_RTA[d.source];
+    const C = {};
+    Object.keys(MA_RTA_HEADS).forEach(k=>{ C[k] = -1; for(const a of MA_RTA_HEADS[k]){ const i = H.indexOf(a); if(i >= 0){ C[k] = i; break; } } });
+    const cell = (r, k) => { const v = C[k] >= 0 ? String(r[C[k]] == null ? '' : r[C[k]]).trim() : ''; return v === '-' ? '' : v; };
+    const num = (r, k) => { const v = cell(r, k); return v === '' ? null : P.parseNumber(v); };
+    const date = (r, k) => { const v = cell(r, k); return v ? P.parseDate(v) : null; };
+    const data = rows.slice(hi + 1).filter(r=>r.some(c=>c !== '') && !/^(grand\s*)?total\b/i.test(r[0] || ''));
+    const who = r => {
+      const pan = String(cell(r, 'pan')).replace(/\s+/g, '').toUpperCase();
+      const cd = {};
+      const mob = cell(r, 'mobile').replace(/\D/g, '').slice(-10); if(mob.length === 10) cd.mobile = mob;
+      if(!cd.mobile) for(const a of MA_RTA_HEADS.phone){
+        const i = H.indexOf(a); if(i < 0) continue;
+        const ph = String(r[i] == null ? '' : r[i]).replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, '');
+        if(/^[6-9]\d{9}$/.test(ph)){ cd.mobile = ph; break; }
+      }
+      const em = cell(r, 'email').toLowerCase(); if(/@/.test(em)) cd.email = em;
+      const dob = date(r, 'dob'); if(dob) cd.dob = dob;
+      const street = [cell(r, 'street'), cell(r, 'street2'), cell(r, 'street3')].filter(Boolean).join(', ');
+      if(street) cd.mailingStreet = street;
+      if(cell(r, 'country')) cd.mailingCountry = cell(r, 'country');
+      if(cell(r, 'city')) cd.mailingCity = cell(r, 'city');
+      if(cell(r, 'zip')) cd.mailingZip = cell(r, 'zip');
+      if(cell(r, 'state')) cd.mailingState = cell(r, 'state');
+      if(MA_PAN.test(pan)) cd.pan = pan;
+      const name = cell(r, 'name');
+      return {client_name: name ? (typeof impNormName === 'function' ? impNormName(name) : name) : null, pan: cd.pan || null, cd};
+    };
+    const label = rta + ' — ' + {aum: 'AUM report', sip: 'SIP registrations', master: 'Folio Master', txn: 'Transaction file', brokerage: 'Brokerage statement'}[d.kind];
+    const fmt = {id: (d.source === 'CAMS' ? 'cams_' : 'kfin_') + d.kind, label};
+    if(d.kind === 'brokerage')
+      return {source: d.source, rta, kind: 'brokerage', fmt, rows: [], failed: 0, refuse: true,
+        notes: ['This is ' + rta + '’s brokerage statement — what the firm is paid, not what clients hold. It is not added here; it goes in Payouts › Data Import']};
+    if(d.kind === 'sip'){
+      const out = []; let skipped = 0;
+      data.forEach(r=>{
+        const scheme = cell(r, 'scheme'), folio = maRtaFolio(cell(r, 'folio'));
+        if(!scheme && !folio) return;
+        /* KFintech's SIP file lists STPs and SWPs beside the SIPs. */
+        if(/^(stp|swp)/i.test(cell(r, 'trtype'))){ skipped++; return; }
+        const ceased = date(r, 'cease');
+        const rec = Object.assign(who(r), {security_name: scheme || null, identifier: folio || null, isin: cell(r, 'isin') || null,
+          sip_amount: num(r, 'amount'), frequency: cell(r, 'freq') || 'Monthly', sip_day: cell(r, 'day') || null,
+          start_date: date(r, 'start'), end_date: ceased || date(r, 'end'), status: ceased ? 'Ceased' : cell(r, 'status'), as_of: date(r, 'asof')});
+        P.completeSip(rec);
+        out.push(rec);
+      });
+      const live = out.filter(x=>x.live);
+      return {source: d.source, rta, kind: 'sip', fmt, rows: out, failed: 0,
+        notes: ['Read as the ' + label + ': ' + out.length + ' SIP' + (out.length === 1 ? '' : 's') + ', ' + live.length + ' live ('
+          + money(live.reduce((n, x)=>n + (x.monthly_amount || 0), 0)) + ' a month)'
+          + (skipped ? '; ' + skipped + ' STP / SWP line' + (skipped === 1 ? '' : 's') + ' left out' : '')]};
+    }
+    const details = () => {
+      const seen = new Map();
+      data.forEach(r=>{
+        const w = who(r);
+        if(!w.client_name) return;
+        const k = w.pan || maKey(w.client_name);
+        const was = seen.get(k);
+        if(was) Object.keys(w.cd).forEach(f=>{ if(!was.cd[f]) was.cd[f] = w.cd[f]; });
+        else seen.set(k, Object.assign(w, {level: 'details'}));
+      });
+      return Array.from(seen.values());
+    };
+    if(d.kind === 'aum'){
+      const out = [];
+      data.forEach(r=>{
+        const scheme = cell(r, 'scheme'), folio = maRtaFolio(cell(r, 'folio'));
+        if(!scheme && !folio) return;
+        const units = num(r, 'units'), nav = num(r, 'nav');
+        let value = num(r, 'value');
+        if(value === null && units !== null && nav !== null) value = Math.round(units * nav * 100) / 100;
+        if(value === null && units === null) return;
+        const rec = Object.assign(who(r), {security_name: scheme || null, identifier: folio || null, isin: cell(r, 'isin') || null,
+          quantity: units, current_price: nav, current_value: value, invested: num(r, 'cost'), as_of: date(r, 'asof'),
+          asset_class: P.inferAssetClass(scheme, cell(r, 'isin') || null, null, null)});
+        if(rec.invested !== null && rec.current_value !== null) rec.gain_loss = Math.round((rec.current_value - rec.invested) * 100) / 100;
+        out.push(rec);
+      });
+      if(out.length){
+        const total = out.reduce((n, h)=>n + (h.current_value || 0), 0);
+        return {source: d.source, rta, kind: 'aum', fmt, rows: out, failed: 0,
+          notes: ['Read as the ' + label + ': ' + out.length + ' folio-scheme line' + (out.length === 1 ? '' : 's') + ' of '
+            + new Set(out.map(h=>h.pan || maKey(h.client_name || ''))).size + ' investors, ' + money(total)]};
+      }
+      /* A folio master whose balance columns are empty is a folio master. */
+      d.kind = 'master'; fmt.id = (d.source === 'CAMS' ? 'cams_' : 'kfin_') + 'master'; fmt.label = rta + ' — Folio Master';
+    }
+    const people = details();
+    return {source: d.source, rta, kind: 'details', fmt, rows: people, failed: 0, detailsOnly: true,
+      notes: ['Read as the ' + fmt.label + ': ' + people.length + ' investor' + (people.length === 1 ? '' : 's') + '. It carries no balances, so it fills in the '
+        + 'client records (PAN, mobile, email, date of birth, address) and adds no holdings']};
+  }
+  return null;
+}
+/* The CAMS or KFintech platform on the upload list, added under Mutual
+   Funds if the firm's saved list predates it. */
+function maRtaPlatform(rta){
+  const all = maPlatforms();
+  return all.find(p=>p.product === 'MF' && maKey(p.name) === maKey(rta)) || null;
+}
+/* A registrar's mailback often comes zipped, and locked with a password
+   (ZipCrypto — the password the registrar sets on the mail). Each file in
+   the zip is taken out and read as if it had been dropped by itself; the
+   password is the one under File password, used here and never sent. */
+const MA_CRC = (()=>{ const t = new Uint32Array(256); for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function maZipDecrypt(data, password){
+  let k0 = 0x12345678, k1 = 0x23456789, k2 = 0x34567890;
+  const crc = (c, b) => (MA_CRC[(c ^ b) & 0xff] ^ (c >>> 8)) >>> 0;
+  const upd = b => { k0 = crc(k0, b); k1 = (k1 + (k0 & 0xff)) >>> 0; k1 = (Math.imul(k1, 134775813) + 1) >>> 0; k2 = crc(k2, k1 >>> 24); };
+  for(const ch of new TextEncoder().encode(password)) upd(ch);
+  const out = new Uint8Array(data.length);
+  for(let i = 0; i < data.length; i++){ const t = (k2 | 2) & 0xffff; const c = data[i] ^ (((t * (t ^ 1)) >>> 8) & 0xff); upd(c); out[i] = c; }
+  return out;
+}
+async function maUnzip(file, password){
+  const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf), dv = new DataView(buf);
+  let eocd = -1;
+  for(let i = u8.length - 22; i >= 0 && i >= u8.length - 66000; i--) if(dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  if(eocd < 0) throw new Error('this .zip cannot be opened (no zip directory in it)');
+  const count = dv.getUint16(eocd + 10, true);
+  let at = dv.getUint32(eocd + 16, true);
+  const out = [];
+  for(let n = 0; n < count && dv.getUint32(at, true) === 0x02014b50; n++){
+    const flags = dv.getUint16(at + 8, true), method = dv.getUint16(at + 10, true), time = dv.getUint16(at + 12, true), crc = dv.getUint32(at + 16, true);
+    const csize = dv.getUint32(at + 20, true), nlen = dv.getUint16(at + 28, true), elen = dv.getUint16(at + 30, true), clen = dv.getUint16(at + 32, true);
+    const lho = dv.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(at + 46, at + 46 + nlen));
+    at += 46 + nlen + elen + clen;
+    if(/\/$/.test(name) || /(^|\/)(__MACOSX|\.)/.test(name)) continue;
+    const from = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    let data = u8.subarray(from, from + csize);
+    if(method === 99) throw new Error(name + ' is locked with AES, which BOSS cannot open — unzip it on the computer and drop the files');
+    if(flags & 1){
+      if(!password) throw new Error('this .zip is locked with a password — enter it under File password and drop it again');
+      const plain = maZipDecrypt(data, password);
+      if(plain[11] !== ((flags & 8) ? (time >>> 8) & 0xff : crc >>> 24)) throw new Error('the password for this .zip is incorrect');
+      data = plain.subarray(12);
+    }
+    let bytes;
+    if(method === 0) bytes = data;
+    else if(method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else throw new Error(name + ' uses a compression BOSS cannot read');
+    out.push(new File([bytes], name.split('/').pop()));
+  }
+  return out;
+}
+async function maUploadRta(list){
+  const files = Array.from(list || []);
+  if(!files.length || MA.busy) return;
+  /* Zips opened first: their files are read like any other. */
+  const password = (document.getElementById('maPdfPassword') || {}).value || '';
+  const opened = [], zipErrs = [];
+  for(const f of files){
+    if(!/\.zip$/i.test(f.name)){ opened.push(f); continue; }
+    try { const inner = await maUnzip(f, password); if(!inner.length) zipErrs.push({file: f, why: 'the .zip is empty'}); inner.forEach(x=>opened.push(x)); }
+    catch(e){ zipErrs.push({file: f, why: (e && e.message) || String(e)}); }
+  }
+  files.length = 0; opened.forEach(x=>files.push(x));
+  MA.busy = true; MA.msg = 'Reading ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '…'; render();
+  const groups = new Map(), loose = zipErrs.slice();
+  try {
+    for(const f of files){
+      let r = null, why = '';
+      try { r = await maRtaReport(f); } catch(e){ why = (e && e.message) || String(e); }
+      if(!r){ loose.push({file: f, why: why || 'not recognised as a CAMS or KFintech report (no folio column, or headings of neither registrar)'}); continue; }
+      const platform = maRtaPlatform(r.rta);
+      if(!platform){ loose.push({file: f, why: r.rta + ' is switched off in Setup › Import templates'}); continue; }
+      if(r.refuse){ loose.push({file: f, refused: true, platform, why: r.notes[0]}); continue; }
+      const kind = r.kind === 'sip' ? 'sip' : 'aum', key = platform.id + ':' + (r.kind === 'details' ? 'details' : kind);
+      if(!groups.has(key)) groups.set(key, {key, kind, platform, files: [], reads: []});
+      groups.get(key).files.push(f); groups.get(key).reads.push(r);
+    }
+  } finally { MA.busy = false; }
+  const jobs = [];
+  for(const g of groups.values()){
+    const one = g.files.length === 1;
+    const file = one ? g.files[0] : new File(g.files, g.files.map(f=>f.name).join(' + '), {type: g.files[0].type});
+    const notes = one ? g.reads[0].notes.slice() : g.reads.map((r, i)=>g.files[i].name + ': ' + r.notes[0]);
+    const rows = [].concat(...g.reads.map(r=>r.rows));
+    const detailsOnly = g.reads[0].detailsOnly;
+    jobs.push({key: g.key, kind: g.kind, platform: g.platform, file, merged: !one, pre: {buffer: await file.arrayBuffer(), format: 'xlsx', rows, notes,
+      layout: g.reads[0].fmt.id, detailsOnly, status: detailsOnly ? MA_DETAILS_ONLY : rows.length ? 'Processed' : 'Nothing found'}});
+  }
+  /* Masters first, so the AUM and SIPs land on clients they filled in. */
+  jobs.sort((a, b)=>(a.pre.detailsOnly ? 0 : 1) - (b.pre.detailsOnly ? 0 : 1) || a.platform.name.localeCompare(b.platform.name) || a.kind.localeCompare(b.kind));
+  const ctx = {uploadType: 'platform', clientName: '', client: null};
+  const results = jobs.length ? await maRunJobs(jobs, ctx) : {results: [], batchId: ''};
+  loose.forEach(x=>results.results.push({job: {file: x.file, kind: 'aum', platform: x.platform || {name: '—', product: ''}}, refused: !!x.refused, error: x.why}));
   MA.msg = '';
-  MA.result = {results, batchId, uploadType: MA.uploadType, clientName, clientId: client ? client.id : ''};
+  MA.result = {results: results.results, batchId: results.batchId, uploadType: 'platform', clientName: '', clientId: '', rta: true};
   render();
   maShowResults();
+}
+function maRtaCardHtml(){
+  return `<div class="card" id="maRtaCard">
+    <div class="section-title" style="margin-top:0">⚡ CAMS &amp; KFintech files — many at once</div>
+    <div class="ma-rta-drop" id="maRtaDrop" onclick="if(!MA.busy) document.getElementById('maRtaFiles').click()"
+      ondragover="event.preventDefault(); this.classList.add('drag')" ondragleave="this.classList.remove('drag')"
+      ondrop="event.preventDefault(); this.classList.remove('drag'); maUploadRta(event.dataTransfer.files)">
+      <div style="font-size:24px">${MA.busy ? '⏳' : '⬆'}</div>
+      <b>${MA.busy ? esc(MA.msg || 'Uploading…') : 'Drop CAMS and KFintech files here, or click to choose — as many as you like'}</b>
+      <div class="small-note" style="margin:2px 0 0">Excel (.xlsx, .xls), text (.csv, .txt), dBASE (.dbf) or a .zip of them — a locked .zip opens with the File password above. Each file is recognised by its columns — which registrar, and AUM, SIP, Folio Master or Transactions — and mapped by itself.</div>
+    </div>
+    <input type="file" id="maRtaFiles" hidden multiple accept=".xlsx,.xls,.csv,.txt,.tsv,.dbf,.zip" onchange="const f=[...this.files]; this.value=''; if(f.length) maUploadRta(f)">
+    <div class="small-note" style="margin:8px 0 0">AUM files (CAMS WBR9 with balances, KFintech AUM / valuation) become the client's holdings under Mutual Funds · CAMS or KFintech;
+      SIP registration files (CAMS WBR49, KFintech SIP reports) their SIPs; folio masters and transaction files (WBR9 / MFSD211 without balances, WBR2 / MFSD201) fill in the client records —
+      PAN, mobile, email, date of birth, address. Several files of one registrar and kind go in as one upload. The options above — add new clients, overwrite details, RM for clients without one — apply.
+      Brokerage statements are not read here; they go in Payouts › Data Import.</div>
+  </div>`;
 }
 function maShowResults(){
   const R = MA.result; if(!R) return;
@@ -4086,7 +4442,7 @@ function maShowResults(){
     else if(r.skipped) res = `<span class="badge muted">${r.unchanged ? 'No change' : 'Skipped'}</span> <span class="small-note">${esc(r.error)}</span>`;
     else res = `<span class="badge danger">Failed</span> <span class="small-note">${esc(r.error)}</span>`;
     return `<tr><td>${esc(r.job.platform.name)}</td><td>${esc(r.job.platform.product)}</td>
-      <td>${MA_KIND_LABEL[r.job.kind]}${r.job.auto ? ' (read from the AUM file)' : ''}: ${esc(r.job.file.name)}</td><td>${res}</td>
+      <td>${r.details ? 'Client details' : MA_KIND_LABEL[r.job.kind]}${r.job.auto ? ' (read from the AUM file)' : ''}: ${esc(r.job.file.name)}</td><td>${res}</td>
       <td>${typeof icResultCell === 'function' && !r.details ? icResultCell(r.compare) : ''}</td></tr>`;
   }).join('');
   const dash = "navigate('dashboard')";

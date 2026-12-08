@@ -29,7 +29,7 @@ suite(async t => {
       try { html = viewHrIncentive(); } catch(e){ err = e.message; }
       navigate('hrincentive');
       await new Promise(r => setTimeout(r, 150));
-      return {before, err, grid: /qualifier baseline/i.test(html), drawn: (document.getElementById('root').textContent || '').length,
+      return {before, err, grid: /incentive qualifier for/i.test(html), drawn: (document.getElementById('root').textContent || '').length,
         result: !!(incResultOf(sheet) || {}).streams};
     });
     if(r.err) throw new Error('the page threw: ' + r.err);

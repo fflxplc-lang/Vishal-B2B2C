@@ -50,7 +50,7 @@ suite(async t => {
       const pre = {desc: document.getElementById('f_subDesc').value, date: document.getElementById('f_subDate').value, status: document.getElementById('f_subStatus').value,
         note: !!document.getElementById('subCloneNote'), title: document.querySelector('#modalBody .modal-head h3').textContent};
       document.getElementById('f_subDesc').value = 'ZZ share valuation report — December';
-      document.getElementById('f_subTime').value = '11:00';
+      document.getElementById('f_subTime').value = '11:00'; document.getElementById('f_subEnd').value = '11:30';
       await saveSubTaskRow('DST-ZZNA'); await new Promise(z=>setTimeout(z, 200));
       const subs = DB.tasks.filter(x=>x.parentTaskId === 'DST-ZZNA' && !x.deletedAt);
       const orig = subs.find(x=>x.id === 'DST-ZZNA-S1'), copy = subs.find(x=>x.id !== 'DST-ZZNA-S1');

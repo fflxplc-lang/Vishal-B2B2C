@@ -666,9 +666,13 @@ const Review = (() => {
   const LEVELS = ["Level 1", "Level 2", "Level 3", "Level 4", "Level 5", "Level 6"];
   const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
-  function fillEdits(sheets, edits, col) {
+  function fillEdits(sheets, edits, col, fromCrm = {}) {
     const { journey, blueprint, discussion } = sheets;
-    const p = edits.personal || {};
+    /* Personal Information comes from the client's CMS record (03-12-2026: "the details are not mapped
+       here" — only what the reviewer typed in was shown); a value typed on the review sheet still wins. */
+    const typed = edits.personal || {};
+    const p = { ...(fromCrm || {}) };
+    for (const [k, v] of Object.entries(typed)) if (v !== undefined && v !== null && String(v).trim() !== "") p[k] = v;
     const txt = (sh, ref, v) => { if (v !== undefined && v !== null && String(v).trim() !== "") sh.set(ref, String(v).trim()); };
     txt(blueprint, "G8", p.mobile); txt(blueprint, "I8", p.email); txt(blueprint, "M8", p.occupation);
     txt(blueprint, "I11", p.city); txt(blueprint, "K11", p.country); txt(blueprint, "M11", p.rm);
@@ -749,7 +753,7 @@ const Review = (() => {
      the workbook — the sheet file, its relationship, its content type and its place in the tab list —
      and filled from the client's current SWPs and STPs. It is shown on screen and downloaded with the
      rest; nothing on the other sheets reads it, so no figure there changes. */
-  async function addSheet(zip, name, fill) {
+  async function addSheet(zip, name, fill, { after = null, xml = null } = {}) {
     let wb = await zip.file("xl/workbook.xml").async("string");
     let rels = await zip.file("xl/_rels/workbook.xml.rels").async("string");
     let ct = await zip.file("[Content_Types].xml").async("string");
@@ -759,10 +763,12 @@ const Review = (() => {
     const rid = "rId" + (Math.max(0, ...[...rels.matchAll(/Id="rId(\d+)"/g)].map((m) => Number(m[1]))) + 1);
     const sid = Math.max(0, ...[...wb.matchAll(/sheetId="(\d+)"/g)].map((m) => Number(m[1]))) + 1;
     rels = rels.replace("</Relationships>", `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${target}"/></Relationships>`);
-    wb = wb.replace("</sheets>", `<sheet name="${xmlEsc(name)}" sheetId="${sid}" r:id="${rid}"/></sheets>`);
+    const el = `<sheet name="${xmlEsc(name)}" sheetId="${sid}" r:id="${rid}"/>`;
+    const at = after ? new RegExp('<sheet\\b[^>]*name="' + xmlEsc(after).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '"[^>]*/>').exec(wb) : null;
+    wb = at ? wb.slice(0, at.index + at[0].length) + el + wb.slice(at.index + at[0].length) : wb.replace("</sheets>", el + "</sheets>");
     ct = ct.replace("</Types>", `<Override PartName="/xl/${target}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`);
-    const sh = new Sheet(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dimension ref="A1:A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="2" width="14" customWidth="1"/><col min="3" max="3" width="46" customWidth="1"/><col min="4" max="4" width="40" customWidth="1"/><col min="5" max="5" width="16" customWidth="1"/><col min="6" max="12" width="15" customWidth="1"/></cols><sheetData/><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/></worksheet>`);
-    fill(sh);
+    const sh = new Sheet(xml || `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dimension ref="A1:A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="2" width="14" customWidth="1"/><col min="3" max="3" width="46" customWidth="1"/><col min="4" max="4" width="40" customWidth="1"/><col min="5" max="5" width="16" customWidth="1"/><col min="6" max="12" width="15" customWidth="1"/></cols><sheetData/><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/></worksheet>`);
+    if (fill) fill(sh);
     zip.file(`xl/${target}`, sh.toXml());
     zip.file("xl/workbook.xml", wb);
     zip.file("xl/_rels/workbook.xml.rels", rels);
@@ -843,7 +849,7 @@ const Review = (() => {
       const from = notes ? notes + 1 : 0;
       data.riaLines.slice(0, Math.max(0, 38 - from)).forEach((line, i) => discussion.set("B" + (4 + from + i), String(line).slice(0, 400)));
     }
-    fillEdits({ journey, blueprint, discussion }, edits, colName(6 + Number(reviewDate.slice(0, 4)) - startYear));
+    fillEdits({ journey, blueprint, discussion }, edits, colName(6 + Number(reviewDate.slice(0, 4)) - startYear), data.personal);
     const others = { "1": cover, "Portfolio Journey": journey, "SUMMARY PORTFOLIO": summary, "Freedom Blueprint": blueprint, Discussion: discussion };
     for (const name of Object.keys(edits.cells || {})) {
       if (!others[name] && paths[name] && name !== "DETAILED PORTFOLIO") others[name] = await read(name);
@@ -853,8 +859,96 @@ const Review = (() => {
     return { zip, schemeRows, groups, blocks, grand };
   }
 
-  async function build(data, template, { output = "arraybuffer", edits = data.edits || {} } = {}) {
+  /* THE DOWNLOAD HAS THE DASHBOARD'S TABS (03-12-2026). Reported: "the downloaded family report is
+     consolidated and does not match the dashboard". The page shows, besides the workbook's own sheets, a
+     tab per member on Detailed Portfolio (their own portfolio), the client's goals on Freedom Blueprint, and
+     RIA Insight per member — none of which was in the file. Each is now a sheet of its own, placed next to
+     the sheet it belongs to and worked out the same way the page works it out (a member's Detailed
+     Portfolio is filled from their own data exactly as their tab is). The sheets carry the page's tab names. */
+  const sheetSafe = (s) => String(s || "").replace(/[\[\]:*?\/\\]+/g, " ").replace(/\s+/g, " ").trim();
+  async function addDashboardSheets(zip, template, data, extras, reviewDate) {
+    const tplZip = await JSZip.loadAsync(template);
+    const tplPaths = await sheetPaths(tplZip);
+    const dpXml = (await tplZip.file(tplPaths["DETAILED PORTFOLIO"]).async("string"))
+      .replace(/<(drawing|legacyDrawing|legacyDrawingHF)\b[^>]*\/>/g, "").replace(/\sr:id="[^"]*"/g, "").replace(/\stabSelected="1"/g, "");
+    const used = new Set();
+    const nameFor = (prefix, who) => {
+      let base = sheetSafe(prefix + who).slice(0, 31), n = base, i = 2;
+      while (used.has(n.toLowerCase())) { const tag = ` (${i++})`; n = base.slice(0, 31 - tag.length) + tag; }
+      used.add(n.toLowerCase());
+      return n;
+    };
+    const styles = await cellStyles(zip);
+    const rupee = styles.rupee("0");
+    const memberSheets = [];
+    for (const m of extras.members || []) {
+      if (!m.data) continue;
+      const { now } = prepare(m.data, {});
+      const sh = new Sheet(dpXml);
+      fillDetailed(sh, { name: m.data.clientName || m.name, id: m.data.clientId }, now.holdings, now.sips, (id, ref) => styles.rupee(id, ref));
+      memberSheets.push({ name: nameFor("Detailed – ", m.name), xml: sh.toXml() });
+    }
+    styles.save();
+    let after = "DETAILED PORTFOLIO";
+    for (const ms of memberSheets) { await addSheet(zip, ms.name, null, { after, xml: ms.xml }); after = ms.name; }
+    const dateText = reviewDate.split("-").reverse().join("-");
+    if (Array.isArray(extras.goals)) {
+      await addSheet(zip, "Client Goals", (sh) => {
+        sh.set("A1", "CLIENT GOALS — FROM THE BLUEPRINT");
+        sh.set("A2", `As on ${dateText}. The goals shown with Freedom Blueprint on the review page: the plan's goals and those added on the client's Goals tab.`);
+        let r = 4;
+        const cols = ["Member", "Goal", "Source", "Target", "Target date", "Years left", "Mapped so far", "Covered"];
+        cols.forEach((h, i) => sh.set(colName(i + 1) + r, h));
+        r++;
+        for (const g of extras.goals) {
+          if (!g.rows.length) { sh.set("A" + r, g.name + (g.head ? " (family head)" : "")); sh.set("B" + r, "No goals in the Blueprint yet"); r++; continue; }
+          for (const x of g.rows) {
+            sh.set("A" + r, g.name + (g.head ? " (family head)" : ""));
+            sh.set("B" + r, x.name);
+            sh.set("C" + r, x.fromPlan ? "From the plan" : "Goals tab");
+            sh.set("D" + r, x.target, { s: rupee });
+            sh.set("E" + r, x.targetDate ? x.targetDate.split("-").reverse().join("-") : "");
+            sh.set("F" + r, x.left === null ? "" : x.left);
+            sh.set("G" + r, x.have, { s: rupee });
+            sh.set("H" + r, x.pct + "%");
+            r++;
+          }
+        }
+      }, { after: "Freedom Blueprint" });
+    }
+    after = "Discussion";
+    for (const ins of extras.insights || []) {
+      const nm = nameFor("RIA Insight – ", ins.name);
+      await addSheet(zip, nm, (sh) => {
+        sh.set("A1", "RIA INSIGHT — " + String(ins.name).toUpperCase());
+        sh.set("A2", "Date: " + dateText);
+        (ins.lines || []).forEach((line, i) => sh.set("A" + (4 + i), String(line).slice(0, 1000)));
+        if (!(ins.lines || []).length) sh.set("A4", "Nothing for RIA to read for this member yet.");
+      }, { after });
+      after = nm;
+    }
+  }
+  /* The workbook's sheets under the names the page's tabs show. Formulas name sheet "1" only
+     ('1'!…), so those are pointed at Cover; the other names are not used by any formula. */
+  const EXPORT_NAMES = { "1": "Cover", "SUMMARY PORTFOLIO": "Summary Portfolio", "DETAILED PORTFOLIO": "Detailed Portfolio", Discussion: "RIA Insight" };
+  async function renameForExport(zip) {
+    let wb = await zip.file("xl/workbook.xml").async("string");
+    for (const [from, to] of Object.entries(EXPORT_NAMES)) wb = wb.replace(`<sheet name="${xmlEsc(from)}"`, `<sheet name="${xmlEsc(to)}"`);
+    zip.file("xl/workbook.xml", wb.split("'1'!").join("Cover!"));
+    for (const path of Object.keys(zip.files)) {
+      if (!/^xl\/(worksheets|charts|drawings)\/[^/]+\.xml$/.test(path)) continue;
+      const x = await zip.file(path).async("string");
+      if (x.includes("'1'!")) zip.file(path, x.split("'1'!").join("Cover!"));
+    }
+  }
+
+  async function build(data, template, { output = "arraybuffer", edits = data.edits || {}, extras = null } = {}) {
     const { zip } = await assemble(data, template, edits);
+    if (extras) {
+      const reviewDate = ISO.test(edits.reviewDate || "") ? edits.reviewDate : data.today;
+      await addDashboardSheets(zip, template, data, extras, reviewDate);
+      await renameForExport(zip);
+    }
     return zip.generateAsync({ type: output, compression: "DEFLATE" });
   }
 
@@ -871,8 +965,8 @@ const Review = (() => {
   }
 
   // Build and download the workbook from data already loaded (and the edits on screen).
-  async function exportFile(data, edits) {
-    const buffer = await build(data, await template(), { edits });
+  async function exportFile(data, edits, extras = null) {
+    const buffer = await build(data, await template(), { edits, extras });
     const date = ISO.test(edits.reviewDate || "") ? edits.reviewDate : data.today;
     const name = fileName(data.clientName, date);
     download(xlsxBlob(buffer), name);
@@ -2296,13 +2390,12 @@ const ReviewPage = (() => {
   /* FREEDOM BLUEPRINT: THE CLIENT'S OWN GOALS (23-11-2026). Read from the Blueprint module each
      time the page is drawn — the plan's goals and any added on the client's Goals tab — so a goal
      changed there is the goal shown here. A family shows each member's; a member's tab, theirs. */
-  function goalsHtml() {
-    const ids = data.family ? (memberSel ? [memberSel] : data.members.map((m) => m.id)) : [data.clientKey];
-    const money = (v) => typeof inr === "function" ? inr(v) : "₹" + Math.round(v || 0).toLocaleString("en-IN");
+  /* The goals of these clients, worked out once for both the page and the download (03-12-2026). */
+  function goalsData(ids) {
     const thisYear = new Date().getFullYear();
-    const blocksHtml = ids.map((id) => {
+    return ids.map((id) => {
       const c = (DB.clients || []).find((x) => x.id === id && !x.deletedAt);
-      if (!c) return "";
+      if (!c) return null;
       const goals = typeof clientGoals === "function" ? clientGoals(c) : [];
       const folios = typeof clientFolios === "function" ? clientFolios(c) : [];
       const rows = goals.map((g) => {
@@ -2311,6 +2404,17 @@ const ReviewPage = (() => {
         const y = String(g.targetDate || "").slice(0, 4);
         const left = /^\d{4}$/.test(y) ? Math.max(0, Number(y) - thisYear) : null;
         const pct = target ? Math.min(100, Math.round(have / target * 100)) : 0;
+        return { id: g.id, name: g.name || "Goal", fromPlan: !!g.fromPlan, target, targetDate: String(g.targetDate || "").slice(0, 10), left, have, pct };
+      });
+      return { id, c, name: c.cmsName || c.id, head: !!(data.family && id === data.headId), rows };
+    }).filter(Boolean);
+  }
+  function goalsHtml() {
+    const ids = data.family ? (memberSel ? [memberSel] : data.members.map((m) => m.id)) : [data.clientKey];
+    const money = (v) => typeof inr === "function" ? inr(v) : "₹" + Math.round(v || 0).toLocaleString("en-IN");
+    const blocksHtml = goalsData(ids).map(({ id, c, rows: list }) => {
+      const rows = list.map((g) => {
+        const { target, left, have, pct } = g;
         return `<tr data-goal="${esc(g.id || g.name)}"><td><b>${esc(g.name || "Goal")}</b>${g.fromPlan ? ' <span class="xl-gsrc">from the plan</span>' : ""}</td>
           <td class="num">${money(target)}</td><td>${g.targetDate ? esc(typeof fmtDate === "function" ? fmtDate(g.targetDate) : g.targetDate) : "—"}</td>
           <td class="num">${left === null ? "—" : left + " yr" + (left === 1 ? "" : "s")}</td><td class="num">${money(have)}</td>
@@ -3079,8 +3183,17 @@ const ReviewPage = (() => {
     b.textContent = "Preparing…";
     try {
       await flush();
-      data.riaLines = insight().lines;
-      const out = await Review.exportFile(data, clean(edits));
+      /* RIA Insight on the main sheet is the whole family's (or the client's) — not whichever member's tab
+         happened to be open when Export was clicked, as it was before (03-12-2026). */
+      const ria = (ids) => (typeof riaReviewInsight === "function" ? riaReviewInsight(ids) : { lines: [] }).lines || [];
+      const allIds = data.family ? data.members.map((m) => m.id) : [data.clientKey];
+      data.riaLines = ria(allIds);
+      const extras = {
+        members: data.family ? data.members : [],
+        goals: goalsData(allIds).map(({ name, head, rows }) => ({ name, head, rows })),
+        insights: data.family ? data.members.map((m) => ({ name: m.name, lines: ria([m.id]) })) : [],
+      };
+      const out = await Review.exportFile(data, clean(edits), extras);
       await rrKeep(data, clean(edits), out);
       setStatus("Exported and kept under Previous reviews", "ok");
     } catch (err) {
@@ -3279,8 +3392,23 @@ async function rrLoad(clientId) {
   const plans = typeof spForReview === "function" ? spForReview(clientId) : [];
   if (!holdings.length && !sips.length && !plans.length) throw new Error("No data for this client yet. Upload their platform files in Setup › Platform Import Mapping.");
   const saved = (DB.reviewEdits || []).find((x) => x.clientId === clientId);
-  return { clientName: name, clientId: cid, clientKey: clientId, today, uploads: [...uploads.values()].sort((a, b) => a.id - b.id),
+  return { clientName: name, clientId: cid, clientKey: clientId, today, personal: rrPersonal(c), uploads: [...uploads.values()].sort((a, b) => a.id - b.id),
     holdings, sips, plans, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
+}
+/* Section A of Freedom Blueprint from the CMS record (03-12-2026). */
+function rrIsoDate(v) {
+  const t = String(v || "").trim();
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(t);
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : "";
+}
+function rrPersonal(c) {
+  if (!c) return {};
+  const rm = c.rmName ? (typeof teamName === "function" ? teamName(c.rmName) : c.rmName) : "";
+  return { mobile: c.mobile || "", email: c.email || "", occupation: c.profession || c.occupation || "",
+    dob: rrIsoDate(c.dob), city: c.city || c.mailingCity || "", country: c.country || c.mailingCountry || "",
+    rm: rm && rm !== "—" ? rm : "" };
 }
 /* A FAMILY'S REVIEW (23-11-2026). The family is its head and every client mapped to that head
    (familyHeadLookup). Only members this person may open are counted. */
@@ -3324,7 +3452,7 @@ async function rrLoadFamily(fam) {
   if (!holdings.length && !sips.length && !plans.length) throw new Error("No data for any member of this family yet. Upload their platform files in Setup › Platform Import Mapping.");
   const key = "FAM:" + fam.headId;
   const saved = (DB.reviewEdits || []).find((x) => x.clientId === key);
-  return { clientName: (head.cmsName || "Client") + " Family", clientId: head.pan || clientCode(head), clientKey: key, family: true, headId: fam.headId,
+  return { clientName: (head.cmsName || "Client") + " Family", clientId: head.pan || clientCode(head), clientKey: key, family: true, headId: fam.headId, personal: rrPersonal(head),
     hiddenMembers: fam.hidden || 0, members, today, uploads: [...uploads.values()].sort((a, b) => a.id - b.id),
     holdings, sips, plans, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
 }
@@ -3440,5 +3568,5 @@ function close() {
   if (typeof render === "function") render();
 }
 return { open, close, download: rrDownload, remove: rrRemove, previousHtml, load: rrLoad, reports: rrReportsOf,
-  _review: Review, _page: ReviewPage, _saveEdits: rrSaveEdits, _resetEdits: rrResetEdits };
+  _review: Review, _page: ReviewPage, _sheetView: SheetView, _load: rrLoad, _saveEdits: rrSaveEdits, _resetEdits: rrResetEdits };
 })();

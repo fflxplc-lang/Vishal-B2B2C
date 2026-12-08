@@ -28,6 +28,37 @@
    pages outside BOSS — and any table marked data-nopage.
    ===================================================================== */
 const PG_SIZE = 15;
+/* BIG LISTS BUILD ONLY THEIR PAGE (01-12-2026). Measured on a firm-sized store
+   (tests/perf/view-bench.js): LMS, CMS, RMS and DST built every record as a row —
+   2,300 to 3,000 rows, 37,000 to 57,000 elements — and then hid all but 15.
+   That was 0.65 s to 1.9 s for each draw of those pages, paid again after every
+   save and every colleague's change. They now hand their filtered, sorted list
+   to pgSlice, which keeps the page and returns only its 15 records; the pager
+   counts the whole list and turns the page by redrawing. Search, filters,
+   sorting, cards and "select all" still work on every record (select all reads
+   the full list kept here, not the rows drawn). */
+window._pgVirtual = window._pgVirtual || {};
+window._pgFullIds = window._pgFullIds || {};
+function pgViewKey(){ return (typeof currentView !== 'undefined' ? currentView : '') + ':' + (window._navArg || ''); }
+function pgSlice(tableId, list, module){
+  const key = pgViewKey() + '|p|' + tableId;
+  list = list || [];
+  if(module) window._pgFullIds[module] = {view: pgViewKey(), ids: list.map(r=>r && r.id).filter(Boolean)};
+  if(list.length <= PG_SIZE){ delete window._pgVirtual[key]; return list; }
+  const pages = Math.ceil(list.length / PG_SIZE);
+  let page = Number(window._pg[key]) || 1;
+  if(page > pages) page = pages;
+  if(page < 1) page = 1;
+  window._pg[key] = page;
+  const from = (page - 1) * PG_SIZE;
+  window._pgVirtual[key] = {total: list.length, page, pages, from};
+  return list.slice(from, from + PG_SIZE);
+}
+/* Every record a big list's filters leave, for "select all" (null when the list is not one of them). */
+function pgAllIds(module){
+  const f = window._pgFullIds[module];
+  return f && f.view === pgViewKey() ? f.ids.slice() : null;
+}
 const PG_SKIP = ['[data-nopage]', '#rrOverlay', '.fqx', '.public-wrap', '.xl-grid', '.xl-goals-table', '.cv-table', '.se-t', '.form-grid', '.form-rows',
   '.perm-table', '.ma-matrix', '.iseq-matrix', '.hmb-grid', '.alloc-bp-t', '.alloc-grand', '.alloc-doc-table', '.cpf-etable', '.cg-tbl', '.bp-how-tbl', '.ah-table',
   '.cal-grid', '.dwt-grid'].join(',');
@@ -64,6 +95,19 @@ function pgApply(root){
       const tbody = table.tBodies && table.tBodies[0];
       const old = table.__pgBar;
       if(!tbody || table.matches(PG_SKIP) || table.closest(PG_SKIP) || table.parentElement.closest('table')){ if(old) old.remove(); return; }
+      const key0 = pgKey(table, i), virt = window._pgVirtual[key0];
+      if(virt && !table.closest('#modalBody')){
+        /* drawn a page at a time by its screen: nothing to hide, the bar counts the whole list */
+        Array.from(tbody.children).forEach(r=>r.classList.remove('pg-hide'));
+        const bar = old && old.isConnected ? old : document.createElement('div');
+        bar.className = 'pg-bar';
+        bar.setAttribute('data-pg', key0);
+        bar.innerHTML = pgBarHtml(virt.page, virt.pages, virt.total, virt.from, Math.min(virt.from + PG_SIZE, virt.total));
+        bar.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); pgGoVirtual(key0, Number(b.getAttribute('data-go')), table); }));
+        if(!bar.isConnected){ const after = table.closest('.table-wrap') || table; after.parentNode.insertBefore(bar, after.nextSibling); }
+        table.__pgBar = bar;
+        return;
+      }
       const units = pgUnits(tbody);
       /* rows the table's own search has hidden (filterTable sets display:none) are not counted */
       const shown = units.filter(u=>u[0].style.display !== 'none');
@@ -111,6 +155,15 @@ function pgGo(key, page, table){
   pgApply();
   const top = table && table.closest('.table-wrap') || table;
   if(top && top.getBoundingClientRect && top.getBoundingClientRect().top < 0 && top.scrollIntoView) top.scrollIntoView({block: 'start'});
+}
+function pgGoVirtual(key, page, table){
+  window._pg[key] = page;
+  const wrap = table && (table.closest('.table-wrap') || table);
+  const top = wrap && wrap.getBoundingClientRect ? wrap.getBoundingClientRect().top : 0;
+  if(typeof render === 'function') render();
+  const t2 = table && table.id ? document.getElementById(table.id) : null;
+  const w2 = t2 && (t2.closest('.table-wrap') || t2);
+  if(w2 && top < 0 && w2.scrollIntoView) w2.scrollIntoView({block: 'start'});
 }
 /* A search typed or a filter changed: the lists on this screen start again from page 1. */
 function pgResetHere(){

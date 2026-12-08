@@ -2,8 +2,8 @@
 
    Freedom LifeX runs two platforms on one backend and one store:
 
-     partner.freedomlifex.co.in   partners (L1–L7) and the staff they hire
-     one.freedomlifex.co.in       company employees
+     partner.freedomlifex.in   partners (L1–L7) and the staff they hire
+     one.freedomlifex.in       company employees
 
    Both read and write the same records, so a change on one shows on the
    other with the next live update. What differs is who is asking. Until
@@ -57,7 +57,9 @@ const OWNER_FIELDS = ['assignedTo', 'assignTo', 'rmName', 'owner', 'loggedBy', '
   'raisedBy', 'requestedBy', 'submittedBy', 'approverId', 'by'];
 // Fields that hang a record off another one.
 const LINK_FIELDS = ['leadId', 'clientId', 'reviewId', 'recordId', 'projectId', 'queryId', 'allocationId',
-  'recommendationId', 'taskId', 'parentId', 'convertedFromLeadId', 'convertedToClientId', 'prospectId', 'goalId'];
+  'recommendationId', 'taskId', 'parentId', 'convertedFromLeadId', 'convertedToClientId', 'prospectId', 'goalId',
+  // A sub-task goes with its main task: whoever holds the main task works its sub-tasks (05-12-2026).
+  'parentTaskId'];
 // Fields that say which partner's business a record is.
 const POB_FIELDS = ['partnerPobId', 'pobId', 'fbmPobId', 'referrerPobId', 'onboardingId'];
 
@@ -65,6 +67,9 @@ const POB_FIELDS = ['partnerPobId', 'pobId', 'fbmPobId', 'referrerPobId', 'onboa
 const BUSINESS_ROWS = ['leads', 'clients', 'reviews', 'recommendations', 'meetings', 'businessEntries', 'transactions',
   'communications', 'clientGoals', 'clientDocuments', 'clientFeedback', 'moms', 'callEntries', 'docLinks',
   'docSubmissions', 'insPolicies', 'platformHoldings', 'platformSips', 'reviewEdits', 'reviewReports',
+  // Notes on a client, lead or review page (record-notes.js), the Learning & Growth shared at Punch-Out
+  // (upskill.js) and Skill Development assignment results: by whose they are, as the rest (01–04-12-2026).
+  'recordNotes', 'hrLearning', 'sdcResults',
   // Website FQ results: an RM with Own / Team scope sees those of their own leads.
   'websiteFqResults',
   // RIA AI: every report prepared — by whoever prepared it (createdBy), and about a client only for those who may see the client.
@@ -74,14 +79,15 @@ const PARTNER_ROWS = BUSINESS_ROWS.concat(['tasks', 'queries', 'queryReplies', '
   'deleteRequests', 'projects', 'projectTasks', 'projectClients', 'notifications', 'workActivities', 'djtEntries',
   'auditLog', 'accessRequests', 'partnerProspects', 'pjPartners', 'partnerQueries', 'partnerPayouts',
   'partnerReferrals', 'pjOnboarding', 'pjDocuments', 'pjSessions', 'pjTraining', 'pjReviews', 'aumMonthly',
-  // Skill Development Center: each person's own progress (userId).
-  'sdcProgress']);
+  // The Skill Development Center (03-12-2026): a partner's own progress and results.
+  'sdcProgress', 'sdcResults']);
 /* Company HR: a partner sees only their own rows (and their own staff's on L5+). */
 const HR_ROWS = ['hrAttendance', 'hrLeave', 'hrRegularizations', 'hrCompOff', 'hrIncentives', 'hrAppraisals'];
 /* Read-only reference a partner's screens need to draw. */
 const PARTNER_SHARED = ['config', 'settings', 'systemState', 'hrConfig', 'reportTemplates', 'amcs', 'schemes', 'multiProductSchemes',
   'sops', 'slaRules', 'automationRules', 'campaignTemplates', 'complianceItems', 'pjWorkflows', 'partnerWebinars',
-  'sdcCourses'];
+  // The course and video library, read like any reference (the server still narrows the courses to whom they are assigned).
+  'sdcCourses', 'lmsVideos'];
 /* Per-file stores a partner may use: attachments on their own queries. */
 const PARTNER_FILE_PREFIXES = ['qfile.', 'qFile.', 'queryFile.'];
 // Everything else (connectors, logs, imports, backups, payout rates, …) is closed to a partner.
@@ -200,7 +206,12 @@ function createAccess({ getStore, revision }) {
     const people = lv.scope === 'own'
       ? [m].concat(team.filter((t) => t && t.partnerTeamOf === m.id))
       : [m].concat(descendants(team, m.id));
-    return { ids: new Set(people.map((t) => t.id)), pobs: new Set(people.map((t) => t.partnerPobId).filter(Boolean)) };
+    const ids = new Set(people.map((t) => t.id));
+    const pobs = new Set(people.map((t) => t.partnerPobId).filter(Boolean));
+    /* One person, two partner IDs, one sign-in (02-12-2026): a partner ID
+       that shares the sign-in of somebody in reach is in reach too. */
+    list('pjOnboarding').forEach((r) => { if (r && !r.deletedAt && r.sharedLoginOf && ids.has(r.sharedLoginOf)) pobs.add(r.id); });
+    return { ids, pobs };
   }
   const isPartnerSide = (p) => !!p && (p.kind === 'partner' || p.kind === 'staff');
   const restricted = (p) => !!p && !p.unrestricted;
@@ -283,6 +294,13 @@ function createAccess({ getStore, revision }) {
       if (!Array.isArray(rows)) return text;
       const seen = reach(p);
       return JSON.stringify(rows.filter((r) => r && ((r.by && p.ids.has(r.by)) || !r.recordId || seen.has(String(r.recordId)))));
+    }
+    /* A document a client uploaded with their CIF is read only by those who see the client (or
+       lead) it belongs to (05-12-2026). Its record id is written near the start, so the file is
+       not parsed. */
+    if (/^cifFile\./.test(key) && !isPartnerSide(p)) {
+      const m = /^\{"token":"[^"]*","recordId":"([^"]*)"/.exec(String(text).slice(0, 400));
+      return !m || !m[1] || reach(p).has(m[1]) ? text : 'null';
     }
     const rowsHere = rowKeysFor(p).includes(key) || (isPartnerSide(p) && HR_ROWS.includes(key));
     if (!rowsHere) return text;
@@ -571,8 +589,14 @@ function createAccess({ getStore, revision }) {
     return { patch: Object.assign({}, patch, { changes }), value: value2, removed, denied };
   }
   function mayDeleteStore(user, key) { return deletable(key, principal(user)); }
+  /* How the server may cache what a read of this store gives this person
+     (server.js /api/storage-batch): 'full' and 'plain' are never cached, any
+     other stamp names a cached copy. Every read here is worked out afresh,
+     so the stamp is only ever one of the two. */
+  function readStamp(user, key) { const p = principal(user); return p && !restricted(p) ? 'full' : 'plain'; }
+
   return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary, filterRead, guardWrite, mayDeleteStore, scopeParts,
-    mayUsePlatform, reach, rowVisible };
+    mayUsePlatform, reach, rowVisible, readStamp };
 }
 
 module.exports = { createAccess, platformOf, PLATFORM_LABEL, BUSINESS_ROWS, PARTNER_ROWS, HR_ROWS, PARTNER_SHARED };

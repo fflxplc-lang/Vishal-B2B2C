@@ -48,6 +48,36 @@ suite(async t => {
     return r.working + ' working days; 3 present, 1 leave, ' + r.absent + ' absent, ' + r.pct + '%';
   });
 
+  await t.step('the export shows each day\'s first punch-in and last punch-out (01-12-2026)', async () => {
+    const r = await t.eval(async () => {
+      const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+      const month = hrDateKey(d).slice(0, 7);
+      const work = hrMbDates(month).filter(x => !hrMbClosed(x));
+      const id = 'USR-HMBP';
+      DB.team = DB.team.filter(x => x.id !== id).concat([{id, name: 'ZZ Punches', email: 'hmbp@example.com', role: defaultRole(), status: 'Active', branch: 'ZZ Punch Branch', documents: [], notes: [], perms: {}, adminFlags: {}}]);
+      const at = (date, hm) => new Date(date + 'T' + hm + ':00').toISOString();
+      DB.hrAttendance = (DB.hrAttendance || []).filter(x => x.userId !== id).concat([
+        /* two sessions: the day runs from the first in to the last out */
+        {id: 'ATT-HMBP0', userId: id, date: work[0], sessions: [{in: at(work[0], '09:12'), out: at(work[0], '13:00')}, {in: at(work[0], '14:05'), out: at(work[0], '18:45')}]},
+        /* never punched out */
+        {id: 'ATT-HMBP1', userId: id, date: work[1], sessions: [{in: at(work[1], '09:30')}]}]);
+      window._hmb = {month, branch: 'ZZ Punch Branch', q: '', view: 'summary', sort: 'name', dir: 1};
+      let file = null; const real = window.exportDownload;
+      window.exportDownload = (name, text) => { file = {name, text}; };
+      try { hrMbExport(); } finally { window.exportDownload = real; }
+      window._hmb = null;
+      const line = file.text.split(/\r?\n/).find(l => /ZZ Punches/.test(l)) || '';
+      return {line, d0: work[0].slice(8), d1: work[1].slice(8), d2: work[2].slice(8), head: file.text.split(/\r?\n/)[0]};
+    });
+    const cells = r.line.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map(c => c.replace(/,$/, '').replace(/^"|"$/g, ''));
+    const heads = r.head.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map(c => c.replace(/,$/, '').replace(/^"|"$/g, ''));
+    const cell = dd => cells[heads.indexOf(dd)];
+    if(!/09:12–18:45$/.test(cell(r.d0))) throw new Error('day with two sessions: ' + cell(r.d0));
+    if(!/09:30–\(no out\)$/.test(cell(r.d1))) throw new Error('open day: ' + cell(r.d1));
+    if(/\d\d:\d\d/.test(cell(r.d2) || '')) throw new Error('a day with no punch shows a time: ' + cell(r.d2));
+    return 'day ' + r.d0 + ': ' + cell(r.d0) + ' · day ' + r.d1 + ': ' + cell(r.d1) + ' · day ' + r.d2 + ': ' + (cell(r.d2) || '(code only)');
+  });
+
   await t.step('somebody without HR access does not get the board', async () => {
     const r = await t.eval(async () => {
       const real = window.hrIsStaff;

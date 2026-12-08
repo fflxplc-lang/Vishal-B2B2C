@@ -128,5 +128,76 @@ suite(async t => {
     return 'whole family: Ramesh\'s retirement and Kavya\'s education goals under each name; Kavya\'s tab only hers (₹25,00,000), then ₹30,00,000 once changed in the Blueprint';
   });
 
+  await t.step('6 · the download has the dashboard\'s tabs: each member\'s Detailed Portfolio, the goals, RIA Insight per member — same figures', async () => {
+    await open(ids.head, 'family');
+    const r = await t.eval(async (ids)=>{
+      /* RIA Insight open on Kavya's tab when Export is clicked: the main sheet must still be the whole family's */
+      [...document.querySelectorAll('#xlTabs .xl-tab')].find(b=>/RIA Insight/.test(b.textContent)).click(); await new Promise(z=>setTimeout(z, 200));
+      [...document.querySelectorAll('#xlMembers .xl-mtab')].find(b=>/ZZ Kavya Fam/.test(b.textContent)).click(); await new Promise(z=>setTimeout(z, 200));
+      const Review = ReviewReport._review; const real = Review.exportFile; let got = null;
+      Review.exportFile = async (data, edits, extras)=>{ const buffer = await Review.build(data, await Review.template(), {edits, extras}); got = {buffer, riaLines: data.riaLines}; return {buffer, name: 'zz.xlsx', date: data.today}; };
+      try { document.getElementById('xlExport').click(); for(let i = 0; i < 80 && !got; i++) await new Promise(z=>setTimeout(z, 200)); }
+      finally { Review.exportFile = real; }
+      ReviewReport.close();
+      if(!got) return {err: 'no export'};
+      const zip = await JSZip.loadAsync(got.buffer);
+      const wbx = await zip.file('xl/workbook.xml').async('string');
+      const names = [...wbx.matchAll(/<sheet\b[^>]*name="([^"]+)"[^>]*?(state="hidden")?[^>]*\/>/g)].filter(m=>!/state="hidden"/.test(m[0])).map(m=>m[1].replace(/&amp;/g, '&'));
+      const SheetView = ReviewReport._sheetView; const xw = await SheetView.load(await JSZip.loadAsync(got.buffer));
+      const text = (sheet) => { const out = []; for(let r = 1; r <= 60; r++) for(let c = 1; c <= 21; c++){ const v = xw.value(sheet, r, c); if(v !== null && v !== undefined && v !== '') out.push(v); } return out; };
+      /* each member's sheet against that member's own tab on the page (their workbook, built the same way) */
+      const same = {};
+      for(const [id, nm] of [[ids.head, 'ZZ Ramesh Fam'], [ids.wife, 'ZZ Sunita Fam'], [ids.kid, 'ZZ Kavya Fam']]){
+        const d = await ReviewReport._load(id);
+        const own = await SheetView.load((await Review.assemble(d, await Review.template(), {})).zip);
+        let diff = 0, cells = 0;
+        for(let r = 1; r <= 60; r++) for(let c = 1; c <= 21; c++){ const a = own.value('DETAILED PORTFOLIO', r, c), b = xw.value('Detailed – ' + nm, r, c); if(a !== null && a !== '') cells++; if(String(a ?? '') !== String(b ?? '')) diff++; }
+        same[nm] = {cells, diff};
+      }
+      const whole = riaReviewInsight([ids.head, ids.wife, ids.kid]).lines, kavya = riaReviewInsight([ids.kid]).lines;
+      const coverRef = text('Summary').some(v=>/ZZ RAMESH FAM FAMILY/.test(String(v)));
+      return {names, same, sunita: text('Detailed – ZZ Sunita Fam').join(' | '), kavya: text('Detailed – ZZ Kavya Fam').join(' | '), goals: text('Client Goals').join(' | '),
+        riaMain: JSON.stringify(got.riaLines) === JSON.stringify(whole), riaKavya: text('RIA Insight – ZZ Kavya Fam').join(' | '), kavyaLine: kavya[0] || '', coverRef};
+    }, ids);
+    if(r.err) throw new Error(r.err);
+    const want = ['Cover', 'Summary', 'Portfolio Journey', 'Summary Portfolio', 'Detailed Portfolio', 'Detailed – ZZ Ramesh Fam', 'Detailed – ZZ Sunita Fam', 'Detailed – ZZ Kavya Fam', 'Freedom Blueprint', 'Client Goals', 'RIA Insight', 'RIA Insight – ZZ Ramesh Fam', 'RIA Insight – ZZ Sunita Fam', 'RIA Insight – ZZ Kavya Fam'];
+    const bad = [];
+    if(JSON.stringify(r.names) !== JSON.stringify(want)) bad.push('tabs ' + r.names.join(' / '));
+    for(const [nm, x] of Object.entries(r.same)) if(x.diff || x.cells < 10) bad.push(nm + ' differs from their tab: ' + JSON.stringify(x));
+    if(!/ZZ Flexi Cap Fund/.test(r.sunita) || /Liquid/.test(r.sunita) || !/50000/.test(r.sunita)) bad.push('Sunita ' + r.sunita.slice(0, 300));
+    if(!/Liquid/.test(r.kavya) || /Flexi/.test(r.kavya)) bad.push('Kavya ' + r.kavya.slice(0, 300));
+    if(!/ZZ Retirement corpus/.test(r.goals) || !/ZZ Kavya higher education/.test(r.goals) || !/family head/.test(r.goals)) bad.push('goals ' + r.goals.slice(0, 300));
+    if(!r.riaMain) bad.push('RIA Insight sheet is not the whole family\'s');
+    if(!r.riaKavya.includes(r.kavyaLine.slice(0, 30))) bad.push('Kavya RIA ' + r.riaKavya.slice(0, 200));
+    if(!r.coverRef) bad.push('Summary no longer reads the name from Cover');
+    if(bad.length) throw new Error(bad.join(' | '));
+    return 'tabs: ' + r.names.join(' / ') + '; each member\'s sheet cell-for-cell as their tab (' + Object.values(r.same).map(x=>x.cells).join('/') + ' cells); goals and RIA per member';
+  });
+
+  await t.step('7 · Freedom Blueprint Section A carries the client\'s details from CMS (page and file); a typed value still wins', async () => {
+    const r = await t.eval(async (ids)=>{
+      const c = DB.clients.find(x=>x.id === ids.solo);
+      Object.assign(c, {mobile: '9876500011', email: 'zz.solo@example.test', profession: 'ZZ Engineer', dob: '15-08-1990', mailingCity: 'ZZ Varanasi', mailingCountry: 'India', rmName: currentUser});
+      await save('clients');
+      const SV = ReviewReport._sheetView, Review = ReviewReport._review;
+      const wb = await SV.load((await Review.assemble(await ReviewReport._load(ids.solo), await Review.template(), {})).zip);
+      const v = (ref) => { const m = /^([A-Z]+)(\d+)$/.exec(ref); return wb.value('Freedom Blueprint', Number(m[2]), SV.colNum(m[1])); };
+      const cells = {mobile: v('G8'), email: v('I8'), occ: v('M8'), dob: v('C11'), city: v('I11'), country: v('K11'), rm: v('M11')};
+      const typed = await SV.load((await Review.assemble(await ReviewReport._load(ids.solo), await Review.template(), {personal: {mobile: '9000000000'}})).zip);
+      await ReviewReport.open(ids.solo, 'individual'); await new Promise(z=>setTimeout(z, 600));
+      [...document.querySelectorAll('#xlTabs .xl-tab')].find(b=>/Freedom Blueprint/.test(b.textContent)).click(); await new Promise(z=>setTimeout(z, 400));
+      const page = document.getElementById('xlHost').innerText;
+      ReviewReport.close();
+      return {cells, rmName: teamName(currentUser), typedMobile: typed.value('Freedom Blueprint', 8, SV.colNum('G')), page: {mobile: /9876500011/.test(page), email: /zz\.solo@example\.test/.test(page), occ: /ZZ Engineer/.test(page), city: /ZZ Varanasi/.test(page)}};
+    }, ids);
+    const c = r.cells, bad = [];
+    if(String(c.mobile) !== '9876500011' || c.email !== 'zz.solo@example.test' || c.occ !== 'ZZ Engineer' || c.city !== 'ZZ Varanasi' || c.country !== 'India' || c.rm !== r.rmName) bad.push('cells ' + JSON.stringify(c));
+    if(typeof c.dob !== 'number') bad.push('dob ' + c.dob);
+    if(String(r.typedMobile) !== '9000000000') bad.push('typed did not win: ' + r.typedMobile);
+    if(Object.values(r.page).some(x=>!x)) bad.push('page ' + JSON.stringify(r.page));
+    if(bad.length) throw new Error(bad.join(' | '));
+    return 'mobile, email, occupation, date of birth, city, country and RM from CMS, on the page and in the file; a typed mobile wins';
+  });
+
   await t.step('nothing went wrong on the page', async () => { if(t.errors.length) throw new Error(t.errors.join(' | ')); return 'ok'; });
 });

@@ -147,7 +147,8 @@ suite(async t => {
       window._dashWho = '';
       return {bar, all, me, sam};
     }, ids);
-    if(!/you and the 2 people reporting to you/.test(r.bar.replace(/\s+/g, ' '))) throw new Error(r.bar);
+    // A partner's bar reads "your team's business — you and the 2 people under you", with Team / Own (03-12-2026).
+    if(!/you and the 2 people (reporting to you|under you)/.test(r.bar.replace(/\s+/g, ' ')) || !/Team\s*Own/.test(r.bar)) throw new Error(r.bar);
     if(r.all !== 'CL-DA1,CL-DA2' || r.me !== 'CL-DA1' || r.sam !== 'CL-DA2') throw new Error(JSON.stringify(r));
     return 'team: ' + r.all + '; only me: ' + r.me + '; Sam and his team: ' + r.sam;
   });

@@ -96,11 +96,14 @@ suite(async t => {
       return el ? '#' + el.id : null;
     });
     if(!sel) throw new Error('the client form drew no date field to check');
-    await t.page.fill(sel, '1985-07-19');
+    /* A date of birth is typed DD-MM-YYYY in the box in front of the date box. */
+    const dob = await t.eval(s => !!document.querySelector(s)._dobTwin, sel);
+    if(dob) await t.page.fill(sel + '__dmy', '19-07-1985'); else await t.page.fill(sel, '1985-07-19');
     await t.wait(150);
     const r = await t.eval(s => {
       const el = document.querySelector(s); el.focus();
-      return {value: el.value, focused: document.activeElement === el, type: el.type};
+      const at = el._dobTwin || el;
+      return {value: el.value, focused: document.activeElement === at, type: el.type};
     }, sel);
     if(r.type !== 'date') throw new Error('it is not a native date input but a ' + r.type);
     if(r.value !== '1985-07-19') throw new Error('the date reads "' + r.value + '"');

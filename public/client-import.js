@@ -270,8 +270,10 @@ function cwiIdentity(v){
    out — only to an entry the exact match did not already take. (16-11-2026:
    a report used to be added beside such an entry instead of updating it.) */
 function cwiSchemeKey(n){
-  return maKey(String(n || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ')
+  const base = maKey(String(n || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ')
     .replace(/\b(fund|scheme|plan|option|reg|regular|dir|direct|gr|growth|idcw|div|dividend|payout|reinvestment|the|of|and)\b/g, ' ')).replace(/\s+/g, '');
+  /* Growth and IDCW, Regular and Direct, are different schemes (03-12-2026; maPlanTag in multi-asset.js). */
+  return base ? base + (typeof maPlanTag === 'function' ? maPlanTag(n) : '') : '';
 }
 function cwiLooseMatch(v, pool){
   const folio = maKey(v.identifier), isin = String(v.isin || '').toUpperCase(), name = cwiSchemeKey(v.security_name);
@@ -332,8 +334,18 @@ const cwiPortfolioKey = (lay, r) => lay === 'ins_policy' ? maKey(r.identifier) :
 function cwiClassify(resetSelection){
   const existing = cwiExisting();
   const byId = new Map(existing.map(r=>[maHoldingIdentity(r), r]));
+  /* ONE FOLIO, SEVERAL SIPS (05-12-2026). A SIP report can list two or more SIPs in the same
+     scheme and folio (a step-up started later, a second SIP on another day) — NJ's SIP Valuation
+     Report does. Each is its own SIP: in a SIP file the line is told apart by its start date, SIP
+     day and amount too, as the SIP book (platformSips) and maState do. Only a line identical in
+     all of these is a duplicate. It used to be keyed by scheme + folio alone, so the second SIP
+     was marked "dup" and never saved (an NJ file of 19 SIPs, ₹75,000 a month, came in as ₹55,000). */
+  const sipKind = cwi.kind === 'sip';
+  const lineKey = (base, r) => sipKind ? base + '|' + String(r.start_date || '') + '|' + String(r.sip_day || '') + '|' + (cwiNum(r.sip_amount) || '') : base;
+  const byLine = new Map(existing.map(r=>[lineKey(maHoldingIdentity(r), r), r]));
   const taken = new Set();
   cwi.rows.forEach(row=>{ const o = byId.get(cwiIdentity(row.v)); if(o) taken.add(o); });
+  const usedOld = new Set();
   const seen = new Set();
   const money = cwi.kind === 'sip' ? ['sip_amount'] : ['current_value', 'invested', 'quantity', 'current_price', 'xirr', 'portfolio_xirr'];
   cwi.rows.forEach(row=>{
@@ -345,11 +357,15 @@ function cwiClassify(resetSelection){
     else if(v.level !== 'details' && value === null && cwiNum(v.invested) === null && (cwi.kind !== 'sip' || cwiNum(v.quantity) === null)){
       status = 'invalid'; note = cwi.kind === 'sip' ? 'no SIP amount' : 'no amount was read (no current value or invested amount) — type it in, or check the file\'s columns'; }
     else {
-      const id = cwiIdentity(v);
-      if(seen.has(id)){ status = 'dup'; note = 'the same investment appears earlier in the file'; }
+      const id = cwiIdentity(v), line = lineKey(id, v);
+      if(seen.has(line)){ status = 'dup'; note = sipKind ? 'the same SIP (scheme, folio, start date, day and amount) appears earlier in the file' : 'the same investment appears earlier in the file'; }
       else {
-        seen.add(id);
-        let old = byId.get(id);
+        seen.add(line);
+        /* A SIP line is matched to the same SIP on file; failing that, to a SIP of that scheme
+           and folio no other line of the file took (its amount or day changed). */
+        let old = sipKind ? (byLine.get(line) && !usedOld.has(byLine.get(line)) ? byLine.get(line)
+          : existing.find(r=>!usedOld.has(r) && maHoldingIdentity(r) === id && !cwi.rows.some(o=>o !== row && lineKey(cwiIdentity(o.v), o.v) === lineKey(id, r)))) : byId.get(id);
+        if(old && sipKind) usedOld.add(old);
         row.replaces = null;
         if(!old && cwi.kind !== 'sip'){
           const pk = maKey((cwiPlatform() || {}).name);

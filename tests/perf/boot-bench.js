@@ -36,7 +36,8 @@ function bigStore(){
   return out;
 }
 
-(async () => {
+module.exports = {bigStore};
+if(require.main === module) (async () => {
   fs.rmSync(WORK, {recursive: true, force: true}); fs.mkdirSync(WORK, {recursive: true});
   const env = Object.assign({}, process.env, {CRM_USERS_DB: path.join(WORK, 'users.db')});
   execFileSync('node', ['scripts/user.js', 'add', 'perf@perf.test', 'perfpassword1'], {cwd: ROOT, env, stdio: 'ignore'});

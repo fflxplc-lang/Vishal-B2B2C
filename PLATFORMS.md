@@ -2,7 +2,7 @@
 
 | | Partner Platform | Company Platform |
 |---|---|---|
-| Address | `partner.freedomlifex.co.in` | `one.freedomlifex.co.in` |
+| Address | `partner.freedomlifex.in` | `one.freedomlifex.in` |
 | Who signs in | Partners (L1–L7) and the staff L5+ partners hire | Company employees |
 | Sign-in page | "Partner Platform" | "Company Platform" |
 | Data | The same store, cut to the partner's reach | The same store, cut to the employee's scope |
@@ -10,8 +10,7 @@
 Both addresses are served by the same app (`server.js`) and the same store. A
 record has one id and lives in one place. A change saved on one platform
 reaches the other with the next live update, so there is no import and no
-refresh. `boss.freedomlifex.co.in` still works as a combined address where
-everybody can sign in.
+refresh. `boss.freedomlifex.in` is retired and redirects to one.freedomlifex.in.
 
 Company admins and L7 Super Admins may sign in on both platforms. Anybody else
 who signs in on the wrong one is told where to go.
@@ -20,7 +19,7 @@ who signs in on the wrong one is told where to go.
 
 | File | What it decides |
 |---|---|
-| `access.js` | Who is asking, which records they get, and which writes are allowed. Every `/api/storage` read, write and delete goes through it. |
+| `partner-access.js` (partners and their staff) and `access.js` (everybody else) | Who is asking, which records they get, and which writes are allowed. Every `/api/storage` read, write and delete goes through it. |
 | `public/partner-levels.js` | The L1–L7 ladder. Both the browser and the server load it, so the screen and the server apply the same rule. |
 | `server.js` | Wires the above in. It also handles sign-in per platform, `/config.js` (`BOSS_PLATFORM`, `BOSS_ACCESS`), `/api/me/access`, the write log and team accounts. |
 | `public/index.html` | Platform branding, the partner menu per level, L7 as super admin, **My Team** (L5+) and Setup › Partner Levels. |
@@ -116,15 +115,11 @@ audit trail (`auditLog`) keeps recording field-level changes as before.
 
 ## Deploying the two addresses
 
-1. **DNS:** add `A` records for `partner` and `one` (on `freedomlifex.co.in`), pointing at the same server as `boss`.
-2. **Server:** run `deploy/boss-finowise/setup.sh` again, as root.
-   - nginx then answers on all three addresses.
-   - It gets HTTPS certificates for every address that already points at the server.
-   - It adds `CRM_PARTNER_HOSTS`, `CRM_COMPANY_HOSTS`, `CRM_PARTNER_URL` and `CRM_COMPANY_URL` to `app.env`.
-   - Run it again after DNS changes to pick up a late address.
-3. **Partner levels:** open Setup › Partner Levels once as an admin.
-   - Partner levels saved before L7 existed are replaced by the new defaults.
-   - Check them and press **Save & Apply to Partners**.
+1. **DNS:** add `A` records for `partner.freedomlifex.in` and `one.freedomlifex.in`, pointing at the same server as `boss.freedomlifex.in` (187.127.179.203).
+2. **Server, once, as root:** first `sudo bash /home/finowise/app/deploy/rename-to-freedomlifex.sh` (renames this app's user/folder/services to `freedomlifex`), then `sudo bash /home/freedomlifex/app/deploy/two-platforms.sh`. It switches this app's nginx site to both names (boss becomes a redirect), retires the `finowise-one` site that held one.freedomlifex.in (stopped, not deleted), gets one HTTPS certificate for these names, writes `CRM_PARTNER_HOSTS`, `CRM_COMPANY_HOSTS`, `CRM_PARTNER_URL` and `CRM_COMPANY_URL` to `/home/freedomlifex/app.env` and restarts the app. Run it again if one of the DNS records goes live later.
+3. **Partner levels:** open Setup › Partner Levels once as an admin, check the levels (L7 is new) and press **Save & Apply to Partners**.
+
+`boss.freedomlifex.in` is retired: the script turns it into a redirect to `one.freedomlifex.in`.
 
 ## Tests
 

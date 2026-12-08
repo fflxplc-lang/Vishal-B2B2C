@@ -456,7 +456,199 @@ html.dark .sdc-acc-mode.on{border-color:#7DD3FC}
 .sdc-acc-mode{text-align:left;font-weight:400}
 .sdc-player-empty b,.sdc-player-empty span{color:#fff}
 .sdc-player-empty span{opacity:.85}
-/* ☁ Pick from OneDrive (skill-center.js) */
+
+/* =====================================================================
+   LEARNING ANALYTICS (.sdc-an) — tiles, panels and inline SVG charts.
+   Chart colours are roles, validated (dataviz validator) on both surfaces:
+     --an-1 blue · --an-2 orange · --an-3 aqua · --an-0 neutral (not started).
+   Status colours (good / warning / critical) appear only with an icon and a
+   word. Light orange and aqua are under 3:1 on white, so every chart also
+   carries its numbers in text (legend values, bar values, tables).
+   ===================================================================== */
+.sdc-an{--an-1:#257de0;--an-2:#f47230;--an-3:#00b894;--an-0:#d9dee5;--an-trk:#eef1f5;--an-grid:#e9edf2;
+  --st-good:#0aac23;--st-warning:#fbb315;--st-critical:#dc3c3d;--an-shadow:0 1px 2px rgba(10,25,49,.04),0 8px 24px rgba(10,25,49,.06);color:var(--text)}
+html.dark .sdc-an{--an-1:#338ced;--an-2:#e76624;--an-3:#00a888;--an-0:#2b4552;--an-trk:#163240;--an-grid:#1c3a48;--an-shadow:0 1px 2px rgba(0,0,0,.3)}
+.sdc-an.card{padding:20px}
+.sdc-an *{box-sizing:border-box}
+.sdc-an-page{max-width:1280px}
+.sdc-an-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.sdc-an-head h2{margin:0;font-size:24px;letter-spacing:-.4px}
+.sdc-an-head p{margin:4px 0 0;color:var(--muted);font-size:13.5px}
+.sdc-an-tabs,.sdc-an-seg{display:inline-flex;padding:4px;border-radius:999px;background:var(--an-trk);gap:2px}
+.sdc-an-tabs button,.sdc-an-seg button{border:0;background:transparent;color:var(--muted);padding:7px 14px;border-radius:999px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.sdc-an-tabs button.on,.sdc-an-seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 3px rgba(10,25,49,.12)}
+.sdc-an-filters{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+#content .sdc-an-filters select,.sdc-an-filters select{-webkit-appearance:none;appearance:none;padding:8px 34px 8px 14px;border:1px solid var(--line);border-radius:999px;
+  background:var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235F6B7A' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 14px center;
+  color:var(--text);font:inherit;font-size:13px;width:auto;min-width:180px;height:auto;cursor:pointer}
+.sdc-an-search{display:flex;align-items:center;gap:6px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--card);min-width:220px}
+.sdc-an-search span{color:var(--muted)}
+.sdc-an-search input{border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:13px;padding:8px 0;width:100%}
+.sdc-an-count{color:var(--muted);font-size:12.5px}
+.sdc-an-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
+.sdc-an-tile{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px 14px 18px;box-shadow:var(--an-shadow);overflow:hidden}
+.sdc-an-tile::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:4px;border-radius:0 4px 4px 0;background:var(--tile,var(--line))}
+.sdc-an-tile .l{display:block;color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.2px}
+.sdc-an-tile b{display:block;font-size:26px;letter-spacing:-.5px;margin:4px 0 2px;line-height:1.1}
+.sdc-an-tile .s{color:var(--muted);font-size:12px}
+.sdc-an-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.sdc-an-grid.compact{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sdc-an-panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;box-shadow:var(--an-shadow);min-width:0}
+.sdc-an .sdc-an-panel + .sdc-an-panel{margin-top:0}
+.sdc-an > .sdc-an-panel{margin-bottom:14px}
+.sdc-an-panel.wide{grid-column:1 / -1}
+.sdc-an-panel h3{margin:0 0 12px;font-size:14px;font-weight:700}
+.sdc-an-panel h3 span{color:var(--muted);font-weight:500;font-size:12px;margin-left:6px}
+.sdc-an.bare .sdc-an-panel{box-shadow:none}
+@media (max-width:900px){.sdc-an-grid,.sdc-an-grid.compact{grid-template-columns:1fr}}
+.sdc-an-empty{color:var(--muted);font-size:13px;padding:18px 0;text-align:center}
+/* donut */
+.sdc-an-donut{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.sdc-an-donut svg{width:150px;height:150px;flex:none}
+.sdc-an-donut .trk{stroke:var(--an-trk)}
+.sdc-an-donut text.big{font-size:22px;font-weight:800;fill:var(--text)}
+.sdc-an-donut text.sm{font-size:10px;fill:var(--muted)}
+.sdc-an-hit{cursor:default;transition:opacity .15s}
+.sdc-an-donut svg:hover .sdc-an-hit{opacity:.55}
+.sdc-an-donut svg .sdc-an-hit:hover{opacity:1}
+.sdc-an-legend{list-style:none;margin:0;padding:0;display:grid;gap:8px;min-width:150px;flex:1}
+.sdc-an-legend li{display:flex;align-items:center;gap:8px;font-size:13px}
+.sdc-an-legend li b{margin-left:auto;font-variant-numeric:tabular-nums}
+.sdc-an-legend.inline{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px}
+.sdc-an-legend.inline li{font-size:12px;color:var(--muted)}
+.sw{width:10px;height:10px;border-radius:3px;flex:none;display:inline-block}
+.sw.st-good{background:var(--st-good)}.sw.st-warning{background:var(--st-warning)}.sw.st-critical{background:var(--st-critical)}
+/* bars */
+.sdc-an-bars{display:grid;gap:9px}
+.sdc-an-bars .row{display:grid;grid-template-columns:minmax(90px,38%) 1fr 46px;align-items:center;gap:10px;font-size:12.5px}
+.sdc-an-bars .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.sdc-an-bars .track{position:relative;height:10px;border-radius:5px;background:var(--an-trk)}
+.sdc-an-bars .fill{position:absolute;left:0;top:0;bottom:0;border-radius:0 4px 4px 0;transition:width .4s}
+.sdc-an-bars .mark{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--text);opacity:.55;z-index:1;border-radius:1px}
+.sdc-an-bars .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.sdc-an-note{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11.5px;margin-top:2px}
+.sdc-an-note .mk{width:2px;height:12px;background:var(--text);opacity:.55;display:inline-block}
+/* line */
+.sdc-an-line{width:100%;height:auto;max-height:260px;display:block}
+.sdc-an-line .grid{stroke:var(--an-grid);stroke-width:1}
+.sdc-an-line .ax{fill:var(--muted);font-size:12px}
+.sdc-an-line .area{fill:var(--an-1);opacity:.12}
+.sdc-an-line .ln{fill:none;stroke:var(--an-1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.sdc-an-line .dot{fill:var(--an-1);stroke:var(--card);stroke-width:2}
+.sdc-an-line .col{fill:transparent}
+.sdc-an-line .col:hover{fill:var(--an-1);opacity:.07}
+/* 100% stacked outcomes */
+.sdc-an-stack .row{display:grid;grid-template-columns:minmax(90px,30%) 1fr auto;gap:10px;align-items:center;font-size:12.5px;margin-bottom:9px}
+.sdc-an-stack .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sdc-an-stack .bar{display:flex;gap:2px;height:12px;border-radius:6px;overflow:hidden;background:var(--an-trk)}
+.sdc-an-stack .bar i{display:block;height:100%}
+.sdc-an-stack .bar i.good{background:var(--st-good)}.sdc-an-stack .bar i.warning{background:var(--st-warning)}.sdc-an-stack .bar i.critical{background:var(--st-critical)}
+.sdc-an-stack .val{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* status pill: icon + word, never colour alone */
+.sdc-an-status{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:3px 10px 3px 4px;border-radius:999px;background:var(--an-trk);color:var(--text);white-space:nowrap}
+.sdc-an-status i{width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-style:normal;font-size:11px;color:#fff;background:var(--muted)}
+.sdc-an-status.good i{background:var(--st-good)}.sdc-an-status.warning i{background:var(--st-warning);color:#0A1931}.sdc-an-status.critical i{background:var(--st-critical)}
+/* course list */
+.sdc-an-courses{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.sdc-an-course{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--card)}
+.sdc-an-course .top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.sdc-an-course .top b{display:block;font-size:13.5px}
+.sdc-an-course .top span{color:var(--muted);font-size:12px}
+.sdc-an-course .prog{height:8px;border-radius:4px;background:var(--an-trk);margin:10px 0 8px;overflow:hidden}
+.sdc-an-course .prog i{display:block;height:100%;background:var(--an-1);border-radius:0 4px 4px 0}
+.sdc-an-course .meta{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:11.5px}
+/* table */
+.sdc-an-table{width:100%;border-collapse:collapse;font-size:13px}
+.sdc-an-table th{text-align:left;color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.4px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.sdc-an-table td{padding:10px;border-bottom:1px solid var(--line);vertical-align:middle}
+.sdc-an-table .n{text-align:right;font-variant-numeric:tabular-nums}
+.sdc-an-table .sub{display:block;color:var(--muted);font-size:11.5px}
+.sdc-an-table tr.click{cursor:pointer}
+.sdc-an-table tr.click:hover td,.sdc-an-table tr.open td{background:var(--an-trk)}
+.sdc-an-table tr.detail td{background:var(--bg);padding:14px}
+.sdc-an-person{display:inline-flex;align-items:center;gap:9px}
+.sdc-an-person .av{width:28px;height:28px;border-radius:50%;display:inline-grid;place-items:center;font-size:11px;font-weight:700;background:var(--an-trk);color:var(--text)}
+.sdc-an-kind{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--an-trk)}
+.sdc-an-mini{display:inline-block;width:70px;height:6px;border-radius:3px;background:var(--an-trk);vertical-align:middle;margin-right:6px;overflow:hidden}
+.sdc-an-mini i{display:block;height:100%;background:var(--an-1)}
+.sdc-an-tip{position:fixed;z-index:10000;pointer-events:none;background:#0A1931;color:#fff;font-size:12px;line-height:1.45;padding:8px 10px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:260px;display:none}
+html.dark .sdc-an-tip{background:#EEE8E2;color:#0A1931}
+
+/* =====================================================================
+   THE ASSIGNMENT — one question at a time (.sdc-asg, inside the modal)
+   ===================================================================== */
+.sdc-asg{font-size:14px}
+.sdc-asg .muted{color:var(--muted)}
+.sdc-asg-done{padding:10px 12px;border-radius:12px;background:rgba(10,172,35,.10);margin-bottom:12px}
+.sdc-asg-course{color:var(--muted);font-size:12.5px;font-weight:600;text-transform:uppercase;letter-spacing:.4px}
+.sdc-asg-intro{margin:8px 0 12px}
+.sdc-asg-facts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}
+.sdc-asg-facts div{border:1px solid var(--line);border-radius:14px;padding:12px;text-align:center}
+.sdc-asg-facts b{display:block;font-size:22px}
+.sdc-asg-facts span{color:var(--muted);font-size:12px}
+.sdc-asg-note{color:var(--muted);font-size:12.5px;margin:8px 0 0}
+.sdc-asg-top{display:flex;justify-content:space-between;color:var(--muted);font-size:12.5px;margin-bottom:6px}
+.sdc-asg-bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.sdc-asg-bar i{display:block;height:100%;background:var(--navy,#164B5E);transition:width .25s}
+.sdc-asg-dots{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px}
+.sdc-asg-dots button{width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
+.sdc-asg-dots button.ans{background:rgba(22,75,94,.12);color:var(--text);border-color:transparent}
+.sdc-asg-dots button.now{background:var(--navy,#164B5E);color:#fff;border-color:var(--navy,#164B5E)}
+.sdc-asg-q{margin-top:12px}
+.sdc-asg-type{color:var(--muted);font-size:12px}
+.sdc-asg-q h3{margin:4px 0 14px;font-size:18px;line-height:1.35}
+.sdc-asg-hint{color:var(--muted);font-size:12.5px;margin-bottom:8px}
+.sdc-asg-opt{display:flex;align-items:center;gap:12px;padding:12px 14px;margin:8px 0;border:1.5px solid var(--line);border-radius:12px;cursor:pointer;transition:border-color .15s,background .15s}
+.sdc-asg-opt:hover{border-color:var(--navy-2,#1E6B85)}
+.sdc-asg-opt.on{border-color:var(--navy,#164B5E);background:rgba(22,75,94,.07)}
+.sdc-asg-opt input{position:absolute;opacity:0;pointer-events:none}
+.sdc-asg-opt .mark{width:18px;height:18px;border-radius:50%;border:2px solid var(--line);flex:none;position:relative}
+.sdc-asg-opt input[type=checkbox] + .mark{border-radius:5px}
+.sdc-asg-opt.on .mark{border-color:var(--navy,#164B5E);background:var(--navy,#164B5E);box-shadow:inset 0 0 0 3px var(--card)}
+.sdc-asg-tf{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.sdc-asg-text{width:100%;padding:12px;border:1.5px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);font:inherit}
+.sdc-asg-score{display:flex;align-items:center;gap:16px;margin-bottom:12px}
+.sdc-asg-score .trk{fill:none;stroke:var(--line);stroke-width:8}
+.sdc-asg-score .val{fill:none;stroke-width:8;stroke-linecap:round;stroke:#dc3c3d}
+.sdc-asg-score.pass .val{stroke:#0aac23}
+.sdc-asg-score text{font-size:17px;font-weight:800;fill:var(--text)}
+.sdc-asg-score b{font-size:16px}
+.sdc-asg-fb{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.sdc-asg-fb .ico{width:22px;height:22px;border-radius:50%;display:inline-grid;place-items:center;flex:none;color:#fff;font-size:12px;font-weight:700;background:var(--muted)}
+.sdc-asg-fb.ok .ico{background:#0aac23}.sdc-asg-fb.no .ico{background:#dc3c3d}
+html.dark .sdc-asg-dots button.ans{background:rgba(255,255,255,.08)}
+html.dark .sdc-asg-opt.on{background:rgba(255,255,255,.06)}
+
+/* The app turns every <select> into its pick-list box, which carries the
+   select's class: the filter's box is styled here as a pill too. */
+.sdc-an-filters .pick{width:240px;max-width:100%}
+#content .sdc-an-filters .pick-input.sdc-an-select{border:1px solid var(--line);border-radius:999px;padding:8px 34px 8px 14px;background-color:var(--card);
+  color:var(--text);font:inherit;font-size:13px;height:auto;background-position:right 14px center}
+/* "No assignment": a quiet outlined mark in the text colour (readable on both themes). */
+.sdc-an-status.none i{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+/* Videos not in a course, under the courses (02-12-2026). */
+.sdc .sdc-vsec{margin-top:28px}
+.sdc .sdc-vsec-head h2{font-size:18px;margin:0 0 2px;color:var(--navy-ink, var(--text))}
+.sdc .sdc-vsec-head p{margin:0 0 12px;font-size:13px}
+.sdc .sdc-vgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.sdc .sdc-vcard{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;transition:box-shadow .15s, transform .15s}
+.sdc .sdc-vcard:hover{box-shadow:0 8px 22px rgba(0,0,0,.08);transform:translateY(-1px)}
+.sdc .sdc-vcard:focus-visible{outline:2px solid var(--accent, #F25C2A);outline-offset:2px}
+.sdc .sdc-vthumb{position:relative;display:block;aspect-ratio:16/9;background:linear-gradient(135deg,#164B5E,#1E6B85)}
+.sdc .sdc-vthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.sdc .sdc-vplay{position:absolute;inset:0;margin:auto;width:42px;height:42px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center}
+.sdc .sdc-vthumb .len{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.7);color:#fff;font-size:11px;padding:1px 6px;border-radius:5px}
+.sdc .sdc-vthumb .yt{position:absolute;left:8px;top:8px;background:#fff;color:#c4302b;font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px}
+.sdc .sdc-vbody{display:flex;flex-direction:column;gap:3px;padding:10px 12px 12px}
+.sdc .sdc-vbody b{font-size:14px;color:var(--text)}
+.sdc .sdc-vbody .muted{font-size:12px}
+.sdc .sdc-vdesc{font-size:12.5px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* A lesson with no video yet: the three ways to give it one (02-12-2026). */
+.sdc .sdc-vadd{display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+/* Back, on a course's page (02-12-2026). */
+.sdc .sdc-backrow{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.sdc .sdc-backrow .sdc-crumbs{margin-bottom:0}
+/* The OneDrive video picker, and a OneDrive video that will not play (08-12-2026). */
 .sdc-od-crumbs{font-size:13px;margin:0 0 8px}
 .sdc-od-list{border:1px solid var(--line,#e5e7eb);border-radius:10px;max-height:420px;overflow:auto}
 .sdc-od-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line,#e5e7eb);font-size:13px}

@@ -33,6 +33,8 @@ const DAY = 86400000;
    The same text the CRM ships in Setup › Email Templates, which is where
    the firm edits it. */
 const DEFAULT_TEMPLATES = {
+  pjAck: {subject: 'Welcome — you are registered for {Webinar}',
+    body: 'Dear {Name},\n\nThank you for registering for "{Webinar}" on {Date} at {Time}. You are now part of our community.\n\nPlease take two minutes to check the details you gave us and tell us a little more about yourself:\n\n{FormLink}\n\nWe will send you reminders before the session, and the joining link 24 hours before it starts.\n\n{Signature}'},
   pjReminder: {subject: 'Reminder: {Webinar} on {Date}',
     body: 'Dear {Name},\n\nThis is a reminder that you are registered for "{Webinar}".\n\n📅 Date: {Date}\n⏰ Time: {Time}\n\nThe session is {DaysToGo} away. The joining link will reach you 24 hours before it starts.\n\nWe look forward to seeing you there.\n\n{Signature}'},
   pjJoiningLink: {subject: 'Your joining link for {Webinar} — {Date}',
@@ -163,6 +165,48 @@ function lateReminder(w, s, now, p) {
   if (Object.keys(p.pjSent || {}).some((k) => k.indexOf(prefix) === 0)) return null;
   const daysToGo = Math.max(1, Math.ceil((start - now) / DAY));
   return { key: prefix + 'late', kind: 'reminder', at: now, daysToGo, start, clock };
+}
+
+/* THE WEEKLY LIVE MASTER CLASS (05-12-2026). It is held every Saturday at
+   11:00 AM. Whoever registers before 11:30 AM on a Saturday is in that
+   Saturday's session; from 11:30 AM it is the next Saturday's — so Saturday
+   11:30 AM to the next Saturday 11:30 AM is one session. The day, time and
+   cut-off can be changed in config.ppsWeekly. */
+function weeklySettings(config) {
+  const w = (config && config.ppsWeekly) || {};
+  const day = Number.isInteger(w.day) && w.day >= 0 && w.day <= 6 ? w.day : 6;
+  return { day, time: String(w.time || '11:00 AM'), cutoff: String(w.cutoff || '11:30 AM'), title: String(w.title || 'Live Master Class') };
+}
+function weeklySessionDate(now, config) {
+  const s = weeklySettings(config);
+  const cut = parseClock(s.cutoff);
+  const today = istYmd(now);
+  const dow = new Date(today + 'T00:00:00Z').getUTCDay();
+  let ymd = istYmd(now + ((s.day - dow + 7) % 7) * DAY);
+  if (now >= istMoment(ymd, cut.h, cut.m)) ymd = istYmd(istMoment(ymd, 12, 0) + 7 * DAY);
+  return ymd;
+}
+/* SOUTH OR NOT (05-12-2026). A registration from a South Indian city or
+   state goes to the South RM (Anjali Sharma), every other one to Bhavana
+   Singh. Both names and the list of places can be changed in
+   config.ppsRegionRouting. */
+const SOUTH_PLACES = ['tamil nadu', 'tamilnadu', 'karnataka', 'kerala', 'andhra pradesh', 'andhra', 'telangana', 'puducherry', 'pondicherry',
+  'chennai', 'madras', 'bengaluru', 'bangalore', 'hyderabad', 'secunderabad', 'kochi', 'cochin', 'ernakulam', 'thiruvananthapuram', 'trivandrum',
+  'coimbatore', 'madurai', 'mysuru', 'mysore', 'mangaluru', 'mangalore', 'visakhapatnam', 'vizag', 'vijayawada', 'tiruchirappalli', 'trichy',
+  'salem', 'tirupati', 'warangal', 'hubli', 'hubballi', 'dharwad', 'belgaum', 'belagavi', 'kozhikode', 'calicut', 'thrissur', 'guntur', 'nellore',
+  'kurnool', 'erode', 'tiruppur', 'tirupur', 'vellore', 'thanjavur', 'tirunelveli', 'kollam', 'kannur', 'davanagere', 'shivamogga', 'shimoga',
+  'udupi', 'karimnagar', 'nizamabad', 'rajahmundry', 'rajamahendravaram', 'kakinada', 'kadapa', 'anantapur', 'hosur', 'nagercoil', 'kanyakumari',
+  'palakkad', 'alappuzha', 'kottayam', 'kalaburagi', 'gulbarga', 'ballari', 'bellary', 'tumakuru', 'tumkur', 'khammam', 'ongole', 'eluru',
+  'dindigul', 'karur', 'namakkal', 'cuddalore', 'kanchipuram', 'thoothukudi', 'tuticorin', 'sivaganga', 'devakottai', 'karaikudi', 'ooty', 'vidyagiri'];
+function regionRouting(config) {
+  const r = (config && config.ppsRegionRouting) || {};
+  const extra = Array.isArray(r.southPlaces) ? r.southPlaces : String(r.southPlaces || '').split(',');
+  return { southRm: String(r.southRm || 'Anjali Sharma'), otherRm: String(r.otherRm || 'Bhavana Singh'),
+    places: SOUTH_PLACES.concat(extra.map((x) => String(x).trim().toLowerCase()).filter(Boolean)) };
+}
+function isSouth(places, ...where) {
+  const text = ' ' + where.map((x) => String(x || '').toLowerCase().replace(/[^a-z]+/g, ' ')).join(' ') + ' ';
+  return places.some((p) => text.indexOf(' ' + p.replace(/[^a-z]+/g, ' ').trim() + ' ') >= 0);
 }
 
 function install(deps) {
@@ -497,6 +541,166 @@ function install(deps) {
     writeToDisk();
     nudge();
     res.json({ ok: true });
+  });
+
+  /* ---------- A prospect from the Freedom Gurukul website ----------
+     The "Register for Live Master Class" page on freedomgurukul.in posts
+     here, with no account behind it. It lands in PPS as a Registered
+     prospect, exactly as if the team had typed it in, so the same
+     acknowledgement / reminder flow picks it up. Only the website origins
+     named in PARTNER_LEAD_ORIGINS may post (comma-separated; unset = the
+     Freedom Gurukul domains), every field is trimmed and bounded, one
+     address may post only a few times a minute, and a mobile number that is
+     already a prospect is not added twice. */
+  const PARTNER_LEAD_ORIGINS = String(process.env.PARTNER_LEAD_ORIGINS
+    || 'https://freedomgurukul.in,https://www.freedomgurukul.in,https://freedomgurukul.com,https://www.freedomgurukul.com')
+    .split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  const leadHits = new Map();
+  function leadCors(req, res) {
+    const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+    const allowed = PARTNER_LEAD_ORIGINS.includes('*') || (origin && PARTNER_LEAD_ORIGINS.includes(origin));
+    if (origin && allowed) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Vary', 'Origin');
+      res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type');
+      res.set('Access-Control-Max-Age', '600');
+    }
+    return allowed;
+  }
+  function leadThrottled(req) {
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    const t = clock ? clock() : Date.now();
+    const hits = (leadHits.get(ip) || []).filter((x) => t - x < 60000);
+    hits.push(t);
+    leadHits.set(ip, hits);
+    if (leadHits.size > 5000) leadHits.clear();
+    return hits.length > 6;
+  }
+  const txt = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max || 120);
+  app.options('/api/public/partner-prospect', (req, res) => {
+    if (!leadCors(req, res)) return res.status(403).end();
+    res.status(204).end();
+  });
+  app.post('/api/public/partner-prospect', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!leadCors(req, res)) return res.status(403).json({ ok: false, message: 'This website is not allowed to send registrations.' });
+    if (leadThrottled(req)) return res.status(429).json({ ok: false, message: 'Too many requests. Please try again in a minute.' });
+    const b = req.body || {};
+    if (b.website) return res.json({ ok: true });            // the form's hidden spam trap
+    const name = txt(b.name, 80);
+    const mobile = String(b.mobile || '').replace(/\D/g, '').slice(-10);
+    const email = txt(b.email, 120);
+    const city = txt(b.city, 60);
+    const occupation = txt(b.occupation, 80);
+    const wrong = [];
+    if (name.length < 2) wrong.push('Please enter your full name.');
+    if (!/^[6-9]\d{9}$/.test(mobile)) wrong.push('Please enter a valid 10-digit mobile number.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) wrong.push('Please enter a valid email.');
+    if (wrong.length) return res.status(400).json({ ok: false, message: wrong.join(' ') });
+
+    const list = storeList('partnerProspects');
+    const at = new Date(clock ? clock() : Date.now()).toISOString();
+    const source = txt(b.source, 60) || 'Freedom Gurukul website — Live Master Class';
+    const same = list.find((p) => p && !p.deletedAt && String(p.mobile || '').replace(/\D/g, '').slice(-10) === mobile);
+    if (same) {
+      same.websiteRegistrations = (same.websiteRegistrations || []).concat([{ at, source, email, city, occupation }]).slice(-20);
+      putList('partnerProspects', list);
+      writeToDisk();
+      return res.json({ ok: true, already: true });
+    }
+    const parts = name.split(' ');
+    const state = txt(b.state, 60);
+    /* The partner code the visitor came with (a referral link or the code
+       typed in). It names the partner who referred them (not their mentor,
+       who is set in PMS after onboarding); it is kept apart from referralCode,
+       which in PPS means a referred prospect with no webinar to attend. */
+    const mentorCode = txt(b.referralCode || b.referral || b.ref || b.partnerCode, 40).replace(/\s+/g, '').toUpperCase();
+    const r = {
+      id: uid('PPS'), createdAt: at, createdBy: 'Website',
+      firstName: parts[0], lastName: parts.slice(1).join(' '),
+      mobile, email, city, occupation,
+      commChannel: 'Email', source, ppsSource: 'Website',
+      notes: 'Registered on the Freedom Gurukul website (Live Master Class).',
+      ppsStage: 'registered',
+      blueprintHistory: [{ state: 'registered', at, by: 'Website' }],
+    };
+    if (state) r.state = state;
+    if (mentorCode) r.mentorCode = mentorCode;
+    const nowAt = clock ? clock() : Date.now();
+    const config = storeValue('config', {}) || {};
+    const team = storeList('team').filter((t) => t && t.id && !t.deletedAt && !/inactive|left|disabled|deactivated/i.test(String(t.status || 'Active')));
+    const audit = [{ field: 'name', oldValue: '', newValue: pjName(r) }, { field: 'source', oldValue: '', newValue: source }];
+
+    /* 1. This week's session: the Saturday it falls in, made if it is not there yet. */
+    const ws = weeklySettings(config);
+    const day = weeklySessionDate(nowAt, config);
+    const webinars = storeList('partnerWebinars');
+    let w = webinars.find((x) => x && !x.deletedAt && x.date === day && (x.autoWeekly || /master\s*class/i.test(String(x.title || ''))))
+      || webinars.find((x) => x && !x.deletedAt && x.date === day);
+    if (!w) {
+      const before = webinars.filter((x) => x && !x.deletedAt && x.autoWeekly && x.date < day).sort((a, c) => String(c.date).localeCompare(String(a.date)))[0] || {};
+      w = { id: uid('WEB'), title: ws.title, date: day, time: ws.time, autoWeekly: true, createdAt: at, createdBy: 'Automation',
+        joiningLink: before.joiningLink || '', paymentLink: before.paymentLink || '', registrationLink: before.registrationLink || '',
+        notes: 'Made by itself for the weekly Live Master Class (every Saturday, 11:00 AM).' };
+      webinars.push(w);
+      putList('partnerWebinars', webinars);
+    }
+    r.webinarId = w.id;
+    audit.push({ field: 'webinar', oldValue: '', newValue: (w.title || 'Session') + ' — ' + fmtDate(w.date) });
+
+    /* 2. The RM: South to one, everyone else to the other. */
+    const rr = regionRouting(config);
+    const south = isSouth(rr.places, city, state);
+    const rmName = south ? rr.southRm : rr.otherRm;
+    const key = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const rm = team.find((t) => key(t.name) === key(rmName));
+    if (rm) { r.assignedTo = rm.id; if (rm.branch) r.branch = rm.branch; }
+    r.region = south ? 'South' : 'Other';
+    audit.push({ field: 'RM', oldValue: '', newValue: rm ? rm.name + ' (' + r.region + ')' : rmName + ' — not found on the team' });
+
+    list.push(r);
+    putList('partnerProspects', list);
+    writeToDisk();
+    res.json({ ok: true, id: r.id });
+
+    /* 3. The acknowledgement, at once; then 4. a DST for the RM. After the
+       reply, so the website is not kept waiting on the mail server. */
+    (async () => {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      r.ackFormToken = crypto.randomBytes(18).toString('base64url');
+      const clockOf = parseClock(w.time);
+      const vars = { Name: pjName(r), FirstName: r.firstName || '', Webinar: w.title || 'the session', Date: fmtDate(w.date),
+        Time: w.time || fmtClock(clockOf), FirmName: firmName(config), RMName: rm ? rm.name : rmName,
+        FormLink: proto + '://' + req.get('host') + '/partner-form?pf=' + encodeURIComponent(r.ackFormToken) };
+      let mail;
+      try { mail = await letter({ config, key: 'pjAck', vars, to: email, module: 'PPS', recordId: r.id, label: 'Acknowledgement (automatic)', refId: w.id }); }
+      catch (e) { mail = { status: 'Failed', statusNote: e.message }; }
+      const fresh = storeList('partnerProspects');
+      const p = fresh.find((x) => x && x.id === r.id) || r;
+      p.ackFormToken = r.ackFormToken;
+      const t2 = new Date(clock ? clock() : Date.now()).toISOString();
+      if (mail.status === 'Sent' && (p.ppsStage || 'registered') === 'registered') {
+        p.ppsStage = 'acknowledged';
+        p.blueprintHistory = (p.blueprintHistory || []).concat([{ state: 'acknowledged', transition: 'ackEmailT', at: t2, by: 'Automation',
+          note: 'Acknowledgement email sent by itself on registration' }]);
+      }
+      p.ackAuto = { at: t2, status: mail.status, note: mail.statusNote || '' };
+      putList('partnerProspects', fresh);
+      if (mail.id) putList('communications', storeList('communications').concat([mail]));
+      const tasks = storeList('tasks');
+      const task = { id: uid('DST'), taskType: 'PPS Follow-up', assignTo: rm ? rm.id : '', assignedDate: istYmd(nowAt), dueDate: istYmd(nowAt + DAY),
+        urgencyLevel: 'High', overallStatus: 'Not Started', createdBy: 'Automation', createdAt: t2, assignedBy: 'Automation',
+        sourceType: 'pps', sourceId: r.id, sourceModule: 'PPS',
+        description: 'Website registration: call ' + pjName(r) + ' (' + mobile + (city ? ', ' + city : '') + ') about the ' + (w.title || 'session')
+          + ' on ' + fmtDate(w.date) + ' at ' + (w.time || '') + '. Acknowledgement email: ' + (mail.status === 'Sent' ? 'sent' : (mail.status || 'not sent') + (mail.statusNote ? ' — ' + mail.statusNote : '')) + '.' };
+      tasks.push(task);
+      putList('tasks', tasks);
+      audit.push({ field: 'acknowledgement', oldValue: '', newValue: mail.status || '' }, { field: 'DST', oldValue: '', newValue: task.id });
+      putList('auditLog', storeList('auditLog').concat([{ id: uid('AUD'), at, by: 'Website', module: 'PPS', recordId: r.id, action: 'Create', details: audit }]));
+      writeToDisk();
+      nudge();
+    })().catch((e) => console.error('PPS website registration follow-up failed:', e.message));
   });
 
   /* ---------- Partner Onboarding: the partner's documents ----------

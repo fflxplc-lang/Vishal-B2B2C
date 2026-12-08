@@ -72,10 +72,11 @@ suite(async t => {
 
   t.section('the two sections the note asks for');
 
-  await t.step('Dashboard and Business Efficiency Report, in that order', async () => {
+  await t.step('Dashboard, Business Opportunities and Business Efficiency Report, in that order', async () => {
     const heads = await t.eval(()=>Array.from(document.querySelectorAll('.md-sec-head h2')).map(h=>h.textContent.trim()));
     if(heads.indexOf('Dashboard') !== 0) throw new Error('the first section is ' + heads[0]);
-    if(heads.indexOf('Business Efficiency Report') !== 1) throw new Error('the sections read ' + heads.join(' / '));
+    // Business Opportunities sits between them since 03-12-2026.
+    if(heads.indexOf('Business Opportunities') !== 1 || heads.indexOf('Business Efficiency Report') !== 2) throw new Error('the sections read ' + heads.join(' / '));
     return heads.join(' → ');
   });
 

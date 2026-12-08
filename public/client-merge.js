@@ -465,7 +465,14 @@ async function cmMerge(masterId, ids, choices){
     masterId, masterName: plan.out.cmsName || '', mergedIds: otherIds, mergedNames: plan.others.map(o=>o.cmsName || ''),
     choices: plan.conflicts.reduce((m, c)=>{ m[c.k] = c.pick; return m; }, {}),
     moved: linked.reduce((m, l)=>{ m[l.key] = l.n; return m; }, {}),
-    masterBefore: cmCopy(plan.master), records: plan.others.map(cmCopy)};
+    masterBefore: cmCopy(plan.master), records: plan.others.map(cmCopy),
+    /* what Unmerge needs (01-12-2026): the master as the merge left it, which
+       ids were pointed at it, and every linked row as it was before. */
+    masterAfter: cmCopy(plan.out), map: cmCopy(map), rowsBefore: {}};
+  linked.forEach(l=>{
+    const src = l.key === 'clients' ? cmLiveClients().filter(c=>c.id !== masterId && otherIds.indexOf(c.id) < 0) : (DB[l.key] || []);
+    entry.rowsBefore[l.key] = src.filter(r=>cmReplace(r, map) !== r).map(cmCopy);
+  });
   if(typeof autoSuspend === 'function') autoSuspend();
   if(typeof auditSuspend === 'function') auditSuspend();
   try {
@@ -499,6 +506,215 @@ async function cmMerge(masterId, ids, choices){
 async function cmNotDuplicates(ids){
   DB[CM_LOG_KEY] = cmLog().concat([{id: uid('MRG'), kind: 'notDuplicate', ids: ids.slice().sort(), at: new Date().toISOString(), by: currentUser}]);
   await save(CM_LOG_KEY);
+}
+
+/* ---- unmerge (01-12-2026) ------------------------------------------
+   Puts a merge back: the clients folded in return with their own ids and
+   every field they had, the master gets back the values it had before
+   wherever nobody has changed them since, and each linked record the merge
+   moved goes back to the client it belonged to. What was added or changed
+   after the merge stays: a field edited on the master since keeps the edit,
+   and a record created on the master since stays with the master. */
+
+/* The value as it is now, with every place the merge rewrote an old id to
+   the master's put back to that old id — and nothing else touched. */
+function cmUnreplace(before, cur, map, masterId){
+  if(typeof before === 'string')
+    return Object.prototype.hasOwnProperty.call(map, before) && cur === masterId ? before : cur;
+  if(Array.isArray(before) && Array.isArray(cur)){
+    if(before.length !== cur.length) return cur;
+    let changed = false;
+    const out = cur.map((x, i)=>{ const y = cmUnreplace(before[i], x, map, masterId); if(y !== x) changed = true; return y; });
+    return changed ? out : cur;
+  }
+  if(cmPlain(before) && cmPlain(cur)){
+    const out = Object.assign({}, cur);
+    let changed = false;
+    Object.keys(before).forEach(k=>{
+      if(Object.prototype.hasOwnProperty.call(map, k) && !Object.prototype.hasOwnProperty.call(cur, k) && Object.prototype.hasOwnProperty.call(cur, masterId)){
+        /* a key that was an old id: it was renamed to the master's id (and joined with the master's own, if it had one) */
+        out[k] = cmCopy(before[k]);
+        if(Object.prototype.hasOwnProperty.call(before, masterId)) out[masterId] = cmUnreplace(before[masterId], cur[masterId], map, masterId);
+        else delete out[masterId];
+        changed = true;
+        return;
+      }
+      if(Object.prototype.hasOwnProperty.call(cur, k)){
+        const y = cmUnreplace(before[k], cur[k], map, masterId);
+        if(y !== cur[k]){ out[k] = y; changed = true; }
+      }
+    });
+    return changed ? out : cur;
+  }
+  return cur;
+}
+/* A field the merge added goes. A list or a block of detail is emptied, not
+   dropped: a save never drops a whole block on its own (storePlan keeps it,
+   in case the copy saving has merely lost it), and an empty one reads the same. */
+function cmClearField(rec, k){
+  const v = rec[k];
+  if(Array.isArray(v)) rec[k] = [];
+  else if(cmPlain(v)) rec[k] = {};
+  else delete rec[k];
+}
+/* Why a merge cannot be put back, or '' when it can. */
+function cmUnmergeProblem(e){
+  if(!e || e.kind !== 'merge') return 'That is not a merge.';
+  if(e.undoneAt) return 'This merge was already undone.';
+  if(!Array.isArray(e.records) || !e.records.length) return 'This merge kept no copy of the merged clients.';
+  const live = cmLiveClients();
+  if(!live.some(c=>c.id === e.masterId)){
+    const into = cmMergedInto(e.masterId);
+    return into ? 'The master ' + e.masterId + ' was later merged into ' + into + ' — unmerge that first.' : 'The master ' + e.masterId + ' is no longer on file.';
+  }
+  const back = live.find(c=>e.mergedIds.indexOf(c.id) >= 0);
+  if(back) return back.id + ' is already on the client list again.';
+  /* a later merge that still stands, into this master or of it: that one first */
+  const later = cmLog().find(x=>x && x.kind === 'merge' && !x.undoneAt && x.id !== e.id && String(x.at) > String(e.at)
+    && (x.masterId === e.masterId || (x.mergedIds || []).indexOf(e.masterId) >= 0));
+  if(later) return e.masterId + ' was merged again later (' + fmtDate(later.at) + ') — unmerge that one first.';
+  return '';
+}
+async function cmUnmerge(entryId){
+  if(!cmCanMerge()) throw new Error('You need Edit and Delete permission on CMS to unmerge clients.');
+  const e = cmLog().find(x=>x && x.id === entryId);
+  const why = cmUnmergeProblem(e);
+  if(why) throw new Error(why);
+  if(typeof maLoadRows === 'function') await maLoadRows();
+  const masterId = e.masterId;
+  const backIds = e.records.map(r=>r.id);
+  const map = e.map || backIds.reduce((m, id)=>{ m[id] = masterId; return m; }, {});
+  const rowsBefore = e.rowsBefore || null;
+  const now = new Date().toISOString();
+  const master = cmLiveClients().find(c=>c.id === masterId);
+
+  /* The master: each field the merge set and nobody has touched since goes back. */
+  const restored = cmCopy(master);
+  const after = e.masterAfter || null;
+  const keys = new Set(Object.keys(e.masterBefore || {}).concat(Object.keys(after || {})));
+  const reverted = [];
+  keys.forEach(k=>{
+    if(k === 'id' || k === 'updatedAt' || k === 'updatedBy') return;
+    const was = e.masterBefore ? e.masterBefore[k] : undefined;
+    if(after){ if(!cmSame(master[k], after[k])) return; }          // changed since the merge: the change stays
+    /* a merge from before 01-12-2026 did not note the master it left: a field goes back
+       only where it still holds exactly what one of the merged clients had */
+    else if(k !== 'mergedFrom' && k !== 'aka' && (CM_MASTER_KEYS.has(k) || k === cmStateKey() || !e.records.some(r=>!cmEmpty(r[k]) && cmSame(r[k], master[k])))) return;
+    if(cmSame(master[k], was)) return;
+    if(was === undefined) cmClearField(restored, k); else restored[k] = cmCopy(was);
+    reverted.push(k);
+  });
+  /* Whatever the rest, the clients going back are no longer names the master is known by. */
+  const gone = new Set(backIds);
+  e.records.forEach(r=>(r.mergedFrom || []).forEach(m=>{ if(m && m.id) gone.add(m.id); }));
+  ((e.masterBefore && e.masterBefore.mergedFrom) || []).forEach(m=>{ if(m && m.id) gone.delete(m.id); });
+  if(Array.isArray(restored.mergedFrom)){
+    restored.mergedFrom = restored.mergedFrom.filter(m=>m && !gone.has(m.id));
+    if(!restored.mergedFrom.length) cmClearField(restored, 'mergedFrom');
+  }
+  if(cmPlain(restored.aka)){
+    const theirs = {};
+    e.records.forEach(r=>{
+      [['cmsName', 'names'], ['pan', 'pans'], ['mobile', 'mobiles'], ['email', 'emails']].forEach(([k, f])=>{ if(!cmEmpty(r[k])) (theirs[f] = theirs[f] || []).push(r[k]); });
+      Object.keys(r.aka || {}).forEach(f=>{ theirs[f] = (theirs[f] || []).concat(r.aka[f] || []); });
+    });
+    const mine = (e.masterBefore && e.masterBefore.aka) || {};
+    Object.keys(restored.aka).forEach(f=>{
+      restored.aka[f] = (restored.aka[f] || []).filter(v=>!(theirs[f] || []).some(x=>cmSame(x, v)) || (mine[f] || []).some(x=>cmSame(x, v)));
+      if(!restored.aka[f].length) delete restored.aka[f];
+    });
+    if(!Object.keys(restored.aka).length) cmClearField(restored, 'aka');
+  }
+  restored.updatedAt = now; restored.updatedBy = currentUser;
+
+  /* The linked records: each one the merge moved, back to the client it named. */
+  const moves = [];
+  let movedBack = 0;
+  if(rowsBefore){
+    Object.keys(rowsBefore).forEach(key=>{
+      const befores = rowsBefore[key] || [];
+      if(!befores.length) return;
+      const list = key === 'clients' ? null : DB[key];
+      if(key !== 'clients' && !Array.isArray(list)) return;
+      const pool = key === 'clients' ? (DB.clients || []) : list;
+      const byId = new Map();
+      pool.forEach((r, i)=>{ if(r && r.id != null && !byId.has(String(r.id))) byId.set(String(r.id), i); });
+      const used = new Set();
+      const changes = new Map();
+      befores.forEach(b=>{
+        let i = b && b.id != null && byId.has(String(b.id)) ? byId.get(String(b.id)) : -1;
+        if(i < 0){
+          const want = cmReplace(b, map);
+          i = pool.findIndex((r, j)=>!used.has(j) && cmSame(r, want));
+        }
+        if(i < 0 || used.has(i)) return;           // deleted since: nothing to move back
+        used.add(i);
+        const cur = changes.has(i) ? changes.get(i) : pool[i];
+        const back = cmUnreplace(b, cur, map, masterId);
+        if(back !== cur){ changes.set(i, back); movedBack++; }
+      });
+      if(changes.size) moves.push({key, changes});
+    });
+  }
+
+  const entryDone = Object.assign({}, e, {undoneAt: now, undoneBy: currentUser});
+  if(typeof autoSuspend === 'function') autoSuspend();
+  if(typeof auditSuspend === 'function') auditSuspend();
+  try {
+    /* 1 — the merge history says it is being undone, and the pair is not offered as duplicates again. */
+    DB[CM_LOG_KEY] = cmLog().map(x=>x && x.id === e.id ? entryDone : x)
+      .concat([{id: uid('MRG'), kind: 'notDuplicate', ids: [masterId].concat(backIds).sort(), at: now, by: currentUser, fromUnmerge: e.id}]);
+    if(await save(CM_LOG_KEY) === false) throw new Error('The merge history could not be updated, so nothing was changed.');
+    /* 2 — the linked records go back. */
+    for(const m of moves){
+      if(m.key === 'clients') continue;
+      DB[m.key] = DB[m.key].map((r, i)=>m.changes.has(i) ? m.changes.get(i) : r);
+      if(typeof maIsRowsKey === 'function' && maIsRowsKey(m.key)) await sset(m.key, DB[m.key]);
+      else await save(m.key);
+    }
+    /* 3 — the master as it was, the merged clients back, other clients that named them pointed back, in one write. */
+    const clientMoves = (moves.find(m=>m.key === 'clients') || {}).changes || new Map();
+    const backRecs = e.records.map(r=>Object.assign(cmCopy(r), {updatedAt: now, updatedBy: currentUser}));
+    DB.clients = (DB.clients || []).map((c, i)=>c && c.id === masterId && !c.deletedAt ? restored : (clientMoves.has(i) ? clientMoves.get(i) : c))
+      .filter(c=>!(c && gone.has(c.id) && c.deletedAt))                 // a soft-deleted copy under the same id would hide the one coming back
+      .concat(backRecs);
+    await save('clients');
+    await logAudit('CMS', masterId, 'Clients Unmerged', [
+      {field: 'Taken back out of this client', oldValue: masterId, newValue: e.records.map(r=>(r.cmsName || '') + ' (' + r.id + ')').join(', ')}]
+      .concat(reverted.filter(k=>k !== 'mergedFrom' && k !== 'aka' && k !== 'createdAt').map(k=>({field: cmFieldLabels()[k] || cmHuman(k),
+        oldValue: master[k] == null ? '' : (typeof master[k] === 'object' ? JSON.stringify(master[k]) : master[k]),
+        newValue: restored[k] == null ? '' : (typeof restored[k] === 'object' ? JSON.stringify(restored[k]) : restored[k])}))));
+    for(const r of e.records)
+      await logAudit('CMS', r.id, 'Unmerged From ' + masterId, [{field: 'Master client', oldValue: masterId, newValue: r.id + ' — ' + (r.cmsName || '')}]);
+  } finally {
+    if(typeof auditSuspend === 'function') await auditResume();
+    if(typeof autoResume === 'function') autoResume();
+  }
+  if(typeof maInvalidate === 'function') maInvalidate();
+  cmDupCache = null;
+  return {entry: entryDone, movedBack, reverted, restoredIds: backIds, fullRecords: !!rowsBefore};
+}
+async function cmUnmergeConfirm(entryId){
+  const e = cmLog().find(x=>x && x.id === entryId);
+  const why = cmUnmergeProblem(e);
+  if(why){ alert(why); return; }
+  const master = cmLiveClients().find(c=>c.id === e.masterId);
+  const names = e.records.map(r=>(r.cmsName || '') + ' (' + r.id + ')').join(', ');
+  if(!confirm('Unmerge ' + names + ' from ' + ((master && master.cmsName) || '') + ' (' + e.masterId + ')?\n\n'
+    + (e.records.length === 1 ? 'It comes' : 'They come') + ' back on the client list with ' + (e.records.length === 1 ? 'its' : 'their') + ' own ID and every field as it was before the merge. '
+    + e.masterId + ' gets back the values it had before, wherever they have not been changed since.\n\n'
+    + (e.rowsBefore ? 'Every linked record the merge moved (transactions, holdings, SIPs, tasks …) goes back to the client it belonged to. Anything added on ' + e.masterId + ' after the merge stays there.'
+      : 'This merge was made before unmerge existed, so it did not note which linked records it moved: those stay on ' + e.masterId + ' and can be moved by hand.'))) return;
+  try {
+    const r = await cmUnmerge(entryId);
+    if(typeof toast === 'function') toast('Unmerged: ' + r.restoredIds.length + ' client' + (r.restoredIds.length === 1 ? '' : 's') + ' back'
+      + (r.movedBack ? '; ' + r.movedBack + ' linked record' + (r.movedBack === 1 ? '' : 's') + ' moved back' : ''));
+    if(document.getElementById('modalBody') && cmDupTab === 'history' && /Duplicate clients/.test((document.querySelector('.modal-head h3') || {}).textContent || '')) renderClientDuplicates();
+    else { closeModal(); navigate('cms', e.masterId); }
+  } catch(err){
+    console.error('client unmerge', err);
+    alert('The unmerge did not finish: ' + (err && err.message || err));
+  }
 }
 
 /* A row from an import or a restore that still carries an old id. */
@@ -567,7 +783,7 @@ function renderClientMerge(){
   const hits = cmSearchHits();
   const recRows = recs.map(c=>`<tr>
       <td><input type="radio" name="cmMaster" ${c.id === st.masterId ? 'checked' : ''} onchange="cmState.masterId='${c.id}'; cmState.choices={}; renderClientMerge()" aria-label="Keep ${esc(c.cmsName || c.id)} as the master"></td>
-      ${cmRecordCells(c).map(x=>`<td>${x}</td>`).join('')}
+      ${cmRecordCells(c).map((x, i)=>`<td>${x}${i === 0 && c.id === st.masterId ? ' <span class="badge ok">Master — stays</span>' : ''}</td>`).join('')}
       <td><button class="btn sm ghost" onclick="cmDrop('${c.id}')" title="Take this client out of the merge">✕</button></td></tr>`);
   const conflictRows = plan ? plan.conflicts.map(cf=>`<tr><td><b>${esc(cf.label)}</b></td><td>${cf.options.map(o=>{
       const rec = recs.find(r=>r.id === o.id);
@@ -579,6 +795,16 @@ function renderClientMerge(){
   const uniq = arr=>arr.filter((v, i)=>arr.findIndex(x=>cmSame(x, v)) === i);
   const aka = plan ? uniq(cmNamesOf(plan.out).filter(n=>!cmSame(n, plan.out.cmsName))) : [];
   const akaPans = plan ? uniq(cmPansOf(plan.out).map(cmPan).filter(p=>p && p !== cmPan(plan.out.pan))) : [];
+  /* What comes out (01-12-2026): the master keeps its client ID and its place;
+     a value picked from another record only changes that field. Said in so
+     many words, because taking the other record's name looked like the other
+     record had become the master. */
+  const fromOther = plan ? plan.conflicts.filter(cf=>cf.pick !== st.masterId).map(cf=>esc(cf.label) + ' from ' + esc(cf.pick))
+    .concat(plan.filled.filter(f=>f.from !== 'joined').map(f=>esc(f.label) + ' from ' + esc(f.from))) : [];
+  const resultCard = plan && master ? `<div class="card" id="cmResult" style="padding:10px 12px;margin:12px 0;border-left:4px solid var(--navy, #164B5E)">
+      <div><b>After the merge:</b> one client, <b>${esc(master.id)}</b> — the master you chose — named <b>${esc(plan.out.cmsName || '—')}</b>.</div>
+      <div class="small-note" style="margin:4px 0 0">Kept from ${esc(master.id)}${master.cmsName && !cmSame(master.cmsName, plan.out.cmsName) ? ' (now ' + esc(master.cmsName) + ' is kept as another name it is known by)' : ''}: client ID, created date, journey, merge history${fromOther.length ? '. Taken from the other record' + (plan.others.length > 1 ? 's' : '') + ': ' + fromOther.join(' · ') : ''}.
+        ${plan.others.map(o=>esc(o.cmsName || '') + ' (' + esc(o.id) + ')').join(', ')} ${plan.others.length === 1 ? 'is' : 'are'} removed. You can <b>Unmerge</b> later from Find Duplicates → Merge history.</div></div>` : '';
   const body = `
     <p class="small-note" style="margin-top:0">The clients below are one person. The one you mark <b>Master</b> stays; the others are folded into it and removed.
       Every transaction, holding, SIP, allocation, task, meeting, document and form of theirs moves to the master, and a full copy of each record is kept in the merge history.</p>
@@ -593,6 +819,7 @@ function renderClientMerge(){
       ${conflictRows.length ? `<p class="small-note" style="margin-top:0">Pick the value the master should keep. The other value is not thrown away — it stays in the merge history.</p>`
         + repTable([{t: 'Field'}, {t: 'Keep'}], conflictRows)
         : '<p class="small-note">Nothing — wherever both records have a value, it is the same value.</p>'}
+      ${resultCard}
       ${plan.filled.length ? `<h4 style="margin:16px 0 6px">Filled in on the master</h4><p class="small-note" style="margin-top:0">${plan.filled.map(f=>esc(f.label) + (f.from === 'joined' ? ' (joined)' : '')).join(' · ')}</p>` : ''}
       <h4 style="margin:16px 0 6px">Moves to the master</h4>
       ${linked.length ? `<p class="small-note" style="margin-top:0">${linked.map(l=>`${esc(l.label)}: <b>${l.n}</b>`).join(' · ')}</p>`
@@ -611,8 +838,11 @@ async function cmConfirm(){
   const master = recs.find(c=>c.id === st.masterId);
   if(!master || recs.length < 2) return;
   const gone = recs.filter(c=>c.id !== st.masterId);
+  const plan = cmPlan(st.masterId, st.ids, st.choices);
+  const newName = plan && plan.out.cmsName || master.cmsName || '';
   if(!confirm('Merge ' + gone.map(c=>(c.cmsName || '') + ' (' + c.id + ')').join(', ') + ' into ' + (master.cmsName || '') + ' (' + master.id + ')?\n\n'
-    + 'Their records move to ' + master.id + ' and they are removed from the client list. A full copy of each is kept in the merge history.')) return;
+    + 'The master stays ' + master.id + (newName && !cmSame(newName, master.cmsName) ? ', renamed to ' + newName + ' as you picked' : '') + '. '
+    + 'Their records move to ' + master.id + ' and they are removed from the client list. A full copy of each is kept in the merge history, and the merge can be undone there (Unmerge).')) return;
   try {
     const r = await cmMerge(st.masterId, st.ids, st.choices);
     cmState = null;
@@ -725,8 +955,12 @@ function renderClientDuplicates(){
         <div class="small-note" style="margin:2px 0 0">${esc(e.masterId)}</div></td>
       <td>${(e.mergedIds || []).map((id, i)=>esc((e.mergedNames || [])[i] || '') + ` <span class="small-note" style="margin:0">${esc(id)}</span>`).join('<br>')}</td>
       <td>${Object.values(e.moved || {}).reduce((s, n)=>s + n, 0)}</td>
-      <td>${esc(teamName(e.by))}</td></tr>`);
-    body = tabs + repTable([{t: 'Date'}, {t: 'Master client'}, {t: 'Merged into it (original IDs)'}, {t: 'Records moved'}, {t: 'Merged by'}], rows, 'No clients have been merged yet.');
+      <td>${esc(teamName(e.by))}</td>
+      <td>${e.undoneAt ? `<span class="badge">Unmerged</span><div class="small-note" style="margin:2px 0 0">${fmtDate(e.undoneAt)} · ${esc(teamName(e.undoneBy))}</div>`
+        : cmCanMerge() ? (cmUnmergeProblem(e) ? `<span class="small-note" style="margin:0" title="${esc(cmUnmergeProblem(e))}">${esc(cmUnmergeProblem(e))}</span>`
+          : `<button class="btn sm" onclick="cmUnmergeConfirm('${e.id}')">↶ Unmerge</button>`) : ''}</td></tr>`);
+    body = tabs + `<p class="small-note" style="margin-top:0">Merged the wrong clients? <b>Unmerge</b> brings them back with their own IDs and fields, and moves their linked records back to them.</p>`
+      + repTable([{t: 'Date'}, {t: 'Master client'}, {t: 'Merged into it (original IDs)'}, {t: 'Records moved'}, {t: 'Merged by'}, {t: ''}], rows, 'No clients have been merged yet.');
   } else {
     const all = cmDupGroups();
     const byId = new Map(cmLiveClients().map(c=>[c.id, c]));
@@ -766,6 +1000,8 @@ async function cmDismiss(idList){
 function cmMergedFromHtml(c){
   const m = (c && c.mergedFrom) || [];
   if(!m.length) return '';
+  const undo = cmCanMerge() ? cmLog().filter(e=>e && e.kind === 'merge' && !e.undoneAt && e.masterId === c.id && !cmUnmergeProblem(e)) : [];
   return `<div class="small-note" style="margin:8px 0 0">Merged from ${m.map(x=>`<b>${esc(x.name || x.id)}</b> (${esc(x.id)}${x.at ? ', ' + fmtDate(x.at) : ''})`).join(', ')}.
-    Imports under ${m.length === 1 ? 'that name' : 'those names'} land on this client.</div>`;
+    Imports under ${m.length === 1 ? 'that name' : 'those names'} land on this client.
+    ${undo.map(e=>`<a href="javascript:void(0)" class="cell-link" onclick="cmUnmergeConfirm('${e.id}')">↶ Unmerge ${esc(e.records.map(r=>r.cmsName || r.id).join(', '))}</a>`).join(' · ')}</div>`;
 }

@@ -34,19 +34,20 @@ suite(async t => {
     return ids.length + ' members on the server';
   });
 
-  await t.step('the server refuses a write that would leave one of them', async () => {
+  await t.step('a write that would leave one of them loses nobody', async () => {
     t.expectConsole(/status of 409/);
     const r = await t.eval(async () => {
       const res = await fetch('/api/storage/team', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
         body: JSON.stringify({value: JSON.stringify([DB.team[0]])})});
       return {status: res.status, error: (await res.json()).error || ''};
     });
-    /* Either guard holds: the team guard refuses it (409), or the record
-       merge keeps everybody the write did not say it removed (200). */
-    if(!(r.status === 409 && /would remove/.test(r.error)) && r.status !== 200) throw new Error(JSON.stringify(r));
+    /* Refused outright (the team guard), or merged so that every member the
+       write did not explicitly remove is kept (the record-by-record save):
+       either way nobody is lost. */
+    if(r.status === 409 && !/would remove/.test(r.error)) throw new Error(JSON.stringify(r));
     const now = await teamOnServer();
-    if(now.length !== ids.length) throw new Error('the team on the server is now ' + now.length);
-    return r.error || 'kept: nobody the write did not name as removed was dropped';
+    if(now.length !== ids.length) throw new Error('the team on the server is now ' + now.length + ' (status ' + r.status + ')');
+    return r.status === 409 ? r.error : 'kept: the save merged, all ' + now.length + ' members still on the server';
   });
 
   await t.step('removing one person, or marking several deleted, still saves', async () => {

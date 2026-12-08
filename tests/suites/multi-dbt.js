@@ -74,7 +74,7 @@ suite(async t => {
       openBusinessForm();
       const set = (k, i, v)=>{ const el = document.getElementById('f_' + k + '__' + i); if(el) el.value = v; };
       set('clientId', 0, cid);
-      set('sourceOfBusiness', 0, cfgLabels('business.sources')[0]);
+      set('sourceOfBusiness', 0, (cfgLabels('business.sources').find(x=>x!=='RMS') || cfgLabels('business.sources')[0]));
       set('productCategory', 0, cfgLabels('business.productCategories')[0]);
       set('platform', 0, cfgLabels('alloc.platforms')[0]);
       set('transactionType', 0, 'Purchase');
@@ -125,7 +125,7 @@ suite(async t => {
       for(let i = 0; i < amounts.length; i++){
         if(i) dbtAddAnother();
         set('clientId', i, cid);
-        set('sourceOfBusiness', i, cfgLabels('business.sources')[0]);
+        set('sourceOfBusiness', i, (cfgLabels('business.sources').find(x=>x!=='RMS') || cfgLabels('business.sources')[0]));
         set('productCategory', i, cats[i % cats.length]);
         set('platform', i, cfgLabels('alloc.platforms')[0]);
         set('transactionType', i, 'Purchase');
@@ -164,9 +164,10 @@ suite(async t => {
     if(made.statuses.some(x=>x !== 'Pending from Client Consent'))
       throw new Error('one of them was written on ' + made.statuses.join(', '));
     if(!made.reviewNamesAll) throw new Error('the review step does not list every DBT');
-    if(made.reviewSends !== 4) throw new Error('the review offers ' + made.reviewSends + ' ways to send for consent');
+    /* 03-12-2026: no per-row Send for consent in the review (asked for) — consent is sent from each plan */
+    if(made.reviewSends !== 0) throw new Error('the review still offers ' + made.reviewSends + ' per-row Send for consent');
     return '4 DBTs → 4 plans → ₹10L / ₹2.5L / ₹7L / ₹50k, each plan naming its own DBT and named back, '
-      + 'all four Pending from Client Consent with a Send for consent beside each';
+      + 'all four Pending from Client Consent; no per-row Send for consent (sent from each plan)';
   });
 
   await t.step('nothing is written if one section is unanswered', async () => {
@@ -178,7 +179,7 @@ suite(async t => {
       [0, 1].forEach(i=>{
         if(i) dbtAddAnother();
         set('clientId', i, cid);
-        set('sourceOfBusiness', i, cfgLabels('business.sources')[0]);
+        set('sourceOfBusiness', i, (cfgLabels('business.sources').find(x=>x!=='RMS') || cfgLabels('business.sources')[0]));
         set('productCategory', i, cfgLabels('business.productCategories')[0]);
         set('transactionType', i, 'Purchase');
       });
@@ -263,7 +264,7 @@ suite(async t => {
       const ids = [];
       for(const amt of ['300000','200000','100000']){
         const out = await dbtRaiseEntry({clientId: cid, dbtType:'Investment',
-          sourceOfBusiness: cfgLabels('business.sources')[0],
+          sourceOfBusiness: (cfgLabels('business.sources').find(x=>x!=='RMS') || cfgLabels('business.sources')[0]),
           productCategory: cats[ids.length % cats.length],
           platform: cfgLabels('alloc.platforms')[0],
           transactionType:'Purchase', amount: amt, status: dbtConsentStatus(),

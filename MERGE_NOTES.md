@@ -61,8 +61,35 @@ Before this update the browser enforced these and the server did not. Now the se
 
 Not copied: FINOWISE's `CLAUDE.md`, its Hostinger / test-subdomain deploy files, `package.json` and the test harness (ours kept).
 
+## FreedomLifex_BOSS update of 7 Dec 2026 (zip `FreedomLifex_BOSS-main`)
+
+This zip continues the FINOWISE line from the 1 Dec zip above. It was merged three-way, using the 1 Dec zip as the shared base, so only what changed between 1 and 7 Dec was brought in. Totals: 85 new files, 69 files merged cleanly, 11 files merged by hand. The same rules as before apply.
+
+**Brought in**
+- **Skill Development Center**: courses are managed in Setup › Skill Development Center (Courses, Video Library). Videos are kept in `lms-videos.js` on the server's disk, in the media folder and never the data folder. Also new: Learning Analytics, Upskill with its Punch-Out appreciation, YouTube lessons that resume where they stopped, and assignment results recorded by the server.
+- **CAMS / KFintech mailbacks**: a card of its own on Platform Import Mapping. It reads .dbf tables, CSV/TXT/TSV and password-locked .zip mail. It works out the registrar and the report kind from the columns, and puts the pieces of one AUM together. More KFintech MFSD layouts and CAMS WBR holdings are recognised.
+- **Record pages**: the ⋯ menu, Notes and Tag on clients, leads and reviews (`record-notes.js`). An advanced filter on every list (`adv-filter.js`).
+- **DWT / DST / CMS**: planned against actual time, a week table, sub-task editing, and a sub-task that follows a reassigned task. Lead fields, firm client codes, RM alignment, and a public-stage stale-consent check.
+- **Partners**: home dashboard, growth assessment, a client mapped to a partner belongs to that partner, the same PAN under two partners, partner nurture, POB master import, and a partner's review profile.
+- **Users and passwords**: issued passwords are sealed (encrypted). An admin can reveal one until it is used; every reveal is audited, and the password is wiped at first sign-in. Also new: bulk delete of users and access tabs on Users.
+- Other changes: dashboard and server speed work, big-list handling, market snapshot, mail on two channels, client unmerge, document upload on the CIF, minors on the CIF, one DOB format, incentive feed changes, automation management, and website leads carrying the partner code and times.
+
+**Kept as this project had it**
+- **One access policy (`access.js`).** Upstream split it into `partner-access.js` (partners) and an employee `access.js`. Here `partnerAccess` is another name for `access`, and `partnerSideOf` / `accessSummary` read from the same policy. Upstream's new rules were written into `access.js`: `parentTaskId` links, the Notes / Learning / assignment-results stores, and a CIF file that a restricted employee cannot reach reading as empty. `readStamp` was added; every read is worked out afresh, so nothing filtered is cached. `partner-access.js` was not kept.
+- **The save path (PUT /api/storage)** checks access once, through `access.authorize` and `access.guardWrite`. Upstream's second partner check and its second audit line were not added. `writeAudit` accepts both upstream's call shape and ours.
+- **Website FQ**: still no lead without consent. Upstream's partner notification and `partnerMapped` were added to the reply.
+- **Video player**: our speed-only ⚙ menu and fullscreen button. Upstream's `data-lmv` and right-click block were added; no quality copies.
+- **.dbf reading**: both sides had written a reader. The page keeps ours (`dbfLooks` / `dbfSheets`). Upstream's mailback card keeps its own column map, renamed `MA_RTA_HEADS` so it does not clash with ours (`MA_RTA_COLS`).
+
+**Fixed while joining**
+- Things both sides had declared were declared twice. One copy of each was removed: `storeRevision`, `sdcServer` (the media-folder install is kept), `sgetFailures` / `ssetBulkWrite` / `sgetTrustMemory`, `bossMayWrite`, `connRedraw` (now redraws Communication Management, AI Control Center → Models or Connections), the Skill Development nav group, and the `skill-center.js` / `.css` tags.
+- A missing `]},` after AI Management in the Setup groups.
+- New accounts store the sealed issued password, as upstream's code expects.
+
+Not copied: upstream's `CLAUDE.md`, `DEPLOY.md`, `HOSTINGER.md`, `deploy/rename-to-freedomlifex.sh` and `deploy/two-platforms.sh`.
+
 ## Install
     npm ci
     node server.js        # http://localhost:3000
 
-The payout module needs `multer`, `pdf-parse` and `xlsx` (already in package.json). Browser tests: `cd tests && npm ci && bash parallel.sh` (204 suites).
+The payout module needs `multer`, `pdf-parse` and `xlsx` (already in package.json). Browser tests: `cd tests && npm ci && bash parallel.sh` (361 suites).

@@ -20,6 +20,7 @@ push-vapid.json
 reminders.json
 reminders.json.tmp
 backups/
+access-audit.log
 
 # RIA AI engine: its local virtual environment and its data
 ria/.venv/

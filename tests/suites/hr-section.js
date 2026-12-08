@@ -108,7 +108,7 @@ suite({mail: true}, async t => {
         hrStores: Object.keys(DB).filter(k=>k.indexOf('hr') === 0).sort()};
     });
     if(r.dup.length) throw new Error('a source reads an HR copy, not the original: ' + r.dup.join(', '));
-    if(r.hrStores.join(',') !== 'hrAppraisals,hrAttendance,hrCompOff,hrConfig,hrIncentives,hrLeave,hrRegularizations,hrSourceMaps')
+    if(r.hrStores.join(',') !== 'hrAppraisals,hrAttendance,hrCompOff,hrConfig,hrIncentives,hrLearning,hrLeave,hrRegularizations,hrSourceMaps')
       throw new Error('HR owns an unexpected set of stores: ' + r.hrStores.join(', '));
     return r.info.length + ' sources, read where they live (' + r.stores.join(', ') + '); HR owns '
       + r.hrStores.length + ' stores of its own and nothing else';
@@ -140,14 +140,14 @@ suite({mail: true}, async t => {
          refuses it, which is the point of the step below. */
       out.ninety = Math.round(hrWorkedMinutes({sessions:[
         {in:new Date(Date.now() - 90*60000).toISOString(), out:new Date().toISOString()}]}));
-      await hrPunchOut();
+      await hrPunchOutNow();
       const done = hrAttendanceOf(a.who, hrToday());
       out.afterOut = {open: !!hrOpenSession(done), sessions: (done.sessions||[]).length,
         closed: !!(done.sessions||[]).filter(x=>x.out).length,
         status: hrDayStatus(a.who, hrToday(), done).code};
       const firstOut = done.sessions[0].out;
       await new Promise(r=>setTimeout(r, 1100));
-      await hrPunchOut();                      // again: the later one replaces it
+      await hrPunchOutNow();                      // again: the later one replaces it
       const again = hrAttendanceOf(a.who, hrToday());
       out.afterOut2 = {sessions: (again.sessions||[]).length, moved: again.sessions[0].out !== firstOut,
         kept: ((again.sessions[0].outHistory || [])[0] || {}).out === firstOut};
@@ -208,7 +208,7 @@ suite({mail: true}, async t => {
       const out = {before: slot()};
       await hrPunchIn();
       out.after = slot();
-      await hrPunchOut();
+      await hrPunchOutNow();
       out.done = slot();
       navigate('lms');
       out.elsewhere = slot();
@@ -528,7 +528,7 @@ suite({mail: true}, async t => {
       await hrPunchIn();
       const rec = hrAttendanceOf(a.who, hrToday());
       out.inLoc = rec.sessions[before].inLoc;
-      await hrPunchOut();
+      await hrPunchOutNow();
       out.outLoc = rec.sessions[before].outLoc;
       out.at = before;
       const first = a.who;
@@ -543,7 +543,7 @@ suite({mail: true}, async t => {
       out.punchStood = hrAttendanceOf(a.who, hrToday()).sessions.length - before;
       /* …and with the policy on, the punch is refused rather than recorded */
       const c = hrCfg(); c.location = {required:true, note:''}; DB.hrConfig = c; await save('hrConfig');
-      await hrPunchOut();                                  // closes session 2? must be refused
+      await hrPunchOutNow();                                  // closes session 2? must be refused
       out.blockedSessions = hrAttendanceOf(a.who, hrToday()).sessions.slice(before).filter(x=>x.out).length;
       c.location = {required:false, note:''}; DB.hrConfig = c; await save('hrConfig');
       navigator.geolocation.getCurrentPosition = real;
@@ -800,13 +800,14 @@ suite({mail: true}, async t => {
     /* This used to assert that neither module computed anything,
        because neither had been given a rule. Both have been now: the
        Incentive module carries the firm\u2019s own grid, "RE Incentive
-       Template - Ver 2", and the Appraisal module runs the Appraisal
+       Model Dec 2026 Final", and the Appraisal module runs the Appraisal
        System\u2019s engine. What has NOT changed is where their inputs
        come from \u2014 the source registry, read-only \u2014 and that is
        what is checked here. */
     const r = await t.eval((a)=>eval('(' + a.AS + ')')(a.admin, ()=>{
       DB.hrSourceMaps = [{id:'HRMAP-ZZ1', source:'dst', incentive:true, appraisal:false, userField:''},
                          {id:'HRMAP-ZZ2', source:'reviews', incentive:false, appraisal:true, userField:''}];
+      window._incPerson = false;
       navigate('hrincentive');
       const inc = document.getElementById('content').innerHTML;
       navigate('hrappraisal');
@@ -816,15 +817,15 @@ suite({mail: true}, async t => {
       const real = counts.map(c=>({k:c.src.key, field:c.info.field, n:c.n,
         actual: (DB[c.src.store]||[]).filter(x=>x && !x.deletedAt && c.info.field && x[c.info.field] === a.admin).length}));
       return {real,
-        incGrid: /RE Incentive Template/.test(inc),
-        incOpen: /the workbook does not settle/.test(inc),
+        incGrid: /RE Incentive Model Dec 2026/.test(inc),
+        incOpen: /Incentive Amount/.test(inc) && /Total Incentive/.test(inc) && !/the workbook does not settle/.test(inc),
         appEngine: !!window.AppraisalEngine,
         appWhere: /Where each figure comes from/.test(app),
         appMissing: /not in BOSS/.test(app),
         stores: {inc: DB.hrIncentives.length, app: DB.hrAppraisals.length}};
     }), {AS, admin});
     if(!r.incGrid) throw new Error('the Incentive module does not name the workbook it computes');
-    if(!r.incOpen) throw new Error('and it does not raise what that workbook leaves open');
+    if(!r.incOpen) throw new Error('the Incentive dashboard is not the people list (or still shows the open questions)');
     if(!r.appEngine) throw new Error('the appraisal engine is not loaded');
     if(!r.appWhere) throw new Error('the Appraisal module does not say where its figures come from');
     if(!r.appMissing) throw new Error('and it does not name what BOSS cannot supply');

@@ -132,7 +132,7 @@ suite(async t => {
 
   await t.step('and a punch out stops it', async () => {
     const r = await t.eval(async ()=>{
-      await hrPunchOut();
+      await hrPunchOutNow();
       hrNudgeTick();
       return {due: hrNudgeDue(), on: document.getElementById('hrNudge').classList.contains('on')};
     });

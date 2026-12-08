@@ -499,26 +499,29 @@ suite(async t => {
       + 'the two that would lock you out';
   });
 
-  await t.step('no password is ever on the screen: the card says where they are with it, and offers a reset', async () => {
-    /* The firm asked that nobody, admins included, can see a password. The
-       card used to reveal an issued one on a press; now it shows a status. */
+  await t.step('no password is on the screen: the card says where they are with it, and offers a reset', async () => {
+    /* No password is printed on the card. Since 05-12-2026 an admin can
+       press "Show password" for an issued one the member has not used yet
+       (password-management.js covers that); a chosen one never has it. */
     const r = await t.eval(async ()=>{
       const who = DB.team.find(x=>!x.deletedAt);
       window.CRM_IS_ADMIN = true;
       const show = (acc)=>{ accountCache.byMember[who.id] = Object.assign({memberId: who.id, email: who.email, role:'admin', active:1, createdAt:'2026-01-01'}, acc);
         openUserProfile(who.id); const txt = document.getElementById('userProfileCard').textContent; closeUserProfile(); return txt; };
       const issued = show({mustChange: true, lastLoginAt: null});
+      const revealable = show({mustChange: true, lastLoginAt: null, issuedRevealable: true});
       const own = show({mustChange: false, passwordSetAt: '2026-02-01 10:00:00', lastLoginAt: '2026-01-05 09:00:00'});
       const pending = show({mustChange: false, passwordSetAt: '2026-02-01 10:00:00', resetPending: true, resetRequestedAt: '2026-03-01 09:00:00'});
       delete accountCache.byMember[who.id];
-      return {issued, own, pending, revealFn: typeof revealIssuedPassword};
+      return {issued, own, pending, revealable};
     });
-    if(/Reveal it|\u2022\u2022\u2022/.test(r.issued + r.own) || r.revealFn !== 'undefined') throw new Error('there is still a way to reveal a password');
+    if(/Reveal it|Show password|\u2022\u2022\u2022/.test(r.issued + r.own + r.pending)) throw new Error('a password the member chose, or one nothing can show, offers to reveal it');
+    if(!/Show password/.test(r.revealable)) throw new Error('an unused issued password has no Show password for the admin');
     if(!/must choose their own/.test(r.issued)) throw new Error('an issued password does not say it must be replaced: ' + r.issued.slice(0, 300));
     if(!/Set by them/.test(r.own)) throw new Error('a chosen password does not say so');
     if(!/Reset link sent/.test(r.pending)) throw new Error('a pending reset is not shown');
     if(!/Send password reset link/.test(r.own)) throw new Error('no reset action on the card');
-    return 'issued / set by them / reset pending, each said; a reset link offered; nothing to reveal';
+    return 'issued / set by them / reset pending, each said; a reset link offered; Show password only for an unused issued one';
   });
 
   await t.step('the card says where a password stands, and never shows one', async () => {

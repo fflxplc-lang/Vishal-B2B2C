@@ -25,6 +25,10 @@ suite(async t => {
       DB.team.push(m); await save('team');
       const key = d => hrDateKey(d);
       const at = (base, n) => { const d = new Date(base + 'T00:00:00'); d.setDate(d.getDate() + n); return key(d); };
+      /* Every span this suite files runs up to ~6 weeks ahead. In December that crosses into January, which
+         is charged to next year's balance, and the year's totals stop adding up (03-12-2026). The page is
+         told it is 1 June of this year, so all of it sits inside one leave year — the year the balances show. */
+      if(Number(hrToday().slice(5, 7)) >= 11){ const fake = hrToday().slice(0, 4) + '-06-01'; window.hrToday = () => fake; }
       const today = hrToday();
       // the Monday at least a week ahead, all inside this year where possible
       let mon = at(today, 7); while(new Date(mon + 'T00:00:00').getDay() !== 1) mon = at(mon, 1);

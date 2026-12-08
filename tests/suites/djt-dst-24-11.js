@@ -18,7 +18,9 @@ suite(async t => {
       {id: 'WA-ZZ1', userId: currentUser, date: y, days: [new Date(y + 'T00:00:00').getDay()], repeatWeekly: false, title: 'ZZ one-off slot', activityType: 'Admin', plannedStart: '10:00', plannedEnd: '11:00', addToDjt: true, status: 'Planned', createdAt: now, sourceType: 'manual'},
       {id: 'WA-ZZ2', userId: currentUser, date: addInterval(y, -14, 'Days'), days: [0,1,2,3,4,5,6], repeatWeekly: true, title: 'ZZ daily slot', activityType: 'Admin', plannedStart: '09:00', plannedEnd: '09:30', addToDjt: true, status: 'Planned', createdAt: now, sourceType: 'manual'});
     await save('workActivities');
-    DB.tasks.push({id: 'DST-ZZC1', taskType: 'Other', description: 'ZZ task due yesterday', assignTo: currentUser, assignedBy: currentUser, assignedDate: y, dueDate: y, overallStatus: 'Not Started', urgencyLevel: 'Medium', createdAt: now});
+    /* 03-12-2026: only sub-tasks are on the DJT, so the open job is a sub-task of yesterday */
+    DB.tasks.push({id: 'DST-ZZC0', taskType: 'Other', description: 'ZZ parent of yesterday', assignTo: currentUser, assignedBy: currentUser, assignedDate: y, dueDate: y, overallStatus: 'Not Started', urgencyLevel: 'Medium', createdAt: now},
+      {id: 'DST-ZZC1', taskType: 'Other', parentTaskId: 'DST-ZZC0', description: 'ZZ task due yesterday', assignTo: currentUser, assignedDate: y, dueDate: y, taskTime: '14:00', taskEndTime: '14:30', overallStatus: 'Not Started', urgencyLevel: 'Medium', createdAt: now});
     await save('tasks');
     window._djt = {date: today, userId: currentUser};
     navigate('djt');
@@ -85,7 +87,7 @@ suite(async t => {
       const dj = djtWork(today, currentUser).filter(w=>w.title === 'ZZ call the CA');
       return {labels, refused, n: subs.length, sub: subs[0], blk, dj};
     }, setup);
-    if(!r.labels.includes('Start Time') || !r.labels.includes('End Time')) throw new Error('labels: ' + r.labels.join(', '));
+    if(!r.labels.includes('Start Time*') || !r.labels.includes('End Time*')) throw new Error('labels: ' + r.labels.join(', '));
     if(!/end time must be after/.test(r.refused)) throw new Error('end before start was not refused: ' + r.refused);
     if(r.n !== 1) throw new Error(r.n + ' sub-tasks from a double click');
     if(r.sub.taskTime !== '10:00' || r.sub.taskEndTime !== '11:30') throw new Error('saved ' + r.sub.taskTime + '–' + r.sub.taskEndTime);
@@ -134,7 +136,8 @@ suite(async t => {
       const wait = ms => new Promise(z=>setTimeout(z, ms));
       const read = async (view, table, needle) => {
         navigate(view); await wait(250);
-        const heads = [...document.querySelectorAll('#' + table + ' thead th')].map(th=>th.textContent.replace(/[↕▲▼]/g, '').trim());
+        /* the first header row: CMS has a row of filter boxes under it (05-12-2026) */
+        const heads = [...document.querySelectorAll('#' + table + ' thead tr:first-child th')].map(th=>th.textContent.replace(/[↕▲▼]/g, '').trim());
         const i = heads.findIndex(h=>/^PAN\b/.test(h));
         const row = [...document.querySelectorAll('#' + table + ' tbody tr')].find(tr=>tr.textContent.includes(needle));
         return {i, cell: row && i >= 0 ? row.children[i].textContent.trim() : null, cols: heads.length, cells: row ? row.children.length : 0};
@@ -173,6 +176,35 @@ suite(async t => {
     if(r.hidden) throw new Error('the eye picked the client');
     if(!r.listOpen) throw new Error('the list closed');
     return r.text;
+  });
+
+  await t.step('03-12: a main task is not in DWT or DJT, its sub-task is; a sub-task needs a start and an end time', async () => {
+    const r = await t.eval(async ({today})=>{
+      DB.tasks.push({id: 'DST-ZZM1', taskType: 'Query Resolution', description: 'ZZ main only', assignTo: currentUser, assignedDate: today, dueDate: today, taskTime: '15:00', overallStatus: 'Not Started', urgencyLevel: 'Medium', createdAt: new Date().toISOString()},
+        {id: 'DST-ZZM1-S', taskType: 'Query Resolution', parentTaskId: 'DST-ZZM1', description: 'ZZ the sub-task', assignTo: currentUser, assignedDate: today, dueDate: today, taskTime: '15:00', taskEndTime: '15:30', overallStatus: 'Not Started', createdAt: new Date().toISOString()});
+      await save('tasks');
+      const dwt = dwtBlocks(currentUser, weekDates(today)).map(b=>b.id);
+      const djt = djtWork(today, currentUser).map(w=>w.sourceId);
+      openSubTaskModal('DST-ZZM1');
+      document.getElementById('f_subDate').value = today;
+      document.getElementById('f_subDesc').value = 'ZZ no end';
+      document.getElementById('f_subTime').value = '16:00'; document.getElementById('f_subEnd').value = '';
+      window._alerts = [];
+      await saveSubTaskRow('DST-ZZM1');
+      const noEnd = window._alerts.slice(-1)[0] || '';
+      document.getElementById('f_subTime').value = ''; document.getElementById('f_subEnd').value = '';
+      await saveSubTaskRow('DST-ZZM1');
+      const noTimes = window._alerts.slice(-1)[0] || '';
+      closeModal();
+      await dstSetSubTaskTime('DST-ZZM1-S', '', 'end');
+      const cleared = window._alerts.slice(-1)[0] || '';
+      const sub = DB.tasks.find(x=>x.id === 'DST-ZZM1-S');
+      return {mainDwt: dwt.includes('src-dst-DST-ZZM1'), subDwt: dwt.includes('src-dsts-DST-ZZM1-S'), mainDjt: djt.includes('DST-ZZM1'), subDjt: djt.includes('DST-ZZM1-S'),
+        noEnd, noTimes, cleared, end: sub.taskEndTime, added: DB.tasks.filter(x=>x.parentTaskId === 'DST-ZZM1' && !x.deletedAt).length};
+    }, setup);
+    if(r.mainDwt || r.mainDjt || !r.subDwt || !r.subDjt) throw new Error(JSON.stringify(r));
+    if(!/required/.test(r.noEnd) || !/required/.test(r.noTimes) || !/required/.test(r.cleared) || r.end !== '15:30' || r.added !== 1) throw new Error(JSON.stringify(r));
+    return 'main task in neither; sub-task in both; no end / no times / clearing the end all refused';
   });
 
   await t.step('nothing went wrong on the page', async () => { if(t.errors.length) throw new Error(t.errors.join(' | ')); return 'ok'; });
