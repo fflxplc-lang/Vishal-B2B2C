@@ -96108,17 +96108,9 @@ async function setMemberTwoFactor(id, on){
   await logAudit('Team', id, 'Security Setting Changed', [{field: 'Two-Factor Authentication (set by an admin)', oldValue: on ? 'Off' : 'On', newValue: on ? 'On' : 'Off'}]);
   render(); if(window._profileId && typeof profileRedraw === 'function') profileRedraw();
 }
-function memberPasswordStatusHtml(a){
-  if(!a) return '—';
-  const when = d => d ? fmtDateTime(String(d).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(String(d)) ? '' : 'Z')) : '';
-  const parts = [];
-  if(a.resetPending) parts.push('<span class="badge info">Reset link sent' + (a.resetRequestedAt ? ' ' + esc(when(a.resetRequestedAt)) : '') + ' — not used yet</span>');
-  if(a.mustChange) parts.push('<span class="badge warn">Issued password — must choose their own at next sign-in</span>');
-  else if(a.passwordSetAt) parts.push('<span class="badge ok">Set by them</span> on ' + esc(when(a.passwordSetAt)));
-  else if(a.lastLoginAt) parts.push('<span class="badge muted">Not changed since the account was made</span> · first signed in ' + esc(when(a.lastLoginAt)));
-  else parts.push('<span class="badge muted">Never signed in</span>');
-  return parts.join(' ');
-}
+/* The card's line is the same as Setup's (passwordStatusHtml): who set the
+   password, when, and whether they must still choose their own. */
+function memberPasswordStatusHtml(a){ return a ? passwordStatusHtml(a) : '\u2014'; }
 /* SHOW AN ISSUED PASSWORD, UNTIL IT IS USED (05-12-2026). Admins only. The
    server hands it over only while the member has not signed in with it, and
    writes the showing into its audit trail; it is logged here too, under the
@@ -97495,7 +97487,7 @@ function renderSettingsCommsMgmt(){
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <div class="seg">${[['internal','🏢 Internal'],['external','🌐 External']].map(([k, t])=>`<button class="btn sm ${st.channel === k ? 'primary' : ''}" data-cmch="${k}" onclick="commsSet('channel','${k}')">${t}</button>`).join('')}</div>
           <select onchange="commsSet('status', this.value)" title="Result"><option value="">Every result</option>${['Sent','Failed','Not Sent'].map(x=>`<option ${st.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
-          <input type="search" placeholder="Search address, subject…" value="${esc(st.q)}" onchange="commsSet('q', this.value)">
+          <input type="search" placeholder="Search" title="Search by address or subject" value="${esc(st.q)}" onchange="commsSet('q', this.value)">
           <button class="btn sm" onclick="commsSet('rows', null)">↻ Refresh</button>
         </div>
       </div>

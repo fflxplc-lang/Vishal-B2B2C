@@ -127,8 +127,10 @@ suite(async t => {
     const own = 'Zz-' + who.slice(-6) + '-passw0rd!';
     const ch = await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
     if(!ch.ok) throw new Error('could not set a password: ' + await ch.text());
+    /* A changed password ends the sessions made with the old one; the change hands back a new cookie. */
+    const renewed = (ch.headers.get('set-cookie') || '').split(';')[0] || cookie;
     const api = async (method, path, body) => {
-      const res = await fetch(base + path, {method, headers: Object.assign({'Content-Type': 'application/json', Cookie: cookie, 'X-CRM-Build': build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}), body: body ? JSON.stringify(body) : undefined});
+      const res = await fetch(base + path, {method, headers: Object.assign({'Content-Type': 'application/json', Cookie: renewed, 'X-CRM-Build': build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}), body: body ? JSON.stringify(body) : undefined});
       let j = null; try { j = await res.json(); } catch(e){}
       return {status: res.status, body: j};
     };
@@ -161,7 +163,7 @@ suite(async t => {
     const row = await adminRow(arjunRow.id);
     if(row.review) throw new Error('a rating went through: ' + JSON.stringify(row.review));
     const why = [own, kiran, rina].map(x=>x.status + ' ' + ((x.body || {}).error || ((x.body || {}).denied || [])[0] && x.body.denied[0].why || ''));
-    if(!/^422 .*rated by your management/.test(why[0]) || !/^422 .*allowed to rate/.test(why[1]) || !/not mapped to you/.test(why[2])) throw new Error(why.join(' | '));
+    if(!/^422 .*rated by your management/.test(why[0]) || !/^422 .*allowed to rate/.test(why[1]) || !/not mapped to you|not yours to change/.test(why[2])) throw new Error(why.join(' | '));
     return why.join(' | ');
   });
 

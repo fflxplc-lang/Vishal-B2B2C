@@ -141,8 +141,10 @@ suite(async t => {
         body: 'email=' + encodeURIComponent(ids.emails[who]) + '&password=' + encodeURIComponent(ids.pw[who])});
       const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
       const own = 'Zz-' + who.slice(-6) + '-passw0rd!';
-      await fetch(t.base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
-      const res = await fetch(t.base + '/api/storage/cifFile.' + up.file.id, {headers: {Cookie: cookie, 'X-CRM-Build': ids.build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}});
+      const ch = await fetch(t.base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
+      /* A changed password ends the sessions made with the old one; the change hands back a new cookie. */
+      const renewed = (ch.headers.get('set-cookie') || '').split(';')[0] || cookie;
+      const res = await fetch(t.base + '/api/storage/cifFile.' + up.file.id, {headers: {Cookie: renewed, 'X-CRM-Build': ids.build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}});
       const j = await res.json().catch(()=>({}));
       let v = null; try { v = JSON.parse(j.value); } catch(e){}
       return v && v.name ? v.name : null;

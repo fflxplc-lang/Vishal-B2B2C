@@ -3066,7 +3066,19 @@ async function maKnownLayout(file, kind){
   const imG = id => { if(typeof imGuard === 'function') imGuard(id); };
   /* A CAMS or KFintech report chosen in the matrix is read as what it is. */
   const hintRta = (window._maReadHint || {}).platform;
-  const rta = hintRta && Object.values(MA_RTA).some(n=>maKey(n) === maKey(hintRta)) ? await maRtaReport(file) : null;
+  const isRta = hintRta && Object.values(MA_RTA).some(n=>maKey(n) === maKey(hintRta));
+  /* Both builds learnt the registrars' files: this project's reader (maRtaLayout, which also
+     learns scheme names, fills DOB and bank details and closes folios at zero) is asked first,
+     the FreedomLifex one (maRtaReport) for whatever it does not know. */
+  if(isRta && typeof IMPORT_FORMATS !== 'undefined' && typeof impReadFile === 'function'){
+    let read0 = null;
+    try { read0 = await impReadFile(file); } catch(e){ read0 = null; }
+    if(read0){
+      const ours = maRtaLayout(read0, new Set(read0.headers.filter(Boolean).map(maLooseHead)), kind);
+      if(ours) return ours;
+    }
+  }
+  const rta = isRta ? await maRtaReport(file) : null;
   if(rta){
     if(rta.refuse || rta.kind === 'details') return rta;
     if(rta.kind !== kind) return {fmt: rta.fmt, rows: [], failed: 0, notes: ['This is the ' + rta.fmt.label + ' — upload it as ' + MA_KIND_LABEL[rta.kind] + '; nothing from it goes into ' + MA_KIND_LABEL[kind]]};

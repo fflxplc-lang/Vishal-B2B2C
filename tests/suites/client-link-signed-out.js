@@ -67,17 +67,25 @@ suite(async t => {
     return fine.join(' · ');
   }));
 
-  await t.step('the CIF, submitted on the client’s page, takes an insurance case to Documents Verification', out(async (page, errs, said) => {
-    await t.eval(async () => { const c = DB.clients.find(x => x.id === 'CMS-ZZOUT'); c.cmsStage = 'insCif'; c[RECORD_STATE_FIELD.CMS] = 'insCif'; await save('clients'); });
+  /* Since the 7 Dec merge the client's own page records the CIF and moves nothing (a copy it opened
+     earlier could put the client back a stage); the RM's page moves the stage on its next look
+     (cifHealStage), on a fresh read of the record. */
+  await t.step('the CIF, submitted on the client’s page, is recorded there and takes an insurance case to Documents Verification on the RM’s page', out(async (page, errs, said) => {
+    await t.eval(async () => { const c = DB.clients.find(x => x.id === 'CMS-ZZOUT'); c.cmsStage = 'insCif'; c[RECORD_STATE_FIELD.CMS] = 'insCif'; delete c.cifSubmittedAt; await save('clients'); });
     await page.goto(t.base + '/?doc=' + links.CIF, {waitUntil: 'domcontentloaded'});
     await page.waitForTimeout(2000);
     await page.evaluate(async (token) => { await autoAdvanceOnCifSubmission(DB.docLinks.find(l => l.token === token) || {token, type: activeFormsInCategory('CIF')[0], recordModule: 'CMS', recordId: 'CMS-ZZOUT'}); }, links.CIF);
     await page.waitForTimeout(500);
     const r = await t.eval(async () => { DB.clients = await sget('clients');
-      const c = DB.clients.find(x => x.id === 'CMS-ZZOUT');
-      return {stage: stateOf('CMS', c), by: (c.blueprintHistory || []).slice(-1)[0], ins: (c.insHistory || []).slice(-1)[0]}; });
-    if(said.length || errs.length || r.stage !== 'insDocsCheck' || r.by.by !== 'client' || (r.ins || {}).by !== 'client') throw new Error(JSON.stringify({said, errs, r}));
-    return 'Documents Verification, by the client; no message';
+      const pick = () => DB.clients.find(x => x.id === 'CMS-ZZOUT');
+      const before = {stage: stateOf('CMS', pick()), cif: !!pick().cifSubmittedAt};
+      await cifHealStage();
+      DB.clients = await sget('clients');
+      const c = pick();
+      return {before, stage: stateOf('CMS', c), by: (c.blueprintHistory || []).slice(-1)[0], me: currentUser}; });
+    if(said.length || errs.length || r.before.stage !== 'insCif' || !r.before.cif || r.stage !== 'insDocsCheck' || !r.by || r.by.state !== 'insDocsCheck')
+      throw new Error(JSON.stringify({said, errs, r}));
+    return 'recorded on the client’s page, which moved nothing; Documents Verification on the RM’s page; no message';
   }));
 
   await t.step('the Plan Input form, submitted on the client’s page, moves the lead and raises the RM’s task', out(async (page, errs, said) => {

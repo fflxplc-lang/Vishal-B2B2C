@@ -1188,7 +1188,7 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
     <form class="card" method="POST" action="/login">
       <input type="hidden" name="next" value="${esc(next)}">
       <div class="mark">${mark}</div>
-      ${PLATFORM_LABEL[platform] ? `<div class="platform">${esc(PLATFORM_LABEL[platform])}</div>` : ''}
+      <!-- Only the logo: no platform name under it (FreedomLifex, 28-11-2026). -->
       <div class="rule"></div>
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
       <label for="email">Email</label>

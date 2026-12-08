@@ -555,7 +555,12 @@ async function cwiImport(){
     /* What the report replaces: holdings it no longer lists (when asked),
        and entries it matched under another folio or spelling. Each goes as
        a newer row marked removed — the earlier figures stay on file. */
-    const gone = (cwi.replaceOn ? cwi.replace : []).concat(picked.filter(x=>x.replaces).map(x=>x.replaces));
+    /* An entry the report names the same scheme of, on the same folio, only spelt another way
+       ("Reg Gr" / "Regular Plan - Growth") is the same holding: the new upload is its newer figure,
+       and a removal written for the old spelling would take the new one away with it. */
+    const sameHolding = x => typeof maSchemeKey === 'function' && maKey(x.replaces.identifier || '') === maKey(x.v.identifier || '')
+      && maSchemeKey(x.replaces.security_name) && maSchemeKey(x.replaces.security_name) === maSchemeKey(x.v.security_name);
+    const gone = (cwi.replaceOn ? cwi.replace : []).concat(picked.filter(x=>x.replaces && !sameHolding(x)).map(x=>x.replaces));
     const byScope = new Map();
     gone.forEach(r=>{ const k = r.platform + '\u0000' + r.product; if(!byScope.has(k)) byScope.set(k, []);
       byScope.get(k).push({security_name: r.security_name, isin: r.isin || null, identifier: r.identifier || null, level: r.level || null, removed: true}); });

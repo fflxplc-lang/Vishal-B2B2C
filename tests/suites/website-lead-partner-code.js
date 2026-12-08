@@ -30,7 +30,9 @@ suite(async t => {
   });
 
   const post = (mobile, name, code) => t.eval(async a => {
-    const body = {step: 'details', name: a.name, mobile: a.mobile, city: 'Pune', occupation: 'Salaried',
+    /* This project makes a website lead only with the visitor's consent (the "When suits you?"
+       step, MERGE_NOTES.md), so the code is sent with that step. */
+    const body = {step: 'call', consent: true, timePreference: 'Any Time', name: a.name, mobile: a.mobile, city: 'Pune', occupation: 'Salaried',
       fq: {score: 55, band: 'Steady Saver', points: 55, max: 100, completedAt: new Date().toISOString(), attemptId: 'zzwr' + a.mobile,
         answers: [{pillar: 'Earn', question: 'ZZ Q?', answer: 'ZZ A', option: 'A', points: 2}]}};
     if(a.code !== null) body.referralCode = a.code;
