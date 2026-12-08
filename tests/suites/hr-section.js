@@ -860,7 +860,8 @@ suite({mail: true}, async t => {
       const hr = NAV_GROUPS.find(g=>g.id === 'hr');
       const others = NAV_GROUPS.filter(g=>g.id !== 'hr');
       return {groups, hrItems: hr ? hr.items : [],
-        gated: others.filter(g=>(g.gate || g.itemGate) && !['payouts','partnerjourney'].includes(g.id)).map(g=>g.id),
+        /* 'department' (08-12-2026) is new, not an existing group: it shows only while department-wise access is on. */
+        gated: others.filter(g=>(g.gate || g.itemGate) && !['payouts','partnerjourney','department'].includes(g.id)).map(g=>g.id),
         modules: MODULES.filter(m=>/hr/i.test(m)),
         actions: ACTIONS.length, flags: ADMIN_FLAGS.length,
         /* every other module still routes */
