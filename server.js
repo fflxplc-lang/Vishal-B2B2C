@@ -886,7 +886,9 @@ function httpsProbeJson(opts, cb) {
 
 const app = express();
 app.set('trust proxy', 1); // nginx terminates TLS; needed for secure-cookie detection
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '25mb',
+  // A provider webhook is signed over the bytes it sent (webinars.js), so those bytes are kept for it.
+  verify: (req, res, buf) => { if (req.url.startsWith('/api/integrations/')) req.rawBody = Buffer.from(buf); } }));
 app.use(express.urlencoded({ extended: false })); // the sign-in form posts a normal HTML form // the Task Bank + Zoho mapping data is large; default 100kb limit would reject real saves
 
 // ------------------------------------------------------------------ users --
@@ -1608,6 +1610,10 @@ function isPublicCodeFile(req) {
 const PUBLIC_ASSET = /^\/(?:[\w-]+\.js|review\/[\w-]+\.(?:js|css)|lib\/[\w-]+\/[\w.-]+\.js)$/;
 function isClientLinkRequest(req) {
   if (req.path.startsWith('/api/public/')) return true;
+  /* Webinars (webinars.js): the provider's signed webhook, and a participant's
+     emailed join link, which carries its own registration key. */
+  if (req.method === 'POST' && req.path === '/api/integrations/webinar-gg/webhook') return true;
+  if (req.method === 'GET' && req.path === '/w/join' && req.query.r && req.query.k) return true;
   // A partner prospect's registration form. The page holds nothing; what it
   // shows comes from /api/public/pps-form, on the token in its address.
   if (req.method === 'GET' && req.path === '/partner-form' && req.query.pf) return true;
@@ -8495,6 +8501,10 @@ var sdcServer = require('./skill-center-server').install({ app, checkApiKey, sig
   microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
 require('./lms-videos').install({ app, express, checkApiKey, signedInUser, storeList, store, writeToDisk, writeHistory, publishChange,
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
+/* WEBINAR MANAGEMENT (12-12-2026): webinars.js — admin API, the website's public API,
+   registration → lead / client, verification, secure join, attendance, Q&A, MIS. */
+require('./webinars').install({ app, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
+  dataDir: path.dirname(DB_FILE), callerIp, leadBranch: websiteLeadBranch, leadRm: websiteLeadRm, leadId: websiteLeadId, ADDRESS_RE });
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   const p = req.path;

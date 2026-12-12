@@ -10,7 +10,7 @@ One file holds the map: `public/dept-arch.js`. The page loads it, and the server
 |---|---|
 | Operations | CMS (with Insurance, the client forms, Execution Tracker, Transactions, Meetings, Calls), Project Tracker, QMS |
 | Sales | LMS (with LNG, FQ, Website FQ), RMS (with ARC, Portfolio Review, Mail, Blueprint, Plan Input Forms, Execution Tracker, Transactions) |
-| Marketing | Campaign (Marketing, Partners), Webinar *(coming soon)*, Social Media *(coming soon)* |
+| Marketing | Campaign (Marketing, Partners), Webinar (Webinar Management — see WEBINARS.md), Social Media *(coming soon)* |
 | Legal & Compliance | Compliance (Setup › Compliance Center), Audit (Audit Log, Settings History) |
 | Research | MF Research *(soon)*, Stock Research (Market Intelligence), Insurance Research *(soon)* |
 | Management | Dashboards (MIS), Reports, Analytical (Analytics), Insights (Market Intelligence) |

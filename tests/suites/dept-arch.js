@@ -193,10 +193,10 @@ suite({departments: true}, async t => {
   });
 
   await t.step('a planned module opens as "Coming soon"; the Department Report draws', async () => {
-    const r = await t.eval(()=>{ navigate('deptfn', 'webinar'); const soon = !!document.getElementById('deptSoon');
+    const r = await t.eval(()=>{ navigate('deptfn', 'socialmedia'); const soon = !!document.getElementById('deptSoon');
       navigate('deptreport'); const cards = document.querySelectorAll('.dept-report-card').length; navigate('dashboard'); return {soon, cards}; });
     if(!r.soon || !r.cards) throw new Error(JSON.stringify(r));
-    return 'Webinar: coming soon · ' + r.cards + ' department cards';
+    return 'Social Media: coming soon · ' + r.cards + ' department cards';
   });
 
   await t.step('Setup › Department & Module Management draws every screen', async () => {

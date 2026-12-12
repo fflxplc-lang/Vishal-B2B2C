@@ -93,6 +93,7 @@
     projects: { perm: 'Projects', shared: ['projects', 'projectTasks', 'projectClients'] },
     queries: { perm: 'Queries', shared: ['queries', 'queryReplies'] },
     campaigns: { perm: 'Campaigns', closed: ['campaigns', 'campaignRecipients', 'creatives'] },
+    webinar: { perm: 'Campaigns' },
     partners: { perm: 'Partners' },
     recommendations: { perm: 'Recommendations' },
     transactions: { perm: 'Transactions' },
@@ -120,7 +121,7 @@
       views: ['rms', 'arc', 'portfolio', 'mailbox', 'planforms', '@blueprint', 'meetings', 'calls', 'recommendations', 'transactions'] },
     // Marketing
     { id: 'campaign', label: 'Campaign', full: 'Campaigns & Marketing', icon: '📣', views: ['campaigns', 'partners'] },
-    { id: 'webinar', label: 'Webinar', icon: '🎥', status: 'planned' },
+    { id: 'webinar', label: 'Webinar', full: 'Webinar Management', icon: '🎥', views: ['webinar'] },
     { id: 'socialmedia', label: 'Social Media', icon: '📱', status: 'planned' },
     // Legal & Compliance
     { id: 'compliance', label: 'Compliance', full: 'Compliance Center', icon: '⚖️', setup: ['compliancecenter'] },
@@ -183,7 +184,8 @@
     projects: ['cfg_projects'], qms: ['queries'], campaign: ['cfg_campaign', 'templatesettings', 'creatives'],
     dst: ['cfg_dst'], dbt: ['cfg_business'], dwt: ['cfg_dwt'], partnermod: ['partnerlevels', 'partnertargets'],
   };
-  const SETUP_REV = 1;
+  /* 1: each module's Setup screens. 2: Webinar went live (its screen, webinars.js). */
+  const SETUP_REV = 2;
   DEFAULT_MODULES.forEach((m) => { const add = MODULE_SETUP[m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
   const FUNCTIONS = DEFAULT_MODULES;   // the name the rest of BOSS has used
   const COMMON = ['dst', 'dbt', 'djt', 'dwt', 'deptreport'];
@@ -525,7 +527,16 @@
     const s = settings(cfg);
     if (s.v !== 2 || (s.setupRev || 0) >= SETUP_REV) return null;
     const out = clone(s);
-    (out.modules || []).forEach((m) => { const add = MODULE_SETUP[m && m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
+    const was = s.setupRev || 0;
+    (out.modules || []).forEach((m) => {
+      if (!m) return;
+      if (was < 1) { const add = MODULE_SETUP[m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); }
+      /* A module that was a placeholder and has since been built: it gets its screens, unless the
+         firm had already given it some of its own. */
+      if (was < 2 && m.id === 'webinar' && m.status === 'planned' && !(m.views || []).length) {
+        delete m.status; m.views = ['webinar']; if (!m.full) m.full = 'Webinar Management';
+      }
+    });
     out.setupRev = SETUP_REV;
     return out;
   }

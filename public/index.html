@@ -37,6 +37,8 @@
 <script src="/ria-references.js"></script>
 <!-- Market Intelligence: the board, watchlists, alerts, research and forecasts (market-intel.js; server half market-intel.js). -->
 <script src="/market-intel.js"></script>
+<!-- Webinar Management: webinars on the website, registrations, OTP, attendance, Q&A and MIS (webinars.js; server half webinars.js). -->
+<script src="/webinars.js"></script>
 <link rel="stylesheet" href="/market-intel.css">
 <link rel="stylesheet" href="/lexi-agents.css">
 <link rel="stylesheet" href="/skill-center.css">
@@ -8951,7 +8953,7 @@ async function migrateDeptArchOnce(){
   const up = DeptArch.upgrade(DB.config);
   if(up){
     DB.config.deptArch = up; deptInvalidate();
-    if(await save('config') !== false) try { await logAudit('Settings', 'deptArch', 'Each module\u2019s Setup screens added to the department configuration', []); } catch(e){}
+    if(await save('config') !== false) try { await logAudit('Settings', 'deptArch', 'Department configuration brought up to date (module Setup screens; Webinar is live)', []); } catch(e){}
     return true;
   }
   if(DeptArch.isMigrated(DB.config)) return false;
@@ -38978,8 +38980,8 @@ const PERM_DEFAULT_ON = {changeStage: 1};
    save, one audit entry — but deliberately not in ADMIN_FLAGS, because
    that list is what opens the Setup panel and using the assistant is not a
    reason to be shown the firm's configuration. */
-const USER_FLAGS = ['useAiAssistant'];
-const USER_FLAG_LABELS = {useAiAssistant:'Use the RIA AI Assistant'};
+const USER_FLAGS = ['useAiAssistant','manageWebinars'];
+const USER_FLAG_LABELS = {useAiAssistant:'Use the RIA AI Assistant', manageWebinars:'Manage webinars'};
 /* "manage Fields" is a variable name with a space in it. These are what
    the capability is called and what it actually opens. */
 const ADMIN_FLAG_LABELS = {
@@ -39005,7 +39007,16 @@ const ADMIN_FLAG_NOTES = {
 const USER_FLAG_NOTES = {
   useAiAssistant:'The assistant only ever sees what this person sees — same records, same scope, '
     + 'same module permissions. It does not open Setup.',
+  manageWebinars:'Create, publish and run webinars, see every registration, import attendance and set the '
+    + 'webinar connection (Webinars). It does not open Setup.',
 };
+/* Who reaches Webinars. The server decides what each person sees inside it. */
+function webinarSectionOpen(){
+  const u = me(); if(!u || isPartnerMember(u)) return false;
+  if(isAdmin(u) || canUse('manageWebinars')) return true;
+  if(typeof can === 'function' && can('Campaigns', 'view')) return true;
+  return !!(window.Webinars && Webinars.isHost && Webinars.isHost());
+}
 function canUse(flag){
   const u = me(); if(!u) return false;
   if(isAdmin(u)) return true;
@@ -41940,7 +41951,7 @@ function render(){
     upskill:['Upskill','Learning, Breakthroughs and Breakdowns shared at Punch-Out — rated, and turned into Appreciation Points'],
     deptreport:['Department Report','Each department\u2019s people, modules and the shared trackers\u2019 work'],
     deptfn:['Department Module','A module of a department \u2014 what it holds, who runs it and what you may do in it'],
-    dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],market:['Market Intelligence','Indices, global markets, gold and your watchlist — with source and freshness on every price — alerts, research and forecasts'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
+    dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],webinar:['Webinar Management','Webinars on the website \u2014 setup, registrations, attendance, Q&A and MIS'],market:['Market Intelligence','Indices, global markets, gold and your watchlist — with source and freshness on every price — alerts, research and forecasts'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
     hrdashboard:['HR','Attendance, incentives and appraisals — HR’s own records, read from the accounts the firm already has'],
     inslife:['Life Insurance','Life policies after delivery — premiums, renewals and the end of the paying term'],
     inshealth:['Health Insurance','Health policies after delivery — renewals and their history'],
@@ -42026,6 +42037,7 @@ function render(){
   else if(currentView==='reports') c.innerHTML = viewReports();
   else if(currentView==='mis') c.innerHTML = viewMIS();
   else if(currentView==='market') c.innerHTML = window.MarketIntel ? MarketIntel.view() : '<div class="card">Market Intelligence did not load.</div>';
+  else if(currentView==='webinar') c.innerHTML = window.Webinars ? Webinars.view() : '<div class="card">Webinar Management did not load.</div>';
   else if(currentView==='analytics') c.innerHTML = viewAnalytics();
   else if(currentView==='sdcanalytics') c.innerHTML = typeof viewSdcAnalytics === 'function' ? viewSdcAnalytics() : '';
   else if(currentView==='upskill') c.innerHTML = typeof viewUpskill === 'function' ? viewUpskill() : '<div class="card"><div class="empty">Upskill did not load. Reload the page.</div></div>';
@@ -42220,7 +42232,7 @@ const NAV_ICONS = {
   dashboard:'📊', approvals:'✅', lms:'🎯', cms:'👥', rms:'📈', dst:'✅', calls:'📞',
   recommendations:'💡', meetings:'📅', calendar:'🗓️',
   business:'💰', transactions:'💳', partners:'🤝', campaigns:'📣', projects:'📁',
-  reports:'📊', mis:'📈', market:'💹', analytics:'📉', skills:'🎓', sdcanalytics:'📈', upskill:'🚀', import:'⬆️', amctracker:'🏦', schememaster:'📦', multiproduct:'🧩',
+  reports:'📊', mis:'📈', market:'💹', webinar:'🎥', analytics:'📉', skills:'🎓', sdcanalytics:'📈', upskill:'🚀', import:'⬆️', amctracker:'🏦', schememaster:'📦', multiproduct:'🧩',
   commissionrates:'💹', recyclebin:'♻️', team:'👤', compliancecenter:'⚖️',
   datarecovery:'💾', versionhistory:'🕘', systemdashboard:'🖥️', slaengine:'⏱️', automationengine:'⚙️',
   automationcenter:'🤖', errorcenter:'⚠️', integrations:'🔌', webhooks:'🪝', queries:'🎫',
@@ -42237,7 +42249,7 @@ const NAV_LABELS = {
   dst:'DST · Service Tasks',
   recommendations:'Execution Tracker', allocpdf:'Execution Tracker', planoutput:'Plan Output', sevenevents:SE_FULL, fsl:'FSL', gab:'GAB', meetings:'Meetings', calls:'Call Logs', calendar:'Calendar', business:'Daily Business Tracker',
   transactions:'Transaction Tracker', partners:'Partners', campaigns:'Marketing', projects:'Projects Tracker',
-  reports:'Reports', analytics:'Analytics', skills:'Skill Development Center', sdcanalytics:'Learning Analytics', upskill:'Upskill', mis:'MIS — Management Information System', market:'Market Intelligence', import:'Bulk Import', recyclebin:'Recycle Bin', settings:'Setup', profile:'My Profile',
+  reports:'Reports', analytics:'Analytics', skills:'Skill Development Center', sdcanalytics:'Learning Analytics', upskill:'Upskill', mis:'MIS — Management Information System', market:'Market Intelligence', webinar:'Webinar Management', import:'Bulk Import', recyclebin:'Recycle Bin', settings:'Setup', profile:'My Profile',
   teammembers:'Team Members', dwt:'DWT · Daily Working Tracker', arc:'ARC · Annual Review Calendar', djt:'DJT · Daily Job Tracker',
   inslife:'Life Insurance', inshealth:'Health Insurance', insgeneral:'General Insurance',
   hrdashboard:'HR Dashboard', hrattendance:'Attendance Management', hrincentive:'Incentive Management',
@@ -42265,7 +42277,7 @@ const NAV_SHORT = {
   lms:'LMS', lng:'LNG', cms:'CMS', rms:'RMS',
   arc:'ARC', dwt:'DWT', djt:'DJT', dst:'DST', queries:'QMS', business:'DBT',
   fqtests:'FQ', iseqforms:'ISEQ', cifforms:'CIF', ctforms:'C&T', profileforms:'Client Profile',
-  mis:'MIS', market:'Market',
+  mis:'MIS', market:'Market', webinar:'Webinars',
   pps:'PPS', pms:'Onboarding', png:'PNG', pob:'PMS', pqs:'PQS', ppo:'Payout', ppf:'Performance',
 };
 /* The name to show, and the name to say when the pointer rests on it. */
@@ -42331,6 +42343,10 @@ const NAV_GROUPS = [
    about:'Business logged, the plans being executed, and the orders it turns into.'},
   {id:'growth', icon:'🌱', label:'Growth', items:['campaigns','partners'], defaultOff:true,
    about:'Outbound marketing and the partners who refer. Off until the firm turns it on.'},
+  /* Webinars on the firm's website (webinars.js): open to administrators, to whoever holds
+     Manage webinars, to marketing (Campaigns view) and to the hosts of a webinar. */
+  {id:'webinars', icon:'🎥', label:'Webinars', items:['webinar'], gate: ()=>webinarSectionOpen(),
+   about:'Webinars published on the website: registrations linked to leads and clients, verified joins, attendance, Q&A and MIS.'},
   /* Team Members is administration of people, and people are administered
      in Setup › User & Access Management, beside the accounts they sign in
      with and the access those accounts carry. So the group is marked
