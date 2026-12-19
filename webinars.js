@@ -444,6 +444,7 @@ function install(deps) {
   }
   const htmlOf = (text) => '<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">' + esc(text).replace(/\n/g, '<br>')
     .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</div>';
+  function autoRetryable(kind, json) { return kind !== 'otp' && !(json && json.notConfigured); }
   function deliver(kind, w, r, subject, text, log) {
     const row = log || logRow({ provider: 'email', direction: 'out', eventType: kind, webinarId: w.id, registrationId: r.id, externalEventId: '' });
     row.status = 'Pending'; row.lastAttemptAt = now();
@@ -451,15 +452,22 @@ function install(deps) {
       try {
         sendMail({ to: r.email, subject, body: htmlOf(text), html: true, channel: 'external', source: 'Webinar ' + kind }, null, (status, json) => {
           const ok = status === 200 && json && json.ok !== false;
-          row.status = ok ? 'Synced' : (row.retryCount + 1 >= RETRY_LIMIT ? 'Needs Review' : 'Failed');
+          /* Not tried again by itself: a verification code (the person asks for
+             another, and each new one replaces the last — resending on its own
+             mailed a fresh code every few minutes), and any mail while the email
+             channel is not set up (every attempt would only fail the same way). */
+          const autoRetry = !ok && autoRetryable(kind, json);
+          row.status = ok ? 'Synced' : (!autoRetry || row.retryCount + 1 >= RETRY_LIMIT ? 'Needs Review' : 'Failed');
           row.lastError = ok ? '' : clean((json && json.message) || ('HTTP ' + status), 300);
           if (ok) row.syncedAt = now();
-          else row.nextRetryAt = new Date(Date.now() + Math.pow(2, row.retryCount) * 60000).toISOString();
+          else if (autoRetry) row.nextRetryAt = new Date(Date.now() + Math.pow(2, row.retryCount) * 60000).toISOString();
+          else row.nextRetryAt = null;
           save();
           resolve(ok);
         });
       } catch (e) {
-        row.status = 'Failed'; row.lastError = clean(e.message, 300); row.nextRetryAt = new Date(Date.now() + 60000).toISOString(); save(); resolve(false);
+        row.status = kind === 'otp' ? 'Needs Review' : 'Failed'; row.lastError = clean(e.message, 300);
+        row.nextRetryAt = kind === 'otp' ? null : new Date(Date.now() + 60000).toISOString(); save(); resolve(false);
       }
     });
   }
@@ -1215,7 +1223,7 @@ function install(deps) {
   }));
   /* Failed mail is tried again by itself, with a doubling wait, up to RETRY_LIMIT; then it waits for a person. */
   async function autoRetry() {
-    const due = db.logs.filter((l) => l.status === 'Failed' && l.provider === 'email' && l.retryCount < RETRY_LIMIT && (!l.nextRetryAt || new Date(l.nextRetryAt).getTime() <= Date.now()));
+    const due = db.logs.filter((l) => l.status === 'Failed' && l.provider === 'email' && l.eventType !== 'otp' && l.retryCount < RETRY_LIMIT && (!l.nextRetryAt || new Date(l.nextRetryAt).getTime() <= Date.now()));
     for (const l of due.slice(0, 20)) await retry(l, null);
     if (due.length) save();
   }

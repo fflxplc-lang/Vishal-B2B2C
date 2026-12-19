@@ -283,14 +283,18 @@ suite({mail: true}, async t => {
     return 'asked, answered "by the Freedom LifeX team (via BOSS)"; provider chat refused';
   });
 
-  await t.step('a failed email is logged, retried and synced — and sent once', async () => {
+  await t.step('a failed code is logged, not re-sent by itself, retried by hand and synced — and sent once', async () => {
     must(await A('PUT', '/api/connections/email', {enabled: false}), 'mail off');
     const before = t.mail.received.length;
     const r = must(await req('POST', '/api/public/webinars/' + ids.w + '/register', {json: {consent: true, consentVersion: ids.consentVersion, name: 'ZZ Ravi Retry', email: 'ravi.retry@zz.test', mobile: '9000000021'}}), 'register');
     if(r.mailSent) throw new Error('mail was sent with the connector off');
-    let logs = must(await A('GET', '/api/admin/webinar-logs?status=Failed'), 'logs').logs;
+    /* A verification code is not mailed again by itself (each new code would
+       replace the last, and an unset email channel used to send ~25 of them):
+       it waits for the person to ask again, or for a manual retry. */
+    let logs = must(await A('GET', '/api/admin/webinar-logs?webinarId=' + ids.w), 'logs').logs;
     const row = logs.find(l => l.registrationId === r.registrationId && l.eventType === 'otp');
-    if(!row || !row.nextRetryAt) throw new Error('no Failed log with a retry time');
+    if(!row) throw new Error('the failed code was not logged');
+    if(row.status !== 'Needs Review' || row.nextRetryAt) throw new Error('a failed code is queued to be re-sent by itself: ' + JSON.stringify(row));
     await t.page.goto(t.url('/api/health'));
     await t.useMail();
     await t.page.goto('about:blank');
@@ -300,7 +304,7 @@ suite({mail: true}, async t => {
     if(!/Already synced/.test(r2.message || '')) throw new Error('second retry ' + JSON.stringify(r2));
     const letters = t.mail.received.slice(before).filter(m => m.to.some(a => a.toLowerCase() === 'ravi.retry@zz.test'));
     if(letters.length !== 1) throw new Error(letters.length + ' letters to the retried address');
-    return 'Failed → retried → Synced, 1 letter';
+    return 'code not re-sent by itself → retried by hand → Synced, 1 letter';
   });
 
   await t.step('MIS: counts, rates, new vs existing and reconciliation agree', async () => {
