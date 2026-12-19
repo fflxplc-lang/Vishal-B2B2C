@@ -2,8 +2,8 @@
 
 Built from the spec *Freedom LifeX — BOSS Webinar Management v1.0*.
 
-Webinars are published on the Freedom LifeX website. Every registration is linked to a lead or client that
-already exists in BOSS, or creates a new lead. Each person verifies their email with a code. The join link is
+Webinars are published on the Freedom LifeX website. Every registration lands in PPS as a partner prospect (the default)
+or, for a webinar set to LMS, is linked to an existing lead or client or creates a new lead. Each person verifies their email with a code. The join link is
 personal and is checked by BOSS. Attendance is counted from the provider's join/leave events or an imported
 report. Q&A is run by BOSS. The MIS reconciles to the events.
 
@@ -59,7 +59,32 @@ The server checks every request. The menu only hides what would be refused anywa
 
 Times are entered in the webinar's own time zone and stored in UTC.
 
-## Registration → lead / client
+## Where registrations go: PPS or LMS
+
+Each webinar has a **Registrations go to** setting on its Setup tab.
+
+### PPS — partner prospects (the default)
+
+New webinars use this setting. Webinars made before the setting existed use it too.
+
+A registration becomes a prospect in **PPS · Partner Perspective System**, the same way a registration from the partner website does:
+
+- **Matching:** an existing PPS prospect with the same mobile, or else the same email, is the same person. Their registration is added to the record and nothing is overwritten. If they are still waiting for a session, this webinar becomes their session.
+- **New prospect:** otherwise BOSS creates one, with:
+  - source *Webinar / Event*;
+  - stage *Registered*;
+  - the RM chosen by the PPS region rule: South goes to one RM and everyone else to the other (PPS › Settings);
+  - a *PPS Follow-up* task for that RM.
+- **Session:** the webinar appears in PPS's own session list, so the prospect's *Webinar / Session* field names it. That entry is marked as run by Webinar Management and follows changes to the webinar's title and time.
+- **Emails:** PPS sends no acknowledgement and no reminders of its own for that session. Webinar Management sends the code, the join link and the reminders.
+- **Stage changes:** the webinar moves the prospect forward, and only while they are still waiting for the session:
+  - email verified → *Acknowledged*;
+  - reminder sent → *Session Reminders Sent*;
+  - joined, or attendance recorded → *Session Day*.
+  Once the webinar ends, the attendance (status, minutes, %) is written on the prospect. *Attended → Send payment link* stays the RM's step.
+- **Follow-ups:** follow-up tasks raised after the webinar are attached to the PPS prospect.
+
+### LMS — leads
 
 A registration is matched against existing records in this order:
 
@@ -74,7 +99,11 @@ A converted lead resolves to its client. If none match, BOSS creates a **new lea
 - The branch comes from the city.
 - The RM is the one in that branch with the fewest open leads. This is the same rule the website lead form uses.
 
-The record's owner is notified. There is no second prospect database.
+The record's owner is notified.
+
+### Registrations made before the PPS setting
+
+When BOSS starts, registrations of a PPS webinar that have no PPS prospect yet are sent to PPS, once. Switching a webinar from LMS to PPS sends its existing registrations straight away. A lead such a webinar already made in LMS is left in place, and the registration notes it as its *earlier link*.
 
 If the same email registers again for the same webinar, no second registration is made. If that registration is
 still unverified, a new code is sent.

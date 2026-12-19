@@ -262,7 +262,9 @@ function install(deps) {
   async function runReminders(now) {
     const config = storeValue('config', {}) || {};
     const s = pjSettings(config);
-    const webinars = storeList('partnerWebinars').filter((w) => w && !w.deletedAt && w.date);
+    /* A session that Webinar Management runs (webinars.js) sends its own code, join link and
+       reminders to its registrants, so PPS does not write to them a second time. */
+    const webinars = storeList('partnerWebinars').filter((w) => w && !w.deletedAt && w.date && w.managedBy !== 'webinars');
     if (!webinars.length) return { sent: 0, letters: 0 };
     const prospects = storeList('partnerProspects');
     const comms = [], patches = [];
@@ -755,7 +757,125 @@ function install(deps) {
     sendDoc(res, String(req.params.id || ''));
   });
 
-  return { tick, dueSlots, parseClock, isoWeek, DEFAULT_TEMPLATES, newFormToken: () => crypto.randomBytes(18).toString('base64url'),
+
+  /* ---------- Webinar Management → PPS (19-12-2026) ----------
+     A registration for a webinar run in Webinar Management (webinars.js) is a partner prospect:
+     it lands in PPS like a website registration does — one prospect per mobile (or email), the
+     RM by the PPS region rule, a PPS follow-up task — on the session the webinar is mirrored to
+     in PPS's own list. The webinar module sends the code, the join link and the reminders, so
+     PPS sends no acknowledgement and no reminders of its own for that session; its events move
+     the prospect's stage instead (verified, joined, attended). */
+  const AT_SESSION = ['registered', 'acknowledged', 'remindersSent', 'sessionDay'];
+  const digits10 = (v) => String(v || '').replace(/\D/g, '').slice(-10);
+  const lower = (v) => String(v || '').trim().toLowerCase();
+  function mirrorSession(w) {
+    const list = storeList('partnerWebinars');
+    const start = new Date(w.startsAt || Date.now()).getTime();
+    const ist = new Date(start + IST_OFFSET_MIN * 60000);
+    const fields = { title: String(w.title || 'Webinar'), date: istYmd(start),
+      time: fmtClock({ h: ist.getUTCHours(), m: ist.getUTCMinutes() }), bossWebinarId: w.id, managedBy: 'webinars' };
+    let m = list.find((x) => x && !x.deletedAt && x.bossWebinarId === w.id);
+    if (!m) {
+      m = Object.assign({ id: uid('WEB'), createdAt: new Date(nowMs()).toISOString(), createdBy: 'Webinar Management',
+        notes: 'Run in Webinar Management (' + w.id + '): registrations, the code, the personal join links, reminders and attendance are kept there.' }, fields);
+      list.push(m);
+      putList('partnerWebinars', list);
+    } else if (Object.keys(fields).some((k) => m[k] !== fields[k])) {
+      Object.assign(m, fields);
+      putList('partnerWebinars', list);
+    }
+    return m;
+  }
+  function webinarProspect(o) {
+    const at = new Date(nowMs()).toISOString();
+    const config = storeValue('config', {}) || {};
+    const w = o.webinar || {};
+    const session = mirrorSession(w);
+    const list = storeList('partnerProspects');
+    const mobile = digits10(o.mobile), email = lower(o.email);
+    const live = list.filter((p) => p && !p.deletedAt);
+    let r = (mobile && live.find((p) => digits10(p.mobile) === mobile)) || (email && live.find((p) => lower(p.email) === email)) || null;
+    const entry = { at, webinarId: w.id, title: w.title || '', registrationId: o.registrationId || '', source: o.source || '' };
+    if (r) {
+      // Already in PPS: the same prospect, with this registration added to what is known of them.
+      if (r.webinarRegistrations && r.webinarRegistrations.some((x) => x.registrationId && x.registrationId === entry.registrationId))
+        return { id: r.id, created: false, assignedTo: r.assignedTo || '', branch: r.branch || '', matchedOn: digits10(r.mobile) === mobile ? 'mobile' : 'email' };
+      r.webinarRegistrations = (r.webinarRegistrations || []).concat([entry]).slice(-20);
+      if (!r.email && email) r.email = String(o.email || '').trim();
+      if (!r.city && o.city) r.city = o.city;
+      // Still waiting for a session: this webinar is the one they are coming to.
+      if (!r.webinarId || AT_SESSION.includes(r.ppsStage || 'registered')) r.webinarId = session.id;
+      r.updatedAt = at;
+      putList('partnerProspects', list);
+      putList('auditLog', storeList('auditLog').concat([{ id: uid('AUD'), at, by: 'Webinar Management', module: 'PPS', recordId: r.id, action: 'Edit',
+        details: [{ field: 'webinar registration', oldValue: '', newValue: (w.title || 'Webinar') + ' (' + w.id + ', ' + (o.registrationId || '') + ')' }] }]));
+      writeToDisk();
+      return { id: r.id, created: false, assignedTo: r.assignedTo || '', branch: r.branch || '', matchedOn: digits10(r.mobile) === mobile ? 'mobile' : 'email' };
+    }
+    const parts = String(o.name || '').trim().split(/\s+/);
+    r = { id: uid('PPS'), createdAt: at, createdBy: 'Webinar Management',
+      firstName: parts[0] || '', lastName: parts.slice(1).join(' '), mobile, email: String(o.email || '').trim(), city: o.city || '', occupation: o.occupation || '',
+      commChannel: 'Email', source: 'Webinar: ' + (w.title || ''), ppsSource: 'Webinar / Event',
+      notes: 'Registered for the webinar "' + (w.title || '') + '" (' + w.id + ')' + (o.source ? ' from ' + o.source : '') + '. Registration ' + (o.registrationId || '') + '.',
+      ppsStage: 'registered', blueprintHistory: [{ state: 'registered', at, by: 'Webinar Management' }],
+      webinarId: session.id, webinarRegistrations: [entry] };
+    const mentor = String(o.referralCode || '').replace(/\s+/g, '').toUpperCase().slice(0, 40);
+    if (mentor) r.mentorCode = mentor;
+    const team = storeList('team').filter((t) => t && t.id && !t.deletedAt && !/inactive|left|disabled|deactivated/i.test(String(t.status || 'Active')));
+    const rr = regionRouting(config);
+    const south = isSouth(rr.places, o.city, o.state);
+    const rmName = south ? rr.southRm : rr.otherRm;
+    const key = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const rm = team.find((t) => key(t.name) === key(rmName));
+    if (rm) { r.assignedTo = rm.id; if (rm.branch) r.branch = rm.branch; }
+    r.region = south ? 'South' : 'Other';
+    list.push(r);
+    putList('partnerProspects', list);
+    const tasks = storeList('tasks');
+    const task = { id: uid('DST'), taskType: 'PPS Follow-up', assignTo: rm ? rm.id : '', assignedDate: istYmd(nowMs()), dueDate: istYmd(nowMs() + DAY),
+      urgencyLevel: 'High', overallStatus: 'Not Started', createdBy: 'Automation', createdAt: at, assignedBy: 'Automation',
+      sourceType: 'pps', sourceId: r.id, sourceModule: 'PPS',
+      description: 'Webinar registration: call ' + pjName(r) + ' (' + mobile + (r.city ? ', ' + r.city : '') + ') about "' + (w.title || 'the webinar') + '" on '
+        + fmtDate(session.date) + ' at ' + session.time + '. The code, the join link and the reminders are emailed by Webinar Management.' };
+    tasks.push(task);
+    putList('tasks', tasks);
+    putList('auditLog', storeList('auditLog').concat([{ id: uid('AUD'), at, by: 'Webinar Management', module: 'PPS', recordId: r.id, action: 'Create',
+      details: [{ field: 'name', oldValue: '', newValue: pjName(r) }, { field: 'webinar', oldValue: '', newValue: (w.title || '') + ' (' + w.id + ')' },
+        { field: 'RM', oldValue: '', newValue: rm ? rm.name + ' (' + r.region + ')' : rmName + ' — not found on the team' }, { field: 'DST', oldValue: '', newValue: task.id }] }]));
+    writeToDisk();
+    return { id: r.id, created: true, assignedTo: r.assignedTo || '', branch: r.branch || '', matchedOn: '' };
+  }
+  /* What happened at the webinar, on the prospect: verified → acknowledged; joined → session day;
+     the attendance once it is known. A stage only moves forward, and only while the prospect is
+     still waiting for the session — what an RM has done since is not undone. */
+  function webinarEvent(prospectId, ev) {
+    const list = storeList('partnerProspects');
+    const r = list.find((p) => p && p.id === prospectId && !p.deletedAt);
+    if (!r) return false;
+    const at = new Date(nowMs()).toISOString();
+    const stage = r.ppsStage || 'registered';
+    const order = AT_SESSION;
+    const move = (to, note) => {
+      if (order.indexOf(stage) < 0 || order.indexOf(to) <= order.indexOf(stage)) return;
+      r.ppsStage = to;
+      r.blueprintHistory = (r.blueprintHistory || []).concat([{ state: to, at, by: 'Webinar Management', note }]);
+    };
+    if (ev.type === 'verified') move('acknowledged', 'Email verified for "' + (ev.title || 'the webinar') + '"; the personal join link was emailed (Webinar Management).');
+    else if (ev.type === 'reminder') move('remindersSent', 'Webinar reminder emailed (Webinar Management).');
+    else if (ev.type === 'joined') move('sessionDay', 'Joined "' + (ev.title || 'the webinar') + '" with their personal link (Webinar Management).');
+    else if (ev.type === 'attendance') {
+      r.webinarAttendance = Object.assign({}, r.webinarAttendance, { [ev.webinarId]: { status: ev.status, minutes: ev.minutes, percentage: ev.percentage, at } });
+      if (ev.minutes > 0) move('sessionDay', 'Attended "' + (ev.title || 'the webinar') + '": ' + ev.minutes + ' min (' + ev.percentage + '%).');
+    } else return false;
+    r.updatedAt = at;
+    putList('partnerProspects', list);
+    writeToDisk();
+    return true;
+  }
+  const pps = { webinarProspect, webinarEvent, mirrorSession,
+    find: (id) => storeList('partnerProspects').find((p) => p && p.id === id && !p.deletedAt) || null };
+
+  return { pps, tick, dueSlots, parseClock, isoWeek, DEFAULT_TEMPLATES, newFormToken: () => crypto.randomBytes(18).toString('base64url'),
     docs: { store: storeDoc, meta: docMeta, send: sendDoc, types: DOC_TYPES, max: DOC_MAX }, letter, firmName };
 }
 

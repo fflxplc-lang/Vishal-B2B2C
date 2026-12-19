@@ -8503,7 +8503,7 @@ require('./lms-videos').install({ app, express, checkApiKey, signedInUser, store
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
 /* WEBINAR MANAGEMENT (12-12-2026): webinars.js — admin API, the website's public API,
    registration → lead / client, verification, secure join, attendance, Q&A, MIS. */
-require('./webinars').install({ app, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
+require('./webinars').install({ app, pps: partnerJourney.pps, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
   dataDir: path.dirname(DB_FILE), callerIp, leadBranch: websiteLeadBranch, leadRm: websiteLeadRm, leadId: websiteLeadId, ADDRESS_RE });
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();

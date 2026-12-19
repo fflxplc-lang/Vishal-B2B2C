@@ -155,7 +155,8 @@ function setupHtml(w, isNew){
     ${field('Title *', 'wbTitle', w.title, 'text', dis)}${field('Time zone', 'wbTz', w.timezone || (S.me.settings && S.me.settings.defaultTimezone) || 'Asia/Kolkata', 'text', dis)}
     ${field('Starts *', 'wbStart', l.startsAt, 'datetime-local', dis)}${field('Ends *', 'wbEnd', l.endsAt, 'datetime-local', dis)}
     ${field('Registration opens', 'wbRegOpen', l.regOpensAt, 'datetime-local', dis)}${field('Registration closes', 'wbRegClose', l.regClosesAt, 'datetime-local', dis)}
-    ${field('Capacity (0 = no limit)', 'wbCap', w.capacity || 0, 'number', dis + ' min="0"')}${field('Banner image (https://)', 'wbBanner', w.banner, 'text', dis)}</div>
+    ${field('Capacity (0 = no limit)', 'wbCap', w.capacity || 0, 'number', dis + ' min="0"')}${field('Banner image (https://)', 'wbBanner', w.banner, 'text', dis)}
+    <label class="wb-f">Registrations go to<select id="wbAudience" ${dis}><option value="pps" ${w.audience !== 'lms' ? 'selected' : ''}>PPS — partner prospects</option><option value="lms" ${w.audience === 'lms' ? 'selected' : ''}>LMS — leads (and existing clients)</option></select></label></div>
     ${area('Description', 'wbDesc', w.description, dis)}
     <div class="wb-f" style="font-size:12px;color:var(--muted,#6b7280)">Hosts — they run the session, see its registrations and answer its Q&amp;A
       <div class="wb-actions" style="margin-top:4px">${S.hosts.map(h => `<label style="font-size:13px;color:inherit"><input type="checkbox" class="wbHost" value="${e(h.id)}" ${hosts.indexOf(h.id) >= 0 ? 'checked' : ''} ${dis}> ${e(h.name)}</label>`).join('') || '—'}</div></div>
@@ -227,7 +228,7 @@ function regsHtml(w){
     ${r.hidden ? `<div class="wb-note">${r.hidden} registration(s) of leads or clients outside your access are not shown.</div>` : ''}
     <div class="wb-scroll"><table><thead><tr><th>Registration ID</th><th>Name</th><th>Email</th><th>Mobile</th><th>Linked to</th><th>Verification</th><th>Registered</th><th>Source</th><th>Status</th><th>Attendance</th><th></th></tr></thead><tbody>
     ${r.registrations.map(x => `<tr><td><a href="#" onclick="Webinars.participant('${e(x.id)}');return false">${e(x.id)}</a></td><td>${e(x.name)}</td><td>${e(x.email)}</td><td>${e(x.mobile)}</td>
-      <td>${x.clientId ? 'Client ' + e(x.clientId) : 'Lead ' + e(x.leadId)}${x.prospectCreated ? ' ' + badge('new', 'wb-b-draft') : x.matchedOn ? '<div class="wb-note">matched on ' + e(x.matchedOn) + '</div>' : ''}</td>
+      <td>${x.ppsId ? 'PPS ' + e(x.ppsId) : x.clientId ? 'Client ' + e(x.clientId) : 'Lead ' + e(x.leadId)}${x.prospectCreated ? ' ' + badge('new', 'wb-b-draft') : x.matchedOn ? '<div class="wb-note">matched on ' + e(x.matchedOn) + '</div>' : ''}</td>
       <td>${badge(x.verification, x.verification === 'Verified' ? 'wb-b-up' : 'wb-b-live')}</td><td>${e(when(x.registeredAt))}</td><td>${e(x.source)}</td><td>${e(x.status)}</td>
       <td>${x.attendance ? e(x.attendance.status) + (x.attendance.totalSeconds ? ' · ' + mins(x.attendance.totalSeconds) : '') : ''}</td>
       <td class="wb-actions">${w.canRun ? (x.status === 'Cancelled' ? `<button class="btn ghost sm" onclick="Webinars.regAct('${e(x.id)}','reinstate')">Reinstate</button>`
@@ -351,7 +352,7 @@ const W = {
     const isNew = S.sel === '';
     const speakers = lines('wbSpeakers').map(p => ({name: p[0], title: p[1] || '', bio: p[2] || ''}));
     const body = {title: val('wbTitle'), timezone: val('wbTz'), startsAt: val('wbStart'), endsAt: val('wbEnd'), regOpensAt: val('wbRegOpen'), regClosesAt: val('wbRegClose'),
-      capacity: Number(val('wbCap') || 0), banner: val('wbBanner'), description: val('wbDesc'), speakers,
+      capacity: Number(val('wbCap') || 0), audience: val('wbAudience') || 'pps', banner: val('wbBanner'), description: val('wbDesc'), speakers,
       hosts: Array.from(document.querySelectorAll('.wbHost:checked')).map(x => x.value)};
     if(isNew && !body.content) body.content = {speakers};
     if(!isNew) body.version = S.w.version;
@@ -414,9 +415,9 @@ const W = {
     const r = await call('GET', '/api/admin/webinar-registrations/' + encodeURIComponent(rid));
     if(!r.ok) return msg(r.message || 'Not found.', true);
     const g = r.registration, a = r.attendance, rec = r.record;
-    const openRec = rec ? `<a href="#" onclick="closeModal();navigate('${rec.type === 'Client' ? 'cms' : 'lms'}','${e(rec.id)}');return false">${e(rec.type)} ${e(rec.id)} — ${e(rec.name)}</a>` : '—';
+    const openRec = rec ? `<a href="#" onclick="closeModal();navigate('${rec.type === 'Client' ? 'cms' : rec.type === 'PPS prospect' ? 'pps' : 'lms'}','${e(rec.id)}');return false">${e(rec.type)} ${e(rec.id)} — ${e(rec.name)}</a>` : '—';
     const html = `<div class="wb"><div class="wb-grid"><div><b>${e(g.name)}</b><div class="wb-note">${e(g.email)} · ${e(g.mobile)}${g.city ? ' · ' + e(g.city) : ''}</div></div>
-      <div>BOSS record: ${openRec}${rec ? `<div class="wb-note">Owner ${e(rec.owner || '—')} · ${e(rec.branch || '—')}${g.prospectCreated ? ' · lead created by this registration' : ' · matched on ' + e(g.matchedOn)}</div>` : ''}</div>
+      <div>BOSS record: ${openRec}${rec ? `<div class="wb-note">Owner ${e(rec.owner || '—')} · ${e(rec.branch || '—')}${rec.stage ? ' · PPS stage ' + e(rec.stage) : ''}${g.prospectCreated ? ' · ' + (g.ppsId ? 'PPS prospect' : 'lead') + ' created by this registration' : ' · matched on ' + e(g.matchedOn)}</div>` : ''}</div>
       <div>Webinar: <b>${e(r.webinar.title)}</b><div class="wb-note">${e(g.id)} · ${e(g.status)} · ${e(g.verification)}${g.verifiedAt ? ' ' + e(when(g.verifiedAt)) : ''} · consent v${e(g.consentVersion)} at ${e(when(g.consentAt))}</div></div>
       <div>Attendance: <b>${e(a.status)}</b><div class="wb-note">${mins(a.totalSeconds)} · ${a.percentage}% · ${a.rejoinCount} re-entries · ${e(a.syncStatus)}</div></div></div>
       <div class="section-title">Registration and verification events</div><table><tbody>${r.history.map(h => `<tr><td>${e(when(h.at))}</td><td>${e(h.event)}</td><td>${e(h.detail || '')}</td></tr>`).join('')}</tbody></table>
@@ -496,8 +497,8 @@ const W = {
     if(!r.ok) return msg(r.message, true);
     S.secret = r.webhookSecret; S.me.webhookSet = true; paint();
   },
-  exportRegs(){ const r = S.regs; if(!r || !r.ok) return; xl('Registrations', ['Registration ID', 'Webinar ID', 'Name', 'Email', 'Mobile', 'Lead ID', 'Client ID', 'New lead', 'Verification', 'Registered', 'Source', 'Status', 'Attendance', 'Minutes'],
-    r.registrations.map(x => [x.id, x.webinarId, x.name, x.email, x.mobile, x.leadId, x.clientId, x.prospectCreated ? 'Yes' : 'No', x.verification, x.registeredAt, x.source, x.status,
+  exportRegs(){ const r = S.regs; if(!r || !r.ok) return; xl('Registrations', ['Registration ID', 'Webinar ID', 'Name', 'Email', 'Mobile', 'PPS ID', 'Lead ID', 'Client ID', 'New record', 'Verification', 'Registered', 'Source', 'Status', 'Attendance', 'Minutes'],
+    r.registrations.map(x => [x.id, x.webinarId, x.name, x.email, x.mobile, x.ppsId, x.leadId, x.clientId, x.prospectCreated ? 'Yes' : 'No', x.verification, x.registeredAt, x.source, x.status,
       x.attendance ? x.attendance.status : '', x.attendance ? Math.round(x.attendance.totalSeconds / 6) / 10 : ''])); },
   exportAtt(){ const a = S.att; if(!a || !a.ok) return; xl('Attendance', ['Registration ID', 'Name', 'Email', 'Verification', 'First join', 'Last leave', 'Re-entries', 'Minutes', 'Attendance %', 'Status', 'Sync status'],
     a.rows.map(r => [r.registrationId, r.name, r.email, r.verification, r.firstJoinAt || '', r.lastLeaveAt || '', r.rejoinCount, Math.round(r.totalSeconds / 6) / 10, r.percentage, r.status, r.syncStatus])); },
@@ -506,8 +507,8 @@ const W = {
     const brk = (name, o) => ({name, cols: ['Group', 'Registered', 'Verified', 'Attended', 'Minutes'], rows: Object.entries(o).map(([k, v]) => [k, v.registrations, v.verified, v.attended, Math.round(v.seconds / 60)])});
     aiDownload(xlsxBuild([{name: 'Summary', cols: ['Measure', 'Value'], rows: [['Webinar', m.title], ['Webinar ID', m.webinarId], ['Registrations', m.registrations], ['Cancelled', m.cancelled], ['Verified', m.verified],
       ['Unverified', m.unverified], ['Attended', m.attended], ['Absent', m.absent], ['Verification rate %', m.verificationRate], ['Attendance rate %', m.attendanceRate], ['Average minutes', m.averageMinutes], ['Average attendance %', m.averagePercent]]},
-      {name: 'Participants', cols: ['Registration ID', 'Name', 'Email', 'Mobile', 'Source', 'Branch', 'Linked', 'Lead ID', 'Client ID', 'Verification', 'Registered', 'Status', 'Minutes', '%', 'Re-entries', 'First join', 'Last leave', 'Sync'],
-        rows: m.rows.map(r => [r.registrationId, r.name, r.email, r.mobile, r.source, r.branch, r.link, r.leadId, r.clientId, r.verification, r.registeredAt, r.status, r.minutes, r.percentage, r.rejoins, r.firstJoinAt || '', r.lastLeaveAt || '', r.syncStatus])},
+      {name: 'Participants', cols: ['Registration ID', 'Name', 'Email', 'Mobile', 'Source', 'Branch', 'Linked', 'PPS ID', 'Lead ID', 'Client ID', 'Verification', 'Registered', 'Status', 'Minutes', '%', 'Re-entries', 'First join', 'Last leave', 'Sync'],
+        rows: m.rows.map(r => [r.registrationId, r.name, r.email, r.mobile, r.source, r.branch, r.link, r.ppsId, r.leadId, r.clientId, r.verification, r.registeredAt, r.status, r.minutes, r.percentage, r.rejoins, r.firstJoinAt || '', r.lastLeaveAt || '', r.syncStatus])},
       brk('By source', m.bySource), brk('By branch', m.byBranch), brk('New vs existing', m.byLink)]), 'Webinar-MIS-' + m.webinarId + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   },
   exportAll(){ const m = S.allMis; if(!m || !m.ok) return; xl('Webinar MIS', ['Webinar ID', 'Title', 'Starts', 'Registered', 'Verified', 'Verification %', 'Attended', 'Absent', 'Attendance %', 'Average minutes', 'Average %'],

@@ -120,7 +120,7 @@ suite({mail: true}, async t => {
 
   await t.step('create, publish, website content: only published content is public, a change shows, consent is versioned', async () => {
     let w = must(await A('POST', '/api/admin/webinars', {title: 'ZZ Retirement Planning Live', description: 'Planning a retirement that lasts.',
-      startsAt: iso(start), endsAt: iso(start + mins(60)), timezone: 'Asia/Kolkata', hosts: ['ZHO'],
+      startsAt: iso(start), endsAt: iso(start + mins(60)), timezone: 'Asia/Kolkata', hosts: ['ZHO'], audience: 'lms',
       integration: {roomId: 'zz-room-1', roomUrl: 'https://webinar.gg/room/zz-room-1', youtubeVideoId: 'https://youtu.be/zzVideo123'}}), 'create').webinar;
     if(!/^WBN-\d{4}-\d{4}$/.test(w.id) || w.status !== 'Draft') throw new Error('created ' + w.id + ' ' + w.status);
     ids.w = w.id; ids.slug = w.slug;

@@ -175,7 +175,7 @@ function attendanceStatus(a, rules, ended, verified) {
 
 function install(deps) {
   const { app, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail, dataDir, callerIp,
-    leadBranch, leadRm, leadId, ADDRESS_RE } = deps;
+    leadBranch, leadRm, leadId, ADDRESS_RE, pps } = deps;
   const FILE = process.env.CRM_WEBINAR_FILE || path.join(dataDir, 'webinars.json');
   const blank = () => ({ webinars: [], registrations: [], events: [], messages: [], access: [], logs: [], audit: [], seq: {}, settings: {},
     secret: crypto.randomBytes(32).toString('hex') });
@@ -230,7 +230,7 @@ function install(deps) {
     let seen = null;
     if (x.p && access.restricted(x.p)) { try { seen = access.reach(x.p); } catch (e) { seen = new Set(); } }
     const hosted = new Set(db.webinars.filter((w) => hostOf(w, x)).map((w) => w.id));
-    return (r) => hosted.has(r.webinarId) || !seen || seen.has(r.leadId) || seen.has(r.clientId);
+    return (r) => hosted.has(r.webinarId) || !seen || seen.has(r.leadId) || seen.has(r.clientId) || (r.ppsId && seen.has(r.ppsId));
   }
   const guard = (req, res, fn) => {
     const x = who(req);
@@ -296,7 +296,7 @@ function install(deps) {
         capabilities: CAPS.reduce((o, k) => { o[k] = 'unconfirmed'; return o; }, {}), notes: '' },
       reminders: (cfg().reminders || DEFAULT_REMINDERS()).map((r) => Object.assign({}, r)),
       attendanceRules: { measure: 'scheduled', attendedMinPercent: null, partialMinPercent: null },
-      qa: { mode: 'boss', open: true },
+      qa: { mode: 'boss', open: true }, audience: 'pps',
       createdBy: x.id, createdByName: x.name, createdAt: at, updatedAt: at, updatedBy: x.id, version: 1 };
   }
   const isUrl = (u) => !u || /^https:\/\/[^\s<>"']+$/i.test(u) || /^\/[^\s<>"']*$/.test(u);
@@ -306,6 +306,7 @@ function install(deps) {
     const wrong = [];
     const n = JSON.parse(JSON.stringify(w));
     if (b.title !== undefined) n.title = line(b.title, 160);
+    if (b.audience !== undefined) { if (['pps', 'lms'].indexOf(b.audience) < 0) wrong.push('Registrations go to PPS or to LMS.'); else n.audience = b.audience; }
     if (b.description !== undefined) n.description = clean(b.description, 5000);
     if (b.timezone !== undefined) { const tz = line(b.timezone, 60) || 'Asia/Kolkata'; if (!validZone(tz)) wrong.push('"' + tz + '" is not a time zone.'); else n.timezone = tz; }
     const time = (k, v) => {
@@ -429,7 +430,7 @@ function install(deps) {
     const w = byId(r.webinarId) || {};
     const a = w.id ? attendanceOf(w, r) : null;
     return { id: r.id, webinarId: r.webinarId, webinarTitle: w.title || '', name: r.name, email: r.email, mobile: r.mobile, city: r.city || '', company: r.company || '',
-      profession: r.profession || '', source: r.source, linkType: r.linkType, leadId: r.leadId || '', clientId: r.clientId || '', prospectCreated: !!r.prospectCreated,
+      profession: r.profession || '', source: r.source, linkType: r.linkType, leadId: r.leadId || '', clientId: r.clientId || '', ppsId: r.ppsId || '', prospectCreated: !!r.prospectCreated,
       matchedOn: r.matchedOn || '', verification: r.verification, verifiedAt: r.verifiedAt || null, status: r.status, registeredAt: r.registeredAt,
       consentAt: r.consent ? r.consent.at : null, consentVersion: r.consent ? r.consent.version : null, branch: r.branch || '', owner: r.owner || '',
       followUpTaskId: r.followUpTaskId || '', attendance: a ? { status: a.status, totalSeconds: a.totalSeconds, percentage: a.percentage, rejoinCount: a.rejoinCount,
@@ -506,7 +507,15 @@ function install(deps) {
   }
 
   /* ---- linking to the firm's records --------------------------------------------------- */
-  function linkPerson(b, w) {
+  /* Where a webinar's registrations go: PPS (partner prospects) unless the webinar says LMS.
+     A webinar from before the choice is PPS: the firm's webinars are its partner sessions. */
+  const audienceOf = (w) => (pps && w.audience !== 'lms' ? 'pps' : 'lms');
+  function linkPerson(b, w, regId) {
+    if (audienceOf(w) === 'pps') {
+      const p = pps.webinarProspect({ name: b.name, email: b.email, mobile: b.mobile, city: b.city, state: b.state, occupation: b.profession || b.occupation,
+        referralCode: b.referralCode || b.ref, source: b.source, registrationId: regId, webinar: { id: w.id, title: w.title, startsAt: w.startsAt } });
+      return { linkType: 'pps', ppsId: p.id, leadId: '', clientId: '', matchedOn: p.matchedOn, owner: p.assignedTo, branch: p.branch, created: p.created };
+    }
     const email = normEmail(b.email), mobile = normMobile(b.mobile);
     const live = (l) => l && l.id && !l.deletedAt;
     const recent = (a, z) => String(z.updatedAt || z.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
@@ -542,6 +551,49 @@ function install(deps) {
     mainAudit('LMS', lead.id, 'Create', 'Webinar registration', w.id);
     return { linkType: 'lead', leadId: lead.id, clientId: '', matchedOn: '', owner: lead.assignedTo || '', branch, created: true };
   }
+
+  const linkLine = (l) => l.linkType === 'pps' ? (l.created ? 'New PPS prospect ' + l.ppsId : 'Linked to PPS prospect ' + l.ppsId + ' by ' + l.matchedOn)
+    : l.created ? 'New lead ' + l.leadId : 'Linked to ' + (l.clientId || l.leadId) + ' by ' + l.matchedOn;
+  /* What happened at the webinar, on the PPS prospect (partner-journey.js moves its stage). */
+  function toPps(r, ev) {
+    if (!pps || !r || !r.ppsId) return;
+    try { pps.webinarEvent(r.ppsId, ev); } catch (e) { console.error('[webinars] PPS update:', e.message); }
+  }
+  function ppsAttendance(w) {
+    if (!pps || !ended(w)) return;
+    activeRegs(w.id).filter((r) => r.ppsId && r.verification === 'Verified').forEach((r) => {
+      const a = attendanceOf(w, r);
+      const key = a.status + '|' + a.totalSeconds;
+      if (r.ppsAttendanceSent === key) return;
+      toPps(r, { type: 'attendance', webinarId: w.id, title: w.title, status: a.status, minutes: Math.round(a.totalSeconds / 6) / 10, percentage: a.percentage });
+      r.ppsAttendanceSent = key;
+    });
+    save();
+  }
+
+  /* Registrations made before they went to PPS (19-12-2026): each one of a PPS webinar is given
+     its PPS prospect now, once, and the prospect is brought up to what has already happened.
+     A lead the webinar made in LMS earlier is left where it is; the registration notes it. */
+  function backfillPps() {
+    if (!pps) return 0;
+    let n = 0;
+    db.registrations.filter((r) => !r.ppsId && r.status !== 'Cancelled').forEach((r) => {
+      const w = byId(r.webinarId);
+      if (!w || audienceOf(w) !== 'pps') return;
+      try {
+        const link = linkPerson({ name: r.name, email: r.email, mobile: r.mobile, city: r.city, profession: r.profession, source: r.source }, w, r.id);
+        if (r.linkType !== 'pps' && (r.leadId || r.clientId)) r.earlierLink = { linkType: r.linkType, leadId: r.leadId || '', clientId: r.clientId || '' };
+        Object.assign(r, { linkType: 'pps', ppsId: link.ppsId, matchedOn: link.matchedOn, prospectCreated: link.created, owner: link.owner || r.owner, branch: link.branch || r.branch });
+        r.history = (r.history || []).concat([{ at: now(), event: 'Sent to PPS', detail: linkLine(link) }]).slice(-100);
+        if (r.verification === 'Verified') toPps(r, { type: 'verified', title: w.title });
+        if ((r.history || []).some((h) => h.event === 'Join granted')) { r.ppsJoinedSent = now(); toPps(r, { type: 'joined', title: w.title }); }
+        n++;
+      } catch (e) { console.error('[webinars] PPS backfill ' + r.id + ':', e.message); }
+    });
+    if (n) { db.webinars.filter((w) => audienceOf(w) === 'pps').forEach((w) => ppsAttendance(w)); audit(null, 'Registrations sent to PPS', 'system', '', n + ' registration(s)'); save(); }
+    return n;
+  }
+  setImmediate(() => { try { const n = backfillPps(); if (n) console.log('[webinars] ' + n + ' earlier registration(s) sent to PPS'); } catch (e) { console.error('[webinars] PPS backfill:', e.message); } });
 
   /* ---- public: the website -------------------------------------------------------------- */
   const ORIGINS = String(process.env.WEBINAR_SITE_ORIGINS || process.env.WEBSITE_LEAD_ORIGINS || '').split(/[\s,]+/).map((s) => s.replace(/\/+$/, '')).filter(Boolean);
@@ -627,18 +679,20 @@ function install(deps) {
         message: mine.verification === 'Verified' ? 'You are already registered. Your join link was sent by email.' : 'You are already registered. We have sent you a new verification code.' });
     }
     if (w.capacity && activeRegs(w.id).length >= w.capacity) return res.status(409).json({ ok: false, message: 'This webinar is full.' });
-    const link = linkPerson(b, w);
-    const r = { id: rid('WRG', 6), webinarId: w.id, name, email, emailNorm: email, mobile, mobileNorm: mobile, city: line(b.city, 60), company: line(b.company, 120),
+    const regId = rid('WRG', 6);
+    const link = linkPerson(b, w, regId);
+    const r = { id: regId, webinarId: w.id, name, email, emailNorm: email, mobile, mobileNorm: mobile, city: line(b.city, 60), company: line(b.company, 120),
       profession: line(b.profession, 60), source: line(b.source, 60) || 'Website', utm: b.utm && typeof b.utm === 'object'
         ? Object.fromEntries(Object.entries(b.utm).slice(0, 6).map(([k, v]) => [line(k, 30), line(v, 120)])) : null,
       submitted: { name: line(b.name, 80), email: line(b.email, 160), mobile: line(b.mobile, 30), city: line(b.city, 60), company: line(b.company, 120), profession: line(b.profession, 60) },
-      linkType: link.linkType, leadId: link.leadId, clientId: link.clientId, matchedOn: link.matchedOn, prospectCreated: link.created, owner: link.owner, branch: link.branch,
+      linkType: link.linkType, leadId: link.leadId, clientId: link.clientId, ppsId: link.ppsId || '', matchedOn: link.matchedOn, prospectCreated: link.created, owner: link.owner, branch: link.branch,
       consent: { at: now(), version: w.content.consentVersion, textHash: sha(w.content.consentText).slice(0, 16) },
-      status: 'Registered', verification: 'Pending', registeredAt: now(), history: [{ at: now(), event: 'Registered', detail: link.created ? 'New lead ' + link.leadId : 'Linked to ' + (link.clientId || link.leadId) + ' by ' + link.matchedOn }] };
+      status: 'Registered', verification: 'Pending', registeredAt: now(), history: [{ at: now(), event: 'Registered', detail: linkLine(link) }] };
     db.registrations.push(r);
-    audit(null, 'Registration created', 'registration', r.id, w.id + ' · ' + (link.created ? 'new lead ' + link.leadId : 'linked ' + (link.clientId || link.leadId)));
-    if (link.owner) notify(link.owner, 'Webinar registration: ' + name, (link.created ? 'New lead from' : 'Your ' + link.linkType + ' registered for') + ' "' + w.title + '" · ' + showTime(w.startsAt, w.timezone),
-      link.linkType === 'client' ? 'cms' : 'lms', link.clientId || link.leadId);
+    audit(null, 'Registration created', 'registration', r.id, w.id + ' · ' + linkLine(link));
+    if (link.owner) notify(link.owner, 'Webinar registration: ' + name, (link.created ? (link.linkType === 'pps' ? 'New PPS prospect from' : 'New lead from')
+      : 'Your ' + (link.linkType === 'pps' ? 'PPS prospect' : link.linkType) + ' registered for') + ' "' + w.title + '" · ' + showTime(w.startsAt, w.timezone),
+      link.linkType === 'client' ? 'cms' : link.linkType === 'pps' ? 'pps' : 'lms', link.ppsId || link.clientId || link.leadId);
     writeToDisk();
     const sent = await sendOtp(w, r, base);
     res.json({ ok: true, registrationId: r.id, verification: 'otp_sent', mailSent: sent,
@@ -678,6 +732,7 @@ function install(deps) {
     r.verification = 'Verified'; r.verifiedAt = now(); r.verifiedBy = code ? 'code' : 'link'; delete r.otp;
     r.history = (r.history || []).concat([{ at: now(), event: 'Email verified', detail: 'by ' + r.verifiedBy }]).slice(-100);
     audit(null, 'Email verified', 'registration', r.id, 'by ' + r.verifiedBy);
+    toPps(r, { type: 'verified', title: w.title });
     const sent = await sendConfirmation(w, r, bossBase(req));
     res.json({ ok: true, verification: 'verified', mailSent: sent, message: 'Your email is verified. Your personal join link has been emailed to you.' });
   });
@@ -716,6 +771,7 @@ function install(deps) {
     db.access.push({ id: rid('WAC'), at: now(), webinarId: wid || '', registrationId: line(regId, 40), ok: !!result.ok, reason: result.ok ? 'granted' : result.reason,
       ipHash: sha(db.secret + '|ip|' + callerIp(req)).slice(0, 12) });
     if (result.r) result.r.history = (result.r.history || []).concat([{ at: now(), event: result.ok ? 'Join granted' : 'Join refused', detail: result.ok ? '' : result.reason }]).slice(-100);
+    if (result.ok && result.r && !result.r.ppsJoinedSent) { result.r.ppsJoinedSent = now(); toPps(result.r, { type: 'joined', title: result.w && result.w.title }); }
     trim(); save();
   }
   function joinPayload(w, r) {
@@ -836,16 +892,18 @@ function install(deps) {
     if (!sig || !eqSafe(sig, want)) { log('Failed', 'signature did not verify'); return res.status(401).json({ ok: false, message: 'Bad signature.' }); }
     const evs = normaliseEvents(req.body || {});
     let kept = 0, dup = 0, review = 0; const errors = [];
+    const touched = new Set();
     evs.forEach((e) => {
       const w = (e.webinarId && byId(e.webinarId)) || (e.roomId && db.webinars.find((x) => x.integration.roomId && x.integration.roomId === e.roomId));
       if (!w) { errors.push((e.id || '?') + ': no webinar'); log('Needs Review', 'no webinar for room/webinar ' + (e.roomId || e.webinarId || '—'), { externalEventId: e.id, payloadRef: { type: e.type, at: e.at } }); return; }
       const r = ingest(w, e, 'webhook');
       if (r.duplicate) { dup++; log('Synced', '', { externalEventId: e.id, webinarId: w.id, eventType: 'webhook.' + e.type, note: 'duplicate delivery ignored' }); return; }
       if (r.error) { errors.push((e.id || '?') + ': ' + r.error); log('Failed', r.error, { externalEventId: e.id, webinarId: w.id, eventType: 'webhook.' + e.type }); return; }
-      kept++;
+      kept++; touched.add(w);
       if (r.review) { review++; log('Needs Review', r.problem, { externalEventId: e.id, webinarId: w.id, eventType: 'webhook.' + e.type }); }
       else log('Synced', '', { externalEventId: e.id, webinarId: w.id, eventType: 'webhook.' + e.type });
     });
+    touched.forEach((w) => ppsAttendance(w));
     save();
     res.json({ ok: true, kept, duplicates: dup, needsReview: review, errors });
   });
@@ -890,13 +948,17 @@ function install(deps) {
     if (w.status === 'Published' && publishProblems(next).length) wrong.push('A published webinar must keep ' + publishProblems(next).join(', ') + '.');
     if (wrong.length) return res.status(400).json({ ok: false, message: wrong.join(' ') });
     const before = {}, after = {};
-    ['title', 'startsAt', 'endsAt', 'timezone', 'capacity', 'regOpensAt', 'regClosesAt', 'hosts'].forEach((k) => { if (JSON.stringify(w[k]) !== JSON.stringify(next[k])) { before[k] = w[k]; after[k] = next[k]; } });
+    ['title', 'startsAt', 'endsAt', 'timezone', 'capacity', 'regOpensAt', 'regClosesAt', 'hosts', 'audience'].forEach((k) => { if (JSON.stringify(w[k]) !== JSON.stringify(next[k])) { before[k] = w[k]; after[k] = next[k]; } });
     ['content', 'integration', 'reminders', 'attendanceRules', 'qa'].forEach((k) => { if (JSON.stringify(w[k]) !== JSON.stringify(next[k])) { before[k] = '(changed)'; after[k] = '(changed)'; } });
     if (next.title !== w.title && w.status === 'Draft') next.slug = slugOf(next.title, w.id);
     next.version = w.version + 1; next.updatedAt = now(); next.updatedBy = x.id;
     Object.assign(w, next);
     audit(x, 'Webinar updated', 'webinar', w.id, Object.keys(after).join(', '), before, after);
-    res.json({ ok: true, webinar: adminView(w, x) });
+    // Turned to PPS: the registrations it already has go there too. Moved or renamed: PPS's copy of the session follows.
+    let sentToPps = 0;
+    if ('audience' in after && audienceOf(w) === 'pps') sentToPps = backfillPps();
+    else if (pps && audienceOf(w) === 'pps' && ('title' in after || 'startsAt' in after) && regsOf(w.id).some((r) => r.ppsId)) pps.mirrorSession(w);
+    res.json({ ok: true, webinar: adminView(w, x), sentToPps });
   }));
   function setStatus(req, res, fn) {
     guard(req, res, (x) => {
@@ -929,6 +991,7 @@ function install(deps) {
     if (w.status === 'Cancelled') return 'A cancelled webinar cannot be ended.';
     w.status = 'Ended'; w.endedAt = now(); if (w.sessionState !== 'Ended') { w.sessionState = 'Ended'; w.actualEnd = w.actualEnd || now(); }
     audit(x, 'Ended', 'webinar', w.id, '');
+    setImmediate(() => ppsAttendance(w));
   }));
   /* The session's state, by a host or an administrator (the authorised manual control). */
   app.post('/api/admin/webinars/:id/session', checkApiKey, (req, res) => guard(req, res, (x) => {
@@ -966,15 +1029,17 @@ function install(deps) {
     const w = r && byId(r.webinarId);
     if (!r || !w || !canSeeWebinar(w, x) || !regFilter(x)(r)) return res.status(404).json({ ok: false, message: 'No such registration.' });
     // The person's other registrations, by the same lead / client or address.
-    const others = db.registrations.filter((y) => y.id !== r.id && ((r.leadId && y.leadId === r.leadId) || (r.clientId && y.clientId === r.clientId) || y.emailNorm === r.emailNorm))
+    const others = db.registrations.filter((y) => y.id !== r.id && ((r.ppsId && y.ppsId === r.ppsId) || (r.leadId && y.leadId === r.leadId) || (r.clientId && y.clientId === r.clientId) || y.emailNorm === r.emailNorm))
       .filter(regFilter(x)).map((y) => regView(y, x));
     const a = attendanceOf(w, r);
     const tasks = storeList('tasks').filter((t) => t && !t.deletedAt && t.webinarRegistrationId === r.id)
       .map((t) => ({ id: t.id, status: t.overallStatus, assignTo: t.assignTo, dueDate: t.dueDate, description: t.description }));
     const lead = r.leadId ? storeList('leads').find((l) => l.id === r.leadId) : null;
     const client = r.clientId ? storeList('clients').find((c) => c.id === r.clientId) : null;
+    const prospect = r.ppsId && pps ? pps.find(r.ppsId) : null;
     res.json({ ok: true, registration: regView(r, x), webinar: { id: w.id, title: w.title, startsAt: w.startsAt, timezone: w.timezone },
-      record: client ? { type: 'Client', id: client.id, name: client.cmsName || client.name || '', owner: client.rmName || '', branch: client.branch || '' }
+      record: prospect ? { type: 'PPS prospect', id: prospect.id, name: [prospect.firstName, prospect.lastName].filter(Boolean).join(' '), owner: prospect.assignedTo || '', branch: prospect.branch || '', stage: prospect.ppsStage || 'registered' }
+        : client ? { type: 'Client', id: client.id, name: client.cmsName || client.name || '', owner: client.rmName || '', branch: client.branch || '' }
         : lead ? { type: 'Lead', id: lead.id, name: lead.name || [lead.firstName, lead.lastName].filter(Boolean).join(' '), owner: lead.assignedTo || '', branch: lead.branch || '', source: lead.source || '' } : null,
       history: (r.history || []).slice().reverse(), attendance: a, events: eventsOf(w.id, r.id), access: db.access.filter((y) => y.registrationId === r.id).slice(-50).reverse(),
       followUps: tasks, otherRegistrations: others, submitted: r.submitted || null, utm: r.utm || null });
@@ -1045,6 +1110,7 @@ function install(deps) {
       status: batch.needsReview ? 'Needs Review' : batch.rejected.length ? 'Failed' : 'Synced', syncedAt: now(),
       lastError: batch.rejected.length ? batch.rejected.length + ' row(s) rejected' : batch.needsReview ? batch.needsReview + ' row(s) not matched to a registration' : '', batch });
     audit(x, 'Attendance imported', 'webinar', w.id, (batch.file || 'report') + ': ' + batch.kept + ' kept, ' + batch.duplicates + ' duplicates, ' + batch.needsReview + ' to review, ' + batch.rejected.length + ' rejected');
+    ppsAttendance(w);
     res.json({ ok: true, batch });
   }));
   /* One event entered by a host from the provider's screen (no API, no report). */
@@ -1072,6 +1138,7 @@ function install(deps) {
     if (!r) return res.status(400).json({ ok: false, message: 'Choose a registration of this webinar.' });
     e.registrationId = r.id; e.matchedBy = 'by hand (' + x.name + ')'; e.status = 'ok'; e.problem = '';
     audit(x, 'Event matched by hand', 'event', e.id, r.id);
+    const ew = byId(e.webinarId); if (ew) ppsAttendance(ew);
     res.json({ ok: true });
   }));
 
@@ -1127,11 +1194,12 @@ function install(deps) {
       totalSeconds: evSeconds, averageMinutes: joined.length ? Math.round(evSeconds / joined.length / 60 * 10) / 10 : 0,
       averagePercent: joined.length ? Math.round(joined.reduce((s, y) => s + y.a.percentage, 0) / joined.length * 10) / 10 : 0,
       status: statusCount, bySource: group((y) => y.r.source), byBranch: group((y) => y.r.branch),
-      byLink: group((y) => y.r.linkType === 'client' ? 'Existing client' : y.r.prospectCreated ? 'New lead' : 'Existing lead'),
+      byLink: group((y) => y.r.linkType === 'pps' ? (y.r.prospectCreated ? 'New PPS prospect' : 'Existing PPS prospect')
+        : y.r.linkType === 'client' ? 'Existing client' : y.r.prospectCreated ? 'New lead' : 'Existing lead'),
       reconciliation: { attendanceEvents: eventsOf(w.id).filter((e) => e.status === 'ok').length, unmatchedEvents: eventsOf(w.id).filter((e) => e.status === 'needs_review').length,
         secondsFromEvents: evSeconds, secondsInRecords: rows.reduce((s, y) => s + y.a.totalSeconds, 0) },
       rows: rows.map((y) => ({ registrationId: y.r.id, name: y.r.name, email: y.r.email, mobile: y.r.mobile, source: y.r.source, branch: y.r.branch, link: y.r.linkType,
-        leadId: y.r.leadId, clientId: y.r.clientId, verification: y.r.verification, registeredAt: y.r.registeredAt, status: y.a.status, minutes: Math.round(y.a.totalSeconds / 6) / 10,
+        leadId: y.r.leadId, clientId: y.r.clientId, ppsId: y.r.ppsId || '', verification: y.r.verification, registeredAt: y.r.registeredAt, status: y.a.status, minutes: Math.round(y.a.totalSeconds / 6) / 10,
         percentage: y.a.percentage, rejoins: y.a.rejoinCount, firstJoinAt: y.a.firstJoinAt, lastLeaveAt: y.a.lastLeaveAt, syncStatus: y.a.syncStatus })) };
   }
   app.get('/api/admin/webinars/:id/mis', checkApiKey, (req, res) => guard(req, res, (x) => {
@@ -1165,12 +1233,13 @@ function install(deps) {
       if (!assignee) { skipped.push(r.id); return; }
       const t = { id: 'DST-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4), taskType: 'Webinar Follow-up',
         leadId: r.linkType === 'lead' ? r.leadId : undefined, clientId: r.linkType === 'client' ? r.clientId : undefined, assignTo: assignee,
+        sourceType: r.ppsId ? 'pps' : undefined, sourceId: r.ppsId || undefined, sourceModule: r.ppsId ? 'PPS' : undefined,
         assignedDate: now().slice(0, 10), dueDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10), urgencyLevel: came ? 'High' : 'Medium', overallStatus: 'Not Started',
         description: (came ? 'Attended' : 'Registered but did not attend') + ' the webinar "' + w.title + '" (' + w.id + ')'
           + (came ? ': ' + Math.round(a.totalSeconds / 60) + ' minutes, ' + a.percentage + '% of the session.' : '. Share the recording and ask what they would like to know.')
           + ' Registration ' + r.id + '.', webinarId: w.id, webinarRegistrationId: r.id, createdAt: now(), createdBy: x.id };
       tasks.push(t); r.followUpTaskId = t.id; made.push(t.id);
-      r.history = (r.history || []).concat([{ at: now(), event: 'Follow-up task ' + t.id, detail: 'for ' + r.owner }]);
+      r.history = (r.history || []).concat([{ at: now(), event: 'Follow-up task ' + t.id, detail: 'for ' + assignee }]);
     });
     if (made.length) { putList('tasks', tasks); writeToDisk(); }
     audit(x, 'Follow-ups raised', 'webinar', w.id, made.length + ' task(s), ' + skipped.length + ' skipped');
@@ -1236,7 +1305,9 @@ function install(deps) {
     r.reminders = Object.assign({}, r.reminders, { [m.id]: now() });
     save();
     const text = fill(m.body, w, r, { joinLink: joinLinkFor(r, key, r.joinLinkBase) });
-    return deliver('reminder.' + m.id, w, r, fill(m.subject, w, r), text, log);
+    const ok = await deliver('reminder.' + m.id, w, r, fill(m.subject, w, r), text, log);
+    if (ok) toPps(r, { type: 'reminder', title: w.title });
+    return ok;
   }
   async function runReminders(at) {
     const t = at || Date.now();
