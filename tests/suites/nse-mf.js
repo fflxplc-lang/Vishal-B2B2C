@@ -53,6 +53,7 @@ const D0 = ymd(Date.now() - 9 * DAY), D3 = ymd(Date.now() - 6 * DAY), D8 = ymd(D
 const slash = d => d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4);
 const calls = [];
 let orderStatus2 = 'ALLOTMENT DONE';
+let xsipStatus = 'ACTIVE';
 function order(id, date, code, amount, remark, extra){
   return Object.assign({member_id: CRED.memberCode, order_date: slash(date), request_date: slash(date), order_time: '10:15:00', order_id: id, client_code: code,
     first_applicant_name: 'ZZ ' + code, scheme_code: 'ZZMID-GR', scheme_name: 'ZZ MIDCAP FUND - REGULAR PLAN - GROWTH', isin: 'INF000ZZ0001',
@@ -97,7 +98,7 @@ function nseServer(){
         const list = report === 'SIP_REG_REPORT'
           ? [{status: 'ACTIVE', client_code: 'ZZUCC01', client_name: 'ZZ ONE', sip_reg_number: '202600000000001', sip_reg_date: reg(D3), amc_name: 'ZZ MUTUAL FUND',
               rta_scheme_code: 'ZZMID', scheme_name: 'ZZ MIDCAP FUND GROWTH', frequency_type: 'MONTHLY', start_date: reg(D8), end_date: '01 JAN 2036', installments_amount: '3000', primary_holder_mobile: '-'}]
-          : [{status: 'ACTIVE', client_code: 'ZZOTHER2', client_name: 'ZZ MOBILE', xsip_registration_no: '202600000000002', xsip_registration_date: reg(D8), amc_name: 'ZZ MUTUAL FUND',
+          : [{status: xsipStatus, client_code: 'ZZOTHER2', client_name: 'ZZ MOBILE', xsip_registration_no: '202600000000002', xsip_registration_date: reg(D8), amc_name: 'ZZ MUTUAL FUND',
               rta_scheme_code: 'ZZFLX', scheme_name: 'ZZ FLEXI CAP FUND GROWTH', frequency_type: 'MONTHLY', start_date: reg(D8), end_date: '01 JAN 2036', installments_amount: '1500', primary_holder_mobile: '9000000777'}];
         return send(200, rows(list.filter(s => inRange(dmyToYmd((s.sip_reg_date || s.xsip_registration_date).replace(/ /g, '-').replace(/-([A-Z]{3})-/, (m, mo) => '-' + String(['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'].indexOf(mo) + 1).padStart(2, '0') + '-')), a, b))));
       }
@@ -170,7 +171,16 @@ suite({}, async t => {
         {id: 'ZZC1', name: 'ZZ Client One', uccNo: 'zzucc01', email: 'one@zz.test', mobile: '9000000701'},
         {id: 'ZZC2', name: 'ZZ Client Two', uccNo: 'ZZUCC02', email: 'two@zz.test', mobile: '9000000702'},
         {id: 'ZZC3', name: 'ZZ Client Mail', email: 'zz.mail.match@zz.test', mobile: '9000000703'},
-        {id: 'ZZC4', name: 'ZZ Client Mobile', email: 'four@zz.test', mobile: '+91 90000 00777'}]);
+        {id: 'ZZC4', name: 'ZZ Client Mobile', email: 'four@zz.test', mobile: '+91 90000 00777', rmName: 'ZZ RM Four'}]);
+      // What the team already had in BOSS: an unplaced purchase and an unplaced SIP for client one, and the DBT entry behind the purchase.
+      await put('transactions', [
+        {id: 'TXN-ZZA', clientId: 'ZZC1', transactionType: 'Purchase', productCategory: 'Mutual Fund', schemeName: 'ZZ Midcap Fund', amount: '5,000', status: 'Not Started',
+         initiatedDate: ymd(Date.now() - 12 * DAY), businessEntryId: 'BE-ZZA'},
+        {id: 'TXN-ZZS', clientId: 'ZZC1', transactionType: 'SIP', productCategory: 'Mutual Fund', schemeName: 'ZZ Midcap Fund', amount: '3000', status: 'Not Started',
+         initiatedDate: ymd(Date.now() - 8 * DAY)},
+        {id: 'TXN-ZZX', clientId: 'ZZC2', transactionType: 'Purchase', productCategory: 'Mutual Fund', schemeName: 'Some Other Fund', amount: '12000', status: 'Not Started',
+         initiatedDate: ymd(Date.now() - 2 * DAY)}]);
+      await put('businessEntries', [{id: 'BE-ZZA', clientId: 'ZZC1', amount: '5000', status: 'In Progress'}]);
       const n = calls.length;
       const r = must(await A('POST', '/api/nse-mf/pull', {from: D0, to: ymd(Date.now()), what: ['orders', 'sips']}), 'pull');
       if(!r.ok) throw new Error(r.message);
@@ -192,6 +202,55 @@ suite({}, async t => {
       const un = must(await A('GET', '/api/nse-mf/orders?match=unmatched'), 'unmatched');
       if(un.total !== 1) throw new Error('unmatched filter ' + un.total);
       return '4 orders (1 not matched), 2 SIPs; UCC, email and mobile matches; ' + c.length + ' calls';
+    });
+
+    await t.step('the pull updates BOSS: existing transactions are moved, the rest created, the DBT entry completed', async () => {
+      const get = async key => JSON.parse((await req('GET', '/api/storage/' + key, {cookie: admin})).json?.value || '[]');
+      const tx = await get('transactions');
+      const by = id => tx.find(x => x.id === id);
+      const nse = id => tx.find(x => x.nseOrderId === id);
+      const a = by('TXN-ZZA');
+      if(!a || a.nseOrderId !== '900000000001' || a.status !== 'Completed' || !a.allottedAt || a.referenceNo !== '900000000001') throw new Error('the existing purchase was not linked and allotted: ' + JSON.stringify(a));
+      if(tx.filter(x => x.nseOrderId === '900000000001').length !== 1) throw new Error('order 1 is in BOSS twice');
+      const two = nse('900000000002');
+      if(!two || two.id === 'TXN-ZZX' || two.clientId !== 'ZZC2' || two.status !== 'Completed' || two.sourceModule !== 'NSE MF Invest' || two.isin !== 'INF000ZZ0001')
+        throw new Error('order 2 (a different scheme from TXN-ZZX) should be a new transaction: ' + JSON.stringify(two));
+      if(by('TXN-ZZX').status !== 'Not Started' || by('TXN-ZZX').nseOrderId) throw new Error('a transaction of another scheme was taken');
+      const four = nse('900000000004');
+      if(!four || four.clientId !== 'ZZC3' || four.amount !== '2500') throw new Error('order 4 ' + JSON.stringify(four));
+      if(nse('900000000003')) throw new Error('an order of an unmatched client was put in BOSS');
+      const s = by('TXN-ZZS');
+      if(s.nseSipRegNo !== '202600000000001' || s.status !== 'In Progress' || !s.placedAt) throw new Error('the existing SIP was not placed under its registration: ' + JSON.stringify(s));
+      const x = tx.find(y => y.nseSipRegNo === '202600000000002');
+      if(!x || x.clientId !== 'ZZC4' || x.transactionType !== 'SIP' || x.amount !== '1500' || x.rmName !== 'ZZ RM Four' || x.status !== 'In Progress') throw new Error('XSIP ' + JSON.stringify(x));
+      const be = (await get('businessEntries')).find(e => e.id === 'BE-ZZA');
+      if(be.status !== 'Completed' || be.recognisedByTxnId !== 'TXN-ZZA') throw new Error('DBT entry ' + JSON.stringify(be));
+      if((await get('businessEntries')).length !== 1) throw new Error('a DBT entry was created');
+      const audit = (await get('auditLog')).filter(l => l.by === 'NSE MF Invest');
+      if(!audit.some(l => l.action === 'Created from an NSE order') || !audit.some(l => l.action === 'Linked to an NSE order')) throw new Error('no audit lines');
+      // Once more: nothing new.
+      const n = tx.length;
+      const again = must(await A('POST', '/api/nse-mf/sync', {}), 'sync');
+      if((await get('transactions')).length !== n || again.counts.created || again.counts.sipsCreated) throw new Error('a second sync added rows: ' + JSON.stringify(again.counts));
+      // The ledger the rest of BOSS reads: AUM from completed money, the SIP book from SIP transactions not rejected.
+      const done = (await get('transactions')).filter(y => y.status === 'Completed').reduce((m, y) => m + Number(String(y.amount).replace(/,/g, '')), 0);
+      const sip = (await get('transactions')).filter(y => /sip/i.test(y.transactionType) && y.status !== 'Rejected').reduce((m, y) => m + Number(y.amount), 0);
+      if(done !== 19500 || sip !== 4500) throw new Error('completed ₹' + done + ', SIP ₹' + sip);
+      return '1 linked + 2 created orders, 1 linked + 1 created SIP, DBT entry completed; completed ₹' + done + ', SIP book ₹' + sip + '/mo; a second sync changed nothing';
+    });
+
+    await t.step('a SIP cancelled on NSE leaves the SIP book; a client given their UCC No. later is picked up', async () => {
+      const get = async key => JSON.parse((await req('GET', '/api/storage/' + key, {cookie: admin})).json?.value || '[]');
+      xsipStatus = 'CXL';
+      const clients = await get('clients');
+      clients.push({id: 'ZZC5', name: 'ZZ Client Late', uccNo: 'ZZNOBODY', email: 'late@zz.test', mobile: '9000000705'});
+      await put('clients', clients);
+      must(await A('POST', '/api/nse-mf/pull', {from: D0, to: ymd(Date.now()), what: ['sips']}), 'pull');
+      const x = (await get('transactions')).find(y => y.nseSipRegNo === '202600000000002');
+      if(x.status !== 'Rejected' || !/CXL/.test(x.lastRejectionReason)) throw new Error('cancelled SIP ' + JSON.stringify(x));
+      const late = (await get('transactions')).find(y => y.nseOrderId === '900000000003');
+      if(!late || late.clientId !== 'ZZC5' || late.status !== 'Rejected' || !/PAYMENT NOT RECEIVED/.test(late.lastRejectionReason)) throw new Error('late client ' + JSON.stringify(late));
+      return 'XSIP → Rejected (“' + x.lastRejectionReason + '”); the invalid order of the late client recorded as rejected';
     });
 
     await t.step('a status change is recorded; pulling the same days again adds nothing', async () => {
@@ -223,13 +282,17 @@ suite({}, async t => {
       await t.eval(() => navigate('nsemf'));
       await t.page.waitForFunction(() => /Recent pulls/.test(document.body.textContent), null, {timeout: 15000}).catch(() => { throw new Error('the overview did not load'); });
       await t.eval(() => NseMf.tab('orders'));
-      await t.page.waitForFunction(() => /900000000001/.test(document.body.textContent) && /ZZ Client One/.test(document.body.textContent) && /Not matched/.test(document.body.textContent), null, {timeout: 15000})
-        .catch(() => { throw new Error('the orders tab does not list the orders with their clients'); });
+      await t.page.waitForFunction(() => /900000000001/.test(document.body.textContent) && /ZZ Client One/.test(document.body.textContent) && /Completed/.test(document.body.textContent), null, {timeout: 15000})
+        .catch(() => { throw new Error('the orders tab does not list the orders with their clients and BOSS transactions'); });
+      await t.eval(() => NseMf.openTxn('TXN-ZZA'));
+      await t.page.waitForFunction(() => /TXN-ZZA/.test(document.body.textContent) && /900000000001/.test(document.body.textContent), null, {timeout: 15000})
+        .catch(() => { throw new Error('the In BOSS link does not open the transaction'); });
+      await t.eval(() => navigate('nsemf'));
       await t.eval(() => NseMf.tab('settings'));
       await t.page.waitForFunction(() => /API Member License Key/.test(document.body.textContent), null, {timeout: 15000});
       const html = await t.eval(() => document.documentElement.outerHTML);
       if(html.includes(CRED.apiSecret) || html.includes(CRED.licenseKey)) throw new Error('a secret is in the page');
-      return 'orders listed with the client linked; settings show “Saved.”, never the value';
+      return 'orders listed with client and BOSS transaction; the link opens the Transaction Tracker card; no secret in the page';
     });
   } finally {
     srv.close();

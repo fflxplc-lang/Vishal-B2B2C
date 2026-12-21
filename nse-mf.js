@@ -95,9 +95,9 @@ const blank = (v) => { const s = String(v == null ? '' : v).trim(); return s ===
 const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : null; };
 
 function install(deps) {
-  const { app, checkApiKey, signedInUser, storeList, dataDir, connGet, connPut } = deps;
+  const { app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir, connGet, connPut } = deps;
   const FILE = path.join(dataDir, 'nse-mf.json');
-  let db = { orders: {}, sips: {}, nav: null, pulls: [], audit: [], lastAuto: '' };
+  let db = { orders: {}, sips: {}, nav: null, pulls: [], audit: [], lastAuto: '', lastSync: null };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first run */ }
   let saving = false, again = false;
   function save() {
@@ -114,7 +114,7 @@ function install(deps) {
   /* ---- the connection's settings ---- */
   function conn() {
     const c = connGet(CONN_ID) || {};
-    return { config: Object.assign({ env: 'uat', loginId: '', memberCode: '', enabled: false, autoPull: false }, c.config || {}),
+    return { config: Object.assign({ env: 'uat', loginId: '', memberCode: '', enabled: false, autoPull: false, syncToBoss: true }, c.config || {}),
       secrets: c.secrets || {}, status: c.status || '', lastTestAt: c.lastTestAt || '', lastTestOk: !!c.lastTestOk, lastTestMessage: c.lastTestMessage || '' };
   }
   function baseUrl(cfg) {
@@ -299,6 +299,10 @@ function install(deps) {
           }
         }
       }
+      if ((what.includes('orders') || what.includes('sips')) && c.config.syncToBoss !== false) {
+        try { log.sync = syncToBoss(now); }
+        catch (e) { log.errors.push('Updating BOSS records: ' + e.message); console.error('NSE MF sync:', e); }
+      }
       log.ok = !log.errors.length;
     } catch (e) {
       log.ok = false;
@@ -342,6 +346,239 @@ function install(deps) {
     return Object.assign({}, rec, m ? { clientId: m.c.id, clientName: clientName(m.c), matchedOn: m.on } : { clientId: '', clientName: '', matchedOn: '' });
   }
 
+  /* ---- INTO THE REST OF BOSS (21-12-2026, "the NSE data sync with my whole system") ----
+     Every NSE order and SIP registration of a matched client becomes, or moves, a transaction in
+     the Transaction Tracker. That is the ledger the rest of BOSS reads: the client's profile, AUM
+     (completed money in, less money out), the SIP book (SIP transactions not rejected), the
+     dashboards and reports. So nothing else needs NSE-specific code.
+
+       an order BOSS already has   found by the NSE order id it was placed under, or the client's
+                                   unplaced/placed transaction of the same kind, amount and scheme
+                                   from up to 45 days before; then only moved, never duplicated
+       an order BOSS does not have created, marked "NSE MF Invest", under the client's RM
+       NSE's state                 provisional or pending → Transaction Placed (reference = order id)
+                                   allotted / processed   → Unit Allotted, the firm's completed status,
+                                                            units and folio from NSE
+                                   invalid / rejected     → the attempt closed with NSE's remark
+       a SIP registration          a SIP transaction for the instalment amount, placed under the
+                                   registration number (never "completed", so its monthly amount is
+                                   not added to AUM; each instalment arrives as its own order).
+                                   A cancelled registration is Rejected and leaves the SIP book.
+       business                    an existing Daily Business Tracker entry linked to the transaction
+                                   is completed when NSE allots it; no new entry is ever made.
+     Manual work wins: a transaction somebody marked allotted is not moved back by NSE. A client
+     who is not matched yet is left out until they are (give them their UCC No. in CMS). */
+  const DEF_STATUSES = ['Not Started', 'In Progress', 'Initiated', 'Submitted', 'Processed', 'Completed', 'Rejected'];
+  function labels(key, def) {
+    const s = (storeValue('settings', {}) || {})[key];
+    const v = s && Array.isArray(s.value) ? s.value : null;
+    if (!v) return def;
+    const out = v.filter((i) => i && (typeof i === 'string' || (i.isActive !== false && !i.isArchived))).map((i) => typeof i === 'string' ? i : i.label).filter(Boolean);
+    return out.length ? out : def;
+  }
+  function statusWords() {
+    const list = labels('business.transactionStatuses', DEF_STATUSES);
+    return {
+      start: list.indexOf('Not Started') >= 0 ? 'Not Started' : list[0],
+      placed: ['In Progress', 'Initiated', 'Submitted', 'Processed'].find((x) => list.indexOf(x) >= 0) || list[1] || list[0],
+      done: list.indexOf('Completed') >= 0 ? 'Completed' : list[list.length - 1],
+      rejected: list.indexOf('Rejected') >= 0 ? 'Rejected' : '',
+    };
+  }
+  function bizDone() {
+    const list = labels('business.statuses', ['Completed']);
+    if (list.indexOf('Completed') >= 0) return 'Completed';
+    const live = list.filter((x) => !/declin|reject|refus|cancel/i.test(x));
+    return live[live.length - 1] || list[list.length - 1] || 'Completed';
+  }
+  const isSip = (v) => /sip|monthly/i.test(String(v || ''));
+  const numV = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : 0; };
+  const NOISE = new Set(['fund', 'plan', 'option', 'the', 'scheme', 'of', 'mutual', 'mf', 'regular', 'direct', 'growth', 'gr', 'idcw', 'india', '-']);
+  const toks = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((w) => w && !NOISE.has(w));
+  function schemeIndex() {
+    const byIsin = new Map(), list = [];
+    (storeList('schemes') || []).forEach((s) => {
+      if (!s || s.deletedAt) return;
+      [s.isin, s.schemeCode].forEach((c) => { const v = String(c || '').trim().toUpperCase(); if (/^INF[A-Z0-9]{9}$/.test(v) && !byIsin.has(v)) byIsin.set(v, s); });
+      list.push({ s, t: new Set(toks(s.schemeName)) });
+    });
+    return (isin, name) => {
+      const v = String(isin || '').toUpperCase();
+      if (v && byIsin.has(v)) return byIsin.get(v);
+      const want = toks(name);
+      if (!want.length) return null;
+      const hit = list.filter((x) => x.t.size && [...x.t].every((w) => want.indexOf(w) >= 0)).sort((a, b) => b.t.size - a.t.size)[0];
+      return hit ? hit.s : null;
+    };
+  }
+  const sameScheme = (t, isin, name, scheme) => {
+    if (t.isin && isin) return String(t.isin).toUpperCase() === String(isin).toUpperCase();
+    if (t.schemeId && scheme) return t.schemeId === scheme.id;
+    const a = toks(t.schemeName), b = toks(name);
+    if (a.length && b.length) return a.every((w) => b.indexOf(w) >= 0) || b.every((w) => a.indexOf(w) >= 0);
+    return !t.schemeId && !t.schemeName && !t.isin;   // a transaction that names no scheme
+  };
+  const refsOf = (t) => [t.nseOrderId, t.nseSipRegNo, t.referenceNo, t.allotmentRef].concat((Array.isArray(t.attempts) ? t.attempts : []).map((a) => a && a.reference)).filter(Boolean).map(String);
+  const stageOf = (t) => t.allottedAt ? 'allotted' : t.placedAt ? 'placed' : 'notStarted';
+  const uidT = () => 'TXN-' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 5) + Date.now().toString().slice(-4);
+  const BY = 'NSE MF Invest';
+
+  function nseOrderState(o) {
+    const st = String(o.order_status || '').toUpperCase(), rm = String(o.order_remark || '');
+    if (st === 'INVALID' || /reject|fail|cancel|not received|refund|invalid/i.test(rm)) return 'rejected';
+    if (o.report === 'ORDER_STATUS' && /allot|processed|paid|payout|confirm|success|units credited/i.test(rm)) return 'done';
+    return 'placed';
+  }
+  function syncToBoss(now) {
+    const W = statusWords();
+    const txns = storeList('transactions');
+    const find = clientIndex(), scheme = schemeIndex();
+    const clients = new Map((storeList('clients') || []).filter((c) => c && !c.deletedAt).map((c) => [c.id, c]));
+    const audit = [];
+    let bizChanged = false;
+    const biz = storeList('businessEntries');
+    const out = { created: 0, linked: 0, placed: 0, allotted: 0, rejected: 0, sipsCreated: 0, sipsLinked: 0, sipsStopped: 0, dbtCompleted: 0, waiting: 0, untouched: 0 };
+    const note = (t, action, details) => audit.push({ id: 'AUD-' + crypto.randomBytes(3).toString('hex').toUpperCase() + Date.now().toString().slice(-4), at: now, by: BY,
+      module: 'Transactions', recordId: t.id, action, details: details.map(([field, newValue, oldValue]) => ({ field, oldValue: oldValue || '', newValue: String(newValue == null ? '' : newValue) })) });
+    const byRef = new Map();
+    txns.forEach((t) => { if (t && !t.deletedAt && !t.txnRollup) refsOf(t).forEach((r) => { if (!byRef.has(r)) byRef.set(r, t); }); });
+    const claimed = new Set();
+    const newTxn = (c, o) => Object.assign({ id: uidT(), clientId: c.id, rmName: c.rmName || '', branch: c.branch || '', platform: BY, productCategory: 'Mutual Fund',
+      status: W.start, sourceModule: BY, createdBy: BY, createdAt: now, attempts: [] }, o);
+    function candidate(c, kindSip, amount, isin, name, sch, date, extraOk) {
+      const lo = date ? Date.parse(date) - 45 * DAY : 0, hi = date ? Date.parse(date) + DAY : Infinity;
+      return txns.filter((t) => t && !t.deletedAt && !t.txnRollup && !t.nseOrderId && !t.nseSipRegNo && !claimed.has(t.id)
+        && t.clientId === c.id && isSip(t.transactionType) === kindSip && Math.abs(numV(t.amount) - amount) < 1
+        && stageOf(t) !== 'allotted' && t.status !== W.rejected && extraOk(t)
+        && sameScheme(t, isin, name, sch)
+        && (() => { const d = Date.parse(t.initiatedDate || t.createdAt || ''); return isNaN(d) || (d >= lo && d <= hi); })())
+        .sort((a, b) => String(a.initiatedDate || a.createdAt || '').localeCompare(String(b.initiatedDate || b.createdAt || '')))[0] || null;
+    }
+    function place(t, ref, when, by) {
+      if (t.placedAt) return false;
+      t.attempts = (Array.isArray(t.attempts) ? t.attempts : []).concat([{ n: (t.attempts || []).length + 1, reference: ref, note: 'From NSE MF Invest', placedAt: now, placedOn: when, placedBy: by }]);
+      t.placedAt = now; t.placedOn = when; t.referenceNo = ref;
+      t.status = W.placed;
+      return true;
+    }
+    function completeBusiness(t) {
+      const e = biz.find((x) => x && !x.deletedAt && (x.id === t.businessEntryId || (t.recommendationId && x.recommendationId === t.recommendationId)));
+      if (!e) return;
+      const d = bizDone();
+      if (e.status === d) return;
+      const was = e.status;
+      Object.assign(e, { status: d, recognisedAt: now, recognisedBy: BY, recognisedByTxnId: t.id });
+      if (!e.executionDate) e.executionDate = t.completedDate;
+      bizChanged = true; out.dbtCompleted++;
+      audit.push({ id: 'AUD-' + crypto.randomBytes(3).toString('hex').toUpperCase() + Date.now().toString().slice(-4), at: now, by: BY, module: 'Business', recordId: e.id,
+        action: 'Recognised as Completed Business', details: [{ field: 'Status', oldValue: String(was || ''), newValue: d }, { field: 'Transaction', oldValue: '', newValue: t.id }] });
+    }
+
+    /* Orders, oldest first, so an instalment placed and allotted reads in order. */
+    Object.values(db.orders).sort((a, b) => (a.date + a.order_time).localeCompare(b.date + b.order_time)).forEach((o) => {
+      const m = find(o.client_code, o.email, o.mobile_no);
+      if (!m) { out.waiting++; return; }
+      const c = m.c, sch = scheme(o.isin, o.scheme_name), state = nseOrderState(o);
+      const sig = (o.order_status || '') + '|' + (o.order_remark || '') + '|' + o.report;
+      const instalment = /^(SIP|XSP)$/i.test(o.order_type || '') || !!blank(o.sip_registration_no);
+      let t = byRef.get(String(o.order_id));
+      if (t && t.clientId && t.clientId !== c.id) t = null;          // a reference that is somebody else's
+      if (t && t.nseSync === sig) { out.untouched++; return; }
+      const type = o.transaction_type === 'R' ? 'Redemption' : 'Purchase';
+      if (!t && state !== 'rejected') {
+        t = candidate(c, false, o.amountNum || 0, o.isin, o.scheme_name, sch, o.date,
+          (x) => (type === 'Redemption') === /redemption/i.test(x.transactionType || '') && (!x.referenceNo || x.referenceNo === o.order_id));
+        if (t) { out.linked++; note(t, 'Linked to an NSE order', [['NSE order', o.order_id], ['Matched on', 'client, amount and scheme']]); }
+      }
+      let created = false;
+      if (!t) {
+        t = newTxn(c, { transactionType: type, amount: String(o.amountNum || 0), schemeId: sch ? sch.id : undefined, schemeName: o.scheme_name || o.scheme_code || '',
+          isin: o.isin || '', folioNumber: o.folio_no || '', initiatedDate: o.date || now.slice(0, 10),
+          remarks: instalment ? 'SIP instalment' + (o.sip_registration_no ? ' of NSE registration ' + o.sip_registration_no : '') + ' — from NSE MF Invest' : 'Order from NSE MF Invest' });
+        if (!t.schemeId) delete t.schemeId;
+        txns.push(t); created = true; out.created++;
+      }
+      claimed.add(t.id);
+      const before = { status: t.status, stage: stageOf(t) };
+      t.nseOrderId = o.order_id;
+      if (!t.isin && o.isin) t.isin = o.isin;
+      if (!t.folioNumber && o.folio_no) t.folioNumber = o.folio_no;
+      if (stageOf(t) === 'allotted') {
+        // Already allotted, by hand or by NSE: NSE never moves it back.
+      } else if (state === 'rejected') {
+        const open = (t.attempts || []).slice(-1)[0];
+        if (t.placedAt && open && !open.rejectedAt) Object.assign(open, { rejectedAt: now, reason: 'NSE: ' + (o.order_remark || o.order_status), rejectedBy: BY });
+        else t.attempts = (t.attempts || []).concat([{ n: (t.attempts || []).length + 1, reference: o.order_id, placedAt: null, placedOn: o.date, rejectedAt: now, reason: 'NSE: ' + (o.order_remark || o.order_status), rejectedBy: BY }]);
+        delete t.placedAt; delete t.placedOn; t.referenceNo = '';
+        t.lastRejectionReason = 'NSE: ' + (o.order_remark || o.order_status); t.lastRejectedAt = now;
+        t.status = created && W.rejected ? W.rejected : W.start;   // a new NSE order that failed is not work waiting to be placed
+        out.rejected++;
+      } else {
+        if (place(t, o.order_id, o.date || now.slice(0, 10), BY)) out.placed++;
+        if (state === 'done') {
+          const open = (t.attempts || []).slice(-1)[0];
+          if (open && !open.rejectedAt) { open.allottedAt = now; open.allotmentRef = o.order_id; }
+          t.allottedAt = now; t.allottedOn = o.date || now.slice(0, 10); t.allotmentRef = o.order_id;
+          if (o.unitsNum) t.units = String(o.unitsNum);
+          t.status = W.done; t.completedDate = t.allottedOn;
+          out.allotted++;
+          completeBusiness(t);
+        }
+      }
+      t.nseSync = sig; t.nseSyncedAt = now; t.updatedAt = now;
+      if (created) note(t, 'Created from an NSE order', [['NSE order', o.order_id], ['Scheme', t.schemeName], ['Amount', t.amount], ['Status', t.status]]);
+      else if (before.status !== t.status || before.stage !== stageOf(t)) note(t, 'Updated from NSE', [['NSE order', o.order_id], ['NSE status', o.order_status + ' · ' + (o.order_remark || '')], ['Status', t.status, before.status]]);
+    });
+
+    /* SIP and XSIP registrations: the SIP book. */
+    Object.values(db.sips).sort((a, b) => (a.regDate || '').localeCompare(b.regDate || '')).forEach((s) => {
+      const m = find(s.client_code, s.primary_holder_email, s.primary_holder_mobile);
+      if (!m) { out.waiting++; return; }
+      const c = m.c, sch = scheme('', s.scheme_name), stopped = /cxl|cancel|cease|stop|terminat|reject|expire/i.test(s.status || '');
+      const sig = (s.status || '') + '|' + (s.installments_amount || '');
+      let t = byRef.get(String(s.regNo));
+      if (t && t.clientId && t.clientId !== c.id) t = null;
+      if (t && t.nseSync === sig) { out.untouched++; return; }
+      if (!t && !stopped) {
+        t = candidate(c, true, s.amountNum || 0, '', s.scheme_name, sch, s.regDate, () => true);
+        if (t) { out.sipsLinked++; note(t, 'Linked to an NSE SIP registration', [['NSE registration', s.regNo], ['Matched on', 'client, amount and scheme']]); }
+      }
+      let created = false;
+      if (!t) {
+        if (stopped) { out.untouched++; return; }      // a SIP cancelled before BOSS ever saw it adds nothing
+        const types = labels('business.transactionTypes', ['Purchase', 'SIP', 'Redemption']).filter(isSip);
+        t = newTxn(c, { transactionType: types[0] || 'SIP', amount: String(s.amountNum || 0), schemeId: sch ? sch.id : undefined, schemeName: s.scheme_name || s.rta_scheme_code || '',
+          folioNumber: s.folio_number || '', initiatedDate: s.regDate || now.slice(0, 10), sipStartDate: s.startDate || '', sipTenure: s.no_of_installments || '',
+          sipFrequency: s.frequency_type || '', remarks: (s.kind === 'XSIP' ? 'XSIP' : 'SIP') + ' registered on NSE MF Invest' + (s.frequency_type && !/month/i.test(s.frequency_type) ? ' (' + s.frequency_type.toLowerCase() + ')' : '') });
+        if (!t.schemeId) delete t.schemeId;
+        txns.push(t); created = true; out.sipsCreated++;
+      }
+      claimed.add(t.id);
+      const was = t.status;
+      t.nseSipRegNo = s.regNo;
+      if (stopped) {
+        if (W.rejected && t.status !== W.rejected) { t.status = W.rejected; t.lastRejectionReason = 'SIP ' + (s.status || 'cancelled') + ' on NSE'; t.lastRejectedAt = now; out.sipsStopped++; }
+      } else if (stageOf(t) === 'notStarted') {
+        place(t, s.regNo, s.regDate || now.slice(0, 10), BY);
+        if (t.status === W.rejected) t.status = W.placed;
+      }
+      t.nseSync = sig; t.nseSyncedAt = now; t.updatedAt = now;
+      if (created) note(t, 'Created from an NSE SIP registration', [['NSE registration', s.regNo], ['Scheme', t.schemeName], ['Monthly amount', t.amount], ['Status', t.status]]);
+      else if (was !== t.status) note(t, 'Updated from NSE', [['NSE registration', s.regNo], ['NSE status', s.status], ['Status', t.status, was]]);
+    });
+
+    if (audit.length) {
+      putList('transactions', txns);
+      if (bizChanged) putList('businessEntries', biz);
+      putList('auditLog', storeList('auditLog').concat(audit));
+      writeToDisk();
+    }
+    out.changes = audit.length;
+    db.lastSync = { at: now, counts: out };
+    save();
+    return out;
+  }
+
   /* ---- routes: administrators only ---- */
   const admin = (req, res, next) => {
     const u = signedInUser(req);
@@ -350,7 +587,7 @@ function install(deps) {
   };
   function settingsView() {
     const c = conn();
-    return { env: c.config.env, loginId: c.config.loginId, memberCode: c.config.memberCode, enabled: !!c.config.enabled, autoPull: !!c.config.autoPull,
+    return { env: c.config.env, loginId: c.config.loginId, memberCode: c.config.memberCode, enabled: !!c.config.enabled, autoPull: !!c.config.autoPull, syncToBoss: c.config.syncToBoss !== false,
       hasApiSecret: !!c.secrets.apiSecret, hasLicenseKey: !!c.secrets.licenseKey, host: baseUrl(c.config), missing: missing(c),
       status: c.status, lastTestAt: c.lastTestAt, lastTestOk: c.lastTestOk, lastTestMessage: c.lastTestMessage };
   }
@@ -363,7 +600,7 @@ function install(deps) {
     return { orders: orders.length, sips: sips.length, activeSips: sips.filter((s) => /^(active|live|reg)/i.test(s.status || '')).length,
       invalidOrders: orders.filter((o) => /invalid|reject/i.test(o.order_status || '')).length, unmatchedClients: [...unmatched].filter(Boolean).length,
       nav: db.nav ? { at: db.nav.at, schemes: db.nav.rows.length, skipped: db.nav.skipped, file: db.nav.file, sample: db.nav.sample } : null,
-      lastPull: (db.pulls || [])[0] || null, running: running ? { at: running.at, calls: running.calls } : null, lastAuto: db.lastAuto };
+      lastPull: (db.pulls || [])[0] || null, running: running ? { at: running.at, calls: running.calls } : null, lastAuto: db.lastAuto, lastSync: db.lastSync || null };
   }
   app.get('/api/nse-mf/overview', checkApiKey, admin, (req, res) => {
     res.set('Cache-Control', 'no-store').json({ ok: true, settings: settingsView(), summary: summary(), pulls: (db.pulls || []).slice(0, 20), audit: (db.audit || []).slice(0, 30) });
@@ -382,6 +619,7 @@ function install(deps) {
     }
     if (b.enabled !== undefined) cfg.enabled = !!b.enabled;
     if (b.autoPull !== undefined) cfg.autoPull = !!b.autoPull;
+    if (b.syncToBoss !== undefined) cfg.syncToBoss = !!b.syncToBoss;
     const secrets = Object.assign({}, c.secrets || {});
     const changed = [];
     [['apiSecret', 'API Secret'], ['licenseKey', 'License Key']].forEach(([k, label]) => {
@@ -396,7 +634,7 @@ function install(deps) {
     }
     connPut(CONN_ID, next);
     if (connChanged) {
-      const parts = ['env', 'loginId', 'memberCode', 'enabled', 'autoPull'].filter((k) => JSON.parse(before)[k] !== cfg[k]).map((k) => k + ' → ' + cfg[k]).concat(changed);
+      const parts = ['env', 'loginId', 'memberCode', 'enabled', 'autoPull', 'syncToBoss'].filter((k) => JSON.parse(before)[k] !== cfg[k]).map((k) => k + ' → ' + cfg[k]).concat(changed);
       db.audit = [{ at: new Date().toISOString(), by: req.nseWho, what: 'Settings: ' + parts.join(', ') }].concat(db.audit || []).slice(0, 200);
       save();
     }
@@ -445,16 +683,30 @@ function install(deps) {
     if (qs) out = out.filter((r) => JSON.stringify([r.client_code, r.first_applicant_name, r.client_name, r.clientName, r.scheme_name, r.order_id, r.regNo, r.folio_no, r.folio_number]).toLowerCase().includes(qs));
     return out;
   }
+  /* Again, from what is already pulled — after clients have been given their UCC No., say. */
+  app.post('/api/nse-mf/sync', checkApiKey, admin, (req, res) => {
+    if (running) return res.status(409).json({ ok: false, message: 'A pull is running. Try again when it finishes.' });
+    try {
+      const counts = syncToBoss(new Date().toISOString());
+      db.audit = [{ at: new Date().toISOString(), by: req.nseWho, what: 'Synced to BOSS: ' + counts.changes + ' change(s)' }].concat(db.audit || []).slice(0, 200);
+      save();
+      res.json({ ok: true, counts, summary: summary() });
+    } catch (e) { console.error('NSE MF sync:', e); res.status(500).json({ ok: false, message: e.message }); }
+  });
   app.get('/api/nse-mf/orders', checkApiKey, admin, (req, res) => {
     const find = clientIndex();
-    let rows = Object.values(db.orders).map((o) => withClient(o, find, o.email, o.mobile_no));
+    const link = new Map();
+    storeList('transactions').forEach((t) => { if (t && !t.deletedAt && t.nseOrderId) link.set(String(t.nseOrderId), t); });
+    let rows = Object.values(db.orders).map((o) => { const r = withClient(o, find, o.email, o.mobile_no); const t = link.get(String(o.order_id)); if (t) { r.txnId = t.id; r.txnStatus = t.status; } return r; });
     if (req.query.status) rows = rows.filter((o) => String(o.order_status || '').toUpperCase() === String(req.query.status).toUpperCase());
     rows = listQuery(rows, req.query, 'date').sort((a, b) => (b.date + (b.order_time || '')).localeCompare(a.date + (a.order_time || '')));
     res.set('Cache-Control', 'no-store').json({ ok: true, total: rows.length, rows: rows.slice(0, 1000) });
   });
   app.get('/api/nse-mf/sips', checkApiKey, admin, (req, res) => {
     const find = clientIndex();
-    let rows = Object.values(db.sips).map((s) => withClient(s, find, s.primary_holder_email, s.primary_holder_mobile));
+    const link = new Map();
+    storeList('transactions').forEach((t) => { if (t && !t.deletedAt && t.nseSipRegNo) link.set(String(t.nseSipRegNo), t); });
+    let rows = Object.values(db.sips).map((s) => { const r = withClient(s, find, s.primary_holder_email, s.primary_holder_mobile); const t = link.get(String(s.regNo)); if (t) { r.txnId = t.id; r.txnStatus = t.status; } return r; });
     if (req.query.status) rows = rows.filter((s) => String(s.status || '').toUpperCase() === String(req.query.status).toUpperCase());
     rows = listQuery(rows, req.query, 'regDate').sort((a, b) => (b.regDate || '').localeCompare(a.regDate || ''));
     res.set('Cache-Control', 'no-store').json({ ok: true, total: rows.length, rows: rows.slice(0, 1000) });
@@ -478,7 +730,7 @@ function install(deps) {
   /* For /api/market/nav when AMFI cannot be read. */
   function navRows() { return db.nav && Array.isArray(db.nav.rows) ? { at: db.nav.at, rows: db.nav.rows } : null; }
 
-  return { navRows, pull, parseNav };
+  return { navRows, pull, parseNav, syncToBoss };
 }
 
 module.exports = { install, encryptedPassword, decryptPassword, normDate, windows, CONN_ID };

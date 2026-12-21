@@ -94,6 +94,20 @@ function setupSteps(st){
       <li>${done(st.enabled && st.autoPull)} Tick <b>Enabled</b> and <b>Pull automatically</b>. BOSS then reads orders, SIPs and the NAV file every 6 hours. Give each client their NSE client code as <b>UCC No.</b> in CMS so their orders link to them.</li>
     </ol></div>`;
 }
+function syncCard(sm, st){
+  const ls = sm.lastSync, c = ls ? ls.counts : null;
+  const line = c ? [
+    [c.created, 'new transaction(s)'], [c.linked, 'linked to transactions already in BOSS'], [c.placed, 'placed'], [c.allotted, 'allotted'],
+    [c.rejected, 'rejected by NSE'], [c.sipsCreated, 'new SIP(s)'], [c.sipsLinked, 'SIP(s) linked'], [c.sipsStopped, 'SIP(s) stopped'],
+    [c.dbtCompleted, 'DBT entr(ies) completed']].filter(([n]) => n).map(([n, l]) => nf(n) + ' ' + l).join(' · ') || 'nothing new' : '';
+  return `<div class="card" style="margin-bottom:12px"><div class="section-title" style="margin-top:0">Into BOSS</div>
+    <p class="nse-note">${st.syncToBoss ? 'Each pull updates the <b>Transaction Tracker</b>: NSE orders and SIPs of matched clients are added or moved there, which carries them into the client’s profile, AUM, the SIP book, dashboards and reports. An existing DBT entry is completed when NSE allots its order; no new DBT entry is made.'
+      : '<span class="nse-bad">Off</span> — pulls stay on this screen. Turn it on under Settings.'}</p>
+    ${ls ? `<p style="font-size:13.5px;margin:6px 0">Last update ${e(when(ls.at))}: ${e(line)}.${c.waiting ? ' <span class="nse-note">' + nf(c.waiting) + ' order(s)/SIP(s) wait for their client to be matched (UCC No. in CMS).</span>' : ''}</p>` : ''}
+    <button class="btn" ${S.busy || !st.syncToBoss ? 'disabled' : ''} onclick="NseMf.sync()">Sync to BOSS now</button>
+    <span class="nse-note">Uses what is already pulled — run it after giving clients their UCC No.</span></div>`;
+}
+function inBoss(r){ return r.txnId ? `<a href="#" onclick="NseMf.openTxn('${e(r.txnId)}');return false">${e(r.txnStatus || 'Open')}</a>` : '<span class="nse-note">—</span>'; }
 function overview(){
   const o = S.ov, sm = o.summary, st = o.settings, lp = sm.lastPull;
   const conn = st.lastTestOk ? `<span class="nse-ok">● Connected</span>` : st.lastTestAt ? `<span class="nse-bad">● Not connected</span>` : '○ Not tested yet';
@@ -112,6 +126,7 @@ function overview(){
         <button class="btn btn-primary" ${S.busy || sm.running ? 'disabled' : ''} onclick="NseMf.pull()">${S.busy || sm.running ? 'Pulling…' : 'Pull now'}</button>
       </div>
       <p class="nse-note">Up to 92 days at a time. NSE answers orders 7 days and SIPs 31 days per request, so a long range takes several calls.</p></div>
+    ${syncCard(sm, st)}
     <div class="card"><div class="section-title" style="margin-top:0">Recent pulls</div>
       ${o.pulls.length ? `<div class="nse-scroll"><table><thead><tr><th>When</th><th>By</th><th>Range</th><th>What</th><th>Calls</th><th>Result</th></tr></thead><tbody>
       ${o.pulls.map(p => `<tr><td>${e(when(p.at))}</td><td>${e(p.by)}</td><td>${e(dmy(p.from))} – ${e(dmy(p.to))}</td><td>${e((p.what || []).join(', '))}</td><td class="num">${nf(p.calls)}</td>
@@ -134,12 +149,12 @@ function orders(){
   return `<div class="card">${filters('orders', ['VALID', 'INVALID'])}
     ${d.err ? `<p class="nse-bad">${e(d.err)}</p>` : ''}
     <p class="nse-note">${nf(d.total)} order(s)${d.total > d.rows.length ? ', the newest ' + d.rows.length + ' shown' : ''}. Statuses are NSE’s, as of the last pull.</p>
-    <div class="nse-scroll"><table><thead><tr><th>Date</th><th>Order id</th><th>Client</th><th>NSE client</th><th>Scheme</th><th>Type</th><th class="num">Amount ₹</th><th class="num">Units</th><th>Folio</th><th>Status</th><th>NSE remark</th></tr></thead><tbody>
+    <div class="nse-scroll"><table><thead><tr><th>Date</th><th>Order id</th><th>Client</th><th>NSE client</th><th>Scheme</th><th>Type</th><th class="num">Amount ₹</th><th class="num">Units</th><th>Folio</th><th>Status</th><th>NSE remark</th><th>In BOSS</th></tr></thead><tbody>
     ${d.rows.map(o => `<tr><td>${e(dmy(o.date))} ${e(o.order_time || '')}</td><td>${e(o.order_id)}</td><td>${clientCell(o)}</td><td>${e(o.client_code)}<div class="nse-note">${e(o.first_applicant_name || '')}</div></td>
       <td style="white-space:normal;min-width:220px">${e(o.scheme_name || o.scheme_code)}<div class="nse-note">${e(o.isin || '')}</div></td>
       <td>${e({P: 'Purchase', R: 'Redemption'}[o.transaction_type] || o.transaction_type || '')}<div class="nse-note">${e([o.order_type, o.order_sub_type].filter(Boolean).join(' · '))}</div></td>
       <td class="num">${nf(o.amountNum)}</td><td class="num">${o.unitsNum ? nf(o.unitsNum) : '—'}</td><td>${e(o.folio_no || '—')}</td><td>${badge(o.order_status)}${o.report === 'PROV_ORDERS' ? ' <span class="nse-note">provisional</span>' : ''}</td>
-      <td style="white-space:normal;min-width:160px">${e(o.order_remark || '')}</td></tr>`).join('') || '<tr><td colspan="11" class="nse-note">No orders. Pull from NSE on the Overview tab.</td></tr>'}
+      <td style="white-space:normal;min-width:160px">${e(o.order_remark || '')}</td><td>${inBoss(o)}</td></tr>`).join('') || '<tr><td colspan="12" class="nse-note">No orders. Pull from NSE on the Overview tab.</td></tr>'}
     </tbody></table></div></div>`;
 }
 function sips(){
@@ -148,10 +163,10 @@ function sips(){
   return `<div class="card">${filters('sips', ['ACTIVE', 'CXL', 'CEASED', 'PAUSED'])}
     ${d.err ? `<p class="nse-bad">${e(d.err)}</p>` : ''}
     <p class="nse-note">${nf(d.total)} registration(s)${d.total > d.rows.length ? ', the newest ' + d.rows.length + ' shown' : ''}.</p>
-    <div class="nse-scroll"><table><thead><tr><th>Registered</th><th>Reg. no.</th><th>Kind</th><th>Client</th><th>NSE client</th><th>Scheme</th><th>Frequency</th><th class="num">Instalment ₹</th><th>Start – End</th><th>Status</th></tr></thead><tbody>
+    <div class="nse-scroll"><table><thead><tr><th>Registered</th><th>Reg. no.</th><th>Kind</th><th>Client</th><th>NSE client</th><th>Scheme</th><th>Frequency</th><th class="num">Instalment ₹</th><th>Start – End</th><th>Status</th><th>In BOSS</th></tr></thead><tbody>
     ${d.rows.map(s => `<tr><td>${e(dmy(s.regDate))}</td><td>${e(s.regNo)}</td><td>${e(s.kind)}</td><td>${clientCell(s)}</td><td>${e(s.client_code)}<div class="nse-note">${e(s.client_name || '')}</div></td>
       <td style="white-space:normal;min-width:220px">${e(s.scheme_name || s.rta_scheme_code)}<div class="nse-note">${e(s.amc_name || '')}</div></td><td>${e(s.frequency_type || '')}</td>
-      <td class="num">${nf(s.amountNum)}</td><td>${e(dmy(s.startDate))} – ${e(dmy(s.endDate))}</td><td>${badge(s.status)}</td></tr>`).join('') || '<tr><td colspan="10" class="nse-note">No SIPs. Pull from NSE on the Overview tab.</td></tr>'}
+      <td class="num">${nf(s.amountNum)}</td><td>${e(dmy(s.startDate))} – ${e(dmy(s.endDate))}</td><td>${badge(s.status)}</td><td>${inBoss(s)}</td></tr>`).join('') || '<tr><td colspan="11" class="nse-note">No SIPs. Pull from NSE on the Overview tab.</td></tr>'}
     </tbody></table></div></div>`;
 }
 function nav(){
@@ -180,6 +195,7 @@ function settings(){
     <div class="nse-row" style="margin-top:12px">
       <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseEnabled" ${st.enabled ? 'checked' : ''}> Enabled</label>
       <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseAuto" ${st.autoPull ? 'checked' : ''}> Pull automatically every 6 hours (last 30 days)</label>
+      <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseSync" ${st.syncToBoss ? 'checked' : ''}> Update BOSS records (Transaction Tracker → client profiles, AUM, SIP book, reports)</label>
     </div>
     <div class="nse-row"><button class="btn btn-primary" ${S.busy ? 'disabled' : ''} onclick="NseMf.save()">Save</button>
       <button class="btn" ${S.busy || st.missing.length ? 'disabled' : ''} onclick="NseMf.test()">${S.busy ? 'Working…' : 'Test connection'}</button></div>
@@ -203,7 +219,7 @@ window.NseMf = {
   filter(kind){ S.q = val('nseQ').trim(); S.status = val('nseStatus'); S.match = val('nseMatch'); S.from = val('nseFrom'); S.to = val('nseTo'); S[kind] = null; rerender(); },
   navSearch(){ S.navQ = val('nseNavQ').trim(); S.nav = null; rerender(); },
   async save(){
-    const body = {env: val('nseEnv'), loginId: val('nseLogin').trim(), memberCode: val('nseMember').trim(), enabled: chk('nseEnabled'), autoPull: chk('nseAuto')};
+    const body = {env: val('nseEnv'), loginId: val('nseLogin').trim(), memberCode: val('nseMember').trim(), enabled: chk('nseEnabled'), autoPull: chk('nseAuto'), syncToBoss: chk('nseSync')};
     const sec = val('nseSecret'), key = val('nseKey');
     if(sec) body.apiSecret = sec; if(key) body.licenseKey = key;
     S.busy = true; rerender();
@@ -228,6 +244,20 @@ window.NseMf = {
     S.busy = false; S.orders = S.sips = S.nav = null;
     toast(r.ok ? 'Pulled from NSE.' : (r.message || 'The pull failed.'), !r.ok);
     await load();
+  },
+  async sync(){
+    S.busy = true; rerender();
+    const r = await call('POST', '/api/nse-mf/sync', {});
+    S.busy = false; S.orders = S.sips = null;
+    toast(r.ok ? 'BOSS updated: ' + (r.counts.changes || 0) + ' change(s).' : (r.message || 'The update failed.'), !r.ok);
+    if(r.ok && typeof loadAll === 'function') { try { await loadAll(); } catch(x){} }
+    await load();
+  },
+  async openTxn(id){
+    /* A transaction the sync made since this tab last read the store is fetched first. */
+    if(typeof DB !== 'undefined' && !(DB.transactions || []).some(t => t.id === id) && typeof loadAll === 'function'){ try { await loadAll(); } catch(x){} }
+    if(typeof openTransactionCard === 'function') return openTransactionCard(id);
+    if(typeof navigate === 'function') navigate('transactions');
   },
   openClient(id){
     if(typeof viewClientDetail === 'function') return viewClientDetail(id);

@@ -39,6 +39,27 @@ Until NSE registers the IP, every call fails with *"Invalid authorization header
 5. Repeat with **Live** and the Live values once UAT works.
 6. In CMS, give each client their NSE client code as **UCC No.** Orders and SIPs match a client by UCC No. first, then by email, then by mobile. Unmatched rows show **Not matched**.
 
+## Into the rest of BOSS
+
+Each pull also updates the **Transaction Tracker**. The rest of BOSS reads its figures from there: the client's profile, AUM (completed money in, less money out), the SIP book, dashboards and reports. So NSE data reaches all of them. **Update BOSS records** in Settings turns this on or off (default on). **Sync to BOSS now** on the Overview re-runs it from what is already pulled; use it after giving clients their UCC No.
+
+| From NSE | In BOSS |
+|---|---|
+| An order BOSS already has | **Linked and moved, never duplicated.** BOSS finds it by the NSE order id it was placed under. Failing that, it looks for the client's unplaced or placed transaction of the same kind, amount and scheme from up to 45 days before. |
+| An order BOSS does not have | **A new transaction** under the client and their RM, marked *NSE MF Invest*. SIP instalments arrive as purchases marked "SIP instalment". |
+| Provisional or pending | **Transaction Placed**, with the NSE order id as the reference. |
+| Allotted or processed | **Unit Allotted**, set to the firm's completed status. NSE's units and folio are filled in. |
+| Invalid or rejected | **The attempt is closed** with NSE's remark as the reason. A new order that failed is recorded as Rejected. |
+| A SIP or XSIP registration | **A SIP transaction** for the instalment amount, placed under the registration number. It is never set to completed, so its monthly amount is not added to AUM; the instalments add to AUM as they are allotted. |
+| A cancelled registration | **Rejected**, which takes it out of the SIP book. |
+| Business | **An existing DBT entry** linked to the transaction is completed when NSE allots it. No new DBT entry is ever made, so targets and incentives move only through what RMs log. |
+
+Rules that always hold:
+
+- **Manual work wins.** NSE never moves an allotted transaction back.
+- **Unmatched clients wait.** Orders of a client BOSS cannot match yet are left out, and are picked up once the client has their UCC No.
+- **Everything is audited.** Every change is in the audit log under *NSE MF Invest*.
+
 ## How BOSS signs in to NSE
 
 Every request carries these headers:

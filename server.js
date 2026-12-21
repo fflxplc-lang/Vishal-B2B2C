@@ -8517,7 +8517,7 @@ require('./lms-videos').install({ app, express, checkApiKey, signedInUser, store
    registration → lead / client, verification, secure join, attendance, Q&A, MIS. */
 /* NSE MF Invest (nse-mf.js): read-only reports from the firm's NSE NMF II account. Its
    credential sits in connections.json, sealed like every other connector's. */
-const nseMf = require('./nse-mf').install({ app, checkApiKey, signedInUser, storeList, dataDir: path.dirname(DB_FILE),
+const nseMf = require('./nse-mf').install({ app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir: path.dirname(DB_FILE),
   connGet: (id) => connections[id], connPut: (id, v) => { connections[id] = v; writeConnections(); } });
 require('./webinars').install({ app, pps: partnerJourney.pps, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
   dataDir: path.dirname(DB_FILE), callerIp, leadBranch: websiteLeadBranch, leadRm: websiteLeadRm, leadId: websiteLeadId, ADDRESS_RE });
