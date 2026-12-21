@@ -3501,7 +3501,7 @@ app.get('/api/connections', checkApiKey, (req, res) => {
   // An API connector's credential lives in the same file under its own
   // prefix; it is not one of these and is never listed here.
   Object.keys(connections).forEach(id => {
-    if (id.indexOf('apiconn:') === 0 || id.indexOf('ai:') === 0) return;
+    if (id.indexOf('apiconn:') === 0 || id.indexOf('ai:') === 0 || id.indexOf('nsemf:') === 0) return;
     if (ids.indexOf(id) === -1) ids.push(id);
   });
   res.json({ connections: ids.map(publicConnection) });
@@ -4004,8 +4004,20 @@ async function navList() {
   if (navCache && Date.now() - navCache.at < 30 * 60 * 1000) return navCache;
   if (navLoading) return navLoading;
   navLoading = (async () => {
-    const res = await fetch(NAV_URL, { headers: { 'User-Agent': 'Finowise-CRM/1.0' }, signal: AbortSignal.timeout(20000) });
-    if (!res.ok) throw new Error('AMFI answered ' + res.status);
+    let res;
+    try {
+      res = await fetch(NAV_URL, { headers: { 'User-Agent': 'Finowise-CRM/1.0' }, signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error('AMFI answered ' + res.status);
+    } catch (e) {
+      /* AMFI unreachable: the NAV file last pulled from NSE MF Invest, if there is one, said so in `source`. */
+      const alt = typeof nseMf !== 'undefined' && nseMf.navRows();
+      if (!alt || !alt.rows.length) throw e;
+      const rows = alt.rows.map((r) => ({ code: r.code, isin: r.isin, name: r.name, nav: r.nav, date: r.date, toks: new Set(navTokens(r.name)),
+        direct: /\bdirect\b/i.test(r.name), growth: /growth/i.test(r.name) && !/idcw|dividend|bonus/i.test(r.name) }));
+      navCache = { at: Date.now(), fetchedAt: alt.at, rows, source: 'NSE MF Invest' };
+      marketHealth.navError = 'AMFI: ' + (e.message || e) + ' — using the NSE MF Invest NAV file of ' + alt.at;
+      return navCache;
+    }
     const rows = [];
     String(await res.text()).split(/\r?\n/).forEach((line) => {
       const f = line.split(';');
@@ -4048,7 +4060,7 @@ app.post('/api/market/nav', checkApiKey, async (req, res) => {
       const hit = navMatch(list, q || {});
       return hit ? { name: q.name, isin: q.isin || '', code: hit.code, scheme: hit.name, nav: hit.nav, date: hit.date } : { name: q.name, isin: q.isin || '', missing: true };
     });
-    res.set('Cache-Control', 'no-store').json({ ok: true, source: 'AMFI', fetchedAt: list.fetchedAt, results });
+    res.set('Cache-Control', 'no-store').json({ ok: true, source: list.source || 'AMFI', fetchedAt: list.fetchedAt, results });
   } catch (e) {
     // A 200 with ok:false, not a 5xx: AMFI being down is an answer the
     // client card shows ("statement values shown"), not a failed request
@@ -8503,6 +8515,10 @@ require('./lms-videos').install({ app, express, checkApiKey, signedInUser, store
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
 /* WEBINAR MANAGEMENT (12-12-2026): webinars.js — admin API, the website's public API,
    registration → lead / client, verification, secure join, attendance, Q&A, MIS. */
+/* NSE MF Invest (nse-mf.js): read-only reports from the firm's NSE NMF II account. Its
+   credential sits in connections.json, sealed like every other connector's. */
+const nseMf = require('./nse-mf').install({ app, checkApiKey, signedInUser, storeList, dataDir: path.dirname(DB_FILE),
+  connGet: (id) => connections[id], connPut: (id, v) => { connections[id] = v; writeConnections(); } });
 require('./webinars').install({ app, pps: partnerJourney.pps, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
   dataDir: path.dirname(DB_FILE), callerIp, leadBranch: websiteLeadBranch, leadRm: websiteLeadRm, leadId: websiteLeadId, ADDRESS_RE });
 app.use((req, res, next) => {

@@ -110,7 +110,7 @@
     // Operations
     { id: 'cms', label: 'CMS', full: 'Client Management System', icon: '👥',
       views: ['cms', 'portfolio', 'iseqforms', 'cifforms', 'ctforms', 'profileforms', 'inslife', 'inshealth', 'insgeneral',
-        'recommendations', 'transactions', 'meetings', 'calls'] },
+        'recommendations', 'transactions', 'nsemf', 'meetings', 'calls'] },
     { id: 'projects', label: 'Project Tracker', full: 'Projects Tracker', icon: '📁', views: ['projects'] },
     { id: 'qms', label: 'QMS', full: 'Query Management System', icon: '❓', views: ['queries'] },
     // Sales
@@ -185,7 +185,7 @@
     dst: ['cfg_dst'], dbt: ['cfg_business'], dwt: ['cfg_dwt'], partnermod: ['partnerlevels', 'partnertargets'],
   };
   /* 1: each module's Setup screens. 2: Webinar went live (its screen, webinars.js). */
-  const SETUP_REV = 2;
+  const SETUP_REV = 3;
   DEFAULT_MODULES.forEach((m) => { const add = MODULE_SETUP[m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
   const FUNCTIONS = DEFAULT_MODULES;   // the name the rest of BOSS has used
   const COMMON = ['dst', 'dbt', 'djt', 'dwt', 'deptreport'];
@@ -535,6 +535,11 @@
          firm had already given it some of its own. */
       if (was < 2 && m.id === 'webinar' && m.status === 'planned' && !(m.views || []).length) {
         delete m.status; m.views = ['webinar']; if (!m.full) m.full = 'Webinar Management';
+      }
+      /* NSE MF Invest (21-12-2026): the exchange's orders sit with the Transaction Tracker, in CMS. */
+      if (was < 3 && m.id === 'cms' && Array.isArray(m.views) && m.views.indexOf('nsemf') < 0) {
+        const at = m.views.indexOf('transactions');
+        m.views.splice(at >= 0 ? at + 1 : m.views.length, 0, 'nsemf');
       }
     });
     out.setupRev = SETUP_REV;
