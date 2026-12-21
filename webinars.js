@@ -472,11 +472,20 @@ function install(deps) {
       }
     });
   }
-  const bossBase = (req) => cfg().bossUrl || (req ? (req.protocol + '://' + req.get('host')) : '');
+  /* The address emailed links are built on. What is saved in Settings; else the public address the
+     deploy gives BOSS (CRM_COMPANY_URL); else the address the request came in on — never an internal
+     one (127.0.0.1, localhost, a private network), which only works on the server itself. A link
+     carrying one could not be opened from anybody's phone or computer (21-12-2026). */
+  const internal = (u) => { try { const h = new URL(u).hostname.replace(/^\[|\]$/g, '');
+    return /^(localhost|0\.0\.0\.0|::1?|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(h) || h.indexOf('.') < 0 && h.indexOf(':') < 0; } catch (e) { return true; } };
+  const cleanBase = (u) => { const v = String(u || '').trim().replace(/\/+$/, ''); return v && /^https?:\/\//i.test(v) && !internal(v) ? v : ''; };
+  const publicBase = () => cleanBase(cfg().bossUrl) || cleanBase(process.env.CRM_WEBINAR_BOSS_URL) || cleanBase(process.env.CRM_COMPANY_URL);
+  const bossBase = (req) => publicBase() || (req ? cleanBase(req.protocol + '://' + req.get('host')) : '');
   /* The secure join link: a BOSS address carrying the registration and its key.
      BOSS checks it and hands over to the website's join page (or, with none
      set, shows the session itself). */
-  function joinLinkFor(r, key, base) { return (base || cfg().bossUrl || '') + '/w/join?r=' + encodeURIComponent(r.id) + '&k=' + encodeURIComponent(key); }
+  // Decided when the mail goes: the public address as it is now, before whatever was noted at registration.
+  function joinLinkFor(r, key, base) { return (publicBase() || cleanBase(base) || cleanBase(r.joinLinkBase)) + '/w/join?r=' + encodeURIComponent(r.id) + '&k=' + encodeURIComponent(key); }
   function issueOtp(r) {
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const token = b64u(crypto.randomBytes(24));
@@ -497,7 +506,7 @@ function install(deps) {
   async function sendConfirmation(w, r, base, log) {
     const key = b64u(crypto.randomBytes(24));
     r.joinKeyHash = sha(db.secret + '|join|' + r.id + '|' + key);
-    r.joinLinkBase = base || r.joinLinkBase || '';
+    r.joinLinkBase = cleanBase(base) || cleanBase(r.joinLinkBase) || '';
     save();
     const link = joinLinkFor(r, key, r.joinLinkBase);
     const text = 'Dear ' + r.name + ',\n\nYou are registered for "' + (w.content.publicTitle || w.title) + '".\n\nWhen: ' + showTime(w.startsAt, w.timezone) + '\nEnds: ' + showTime(w.endsAt, w.timezone)
@@ -910,7 +919,7 @@ function install(deps) {
 
   /* ---- admin API ------------------------------------------------------------------------ */
   app.get('/api/admin/webinars/me', checkApiKey, (req, res) => guard(req, res, (x) => res.json({ ok: true, canManage: x.manage, canView: x.view,
-    hostOf: db.webinars.filter((w) => hostOf(w, x)).map((w) => w.id), webhookSet: !!webhookSecret(), settings: x.manage ? Object.assign({}, cfg(), { webhookSecret: undefined }) : null })));
+    hostOf: db.webinars.filter((w) => hostOf(w, x)).map((w) => w.id), webhookSet: !!webhookSecret(), linkBase: publicBase(), settings: x.manage ? Object.assign({}, cfg(), { webhookSecret: undefined }) : null })));
   app.get('/api/admin/webinars', checkApiKey, (req, res) => guard(req, res, (x) => {
     const list = db.webinars.filter((w) => canSeeWebinar(w, x));
     if (!x.view && !list.length) return res.status(403).json({ ok: false, message: 'Webinar Management is not open to you. Ask an administrator for Campaigns access or to be made a host.' });
@@ -1339,7 +1348,8 @@ function install(deps) {
     if (!needManage(x, res)) return;
     const b = req.body || {}, s = db.settings = db.settings || {};
     const wrong = [];
-    ['siteUrl', 'bossUrl'].forEach((k) => { if (b[k] !== undefined) { const v = line(b[k], 300).replace(/\/+$/, ''); if (v && !/^https?:\/\/[^\s]+$/i.test(v)) wrong.push(k + ' must be a web address.'); else s[k] = v; } });
+    ['siteUrl', 'bossUrl'].forEach((k) => { if (b[k] !== undefined) { const v = line(b[k], 300).replace(/\/+$/, ''); if (v && !/^https?:\/\/[^\s]+$/i.test(v)) wrong.push(k + ' must be a web address.');
+      else if (v && internal(v)) wrong.push((k === 'bossUrl' ? 'The BOSS address' : 'The website address') + ' must be one people can open from outside (not ' + v + ').'); else s[k] = v; } });
     if (b.defaultTimezone !== undefined) { if (!validZone(b.defaultTimezone)) wrong.push('Not a time zone.'); else s.defaultTimezone = b.defaultTimezone; }
     if (b.fromName !== undefined) s.fromName = line(b.fromName, 80);
     if (wrong.length) return res.status(400).json({ ok: false, message: wrong.join(' ') });
@@ -1348,7 +1358,7 @@ function install(deps) {
     audit(x, 'Settings changed', 'system', '', Object.keys(b).join(', '));
     save();
     // A new webhook secret is shown once, here, to paste into the provider; it is never read back.
-    res.json({ ok: true, settings: Object.assign({}, cfg(), { webhookSecret: undefined }), webhookSecret: secret, webhookFromEnv: !!process.env.CRM_WEBINARGG_WEBHOOK_SECRET });
+    res.json({ ok: true, settings: Object.assign({}, cfg(), { webhookSecret: undefined }), linkBase: publicBase(), webhookSecret: secret, webhookFromEnv: !!process.env.CRM_WEBINARGG_WEBHOOK_SECRET });
   }));
   app.get('/api/admin/webinar-audit', checkApiKey, (req, res) => guard(req, res, (x) => {
     if (!needManage(x, res)) return;

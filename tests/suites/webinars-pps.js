@@ -185,8 +185,30 @@ suite({mail: true}, async t => {
     if(again.sentToPps) throw new Error('sent twice');
     const sess = (await get('partnerWebinars')).find(x => x.bossWebinarId === w.id);
     if(!sess || sess.title !== 'ZZ Money Basics (partners)') throw new Error('the PPS session did not follow the rename: ' + JSON.stringify(sess));
-    ids.pc = p.id;
+    ids.pc = p.id; ids.w2 = w.id; ids.consent2 = w.content.consentVersion;
     return r.registrationId + ' → ' + p.id + ' (Bhavana Singh); the session follows a rename';
+  });
+
+  await t.step('emailed join links never carry an internal address; the saved BOSS address is used in the next mail', async () => {
+    const bad = await A('PUT', '/api/admin/webinar-settings', {bossUrl: 'http://127.0.0.1:3010'});
+    if(bad.status !== 400) throw new Error('an internal BOSS address was saved: ' + bad.status);
+    const r = must(await req('POST', '/api/public/webinars/' + ids.w2 + '/register', {json: {consent: true, consentVersion: ids.consent2,
+      name: 'ZZ Link Check', email: 'link.check@zz.test', mobile: '9000000104', city: 'Delhi'}}), 'register');
+    must(await req('POST', '/api/public/registrations/' + r.registrationId + '/verify', {json: {code: codeFor('link.check@zz.test')}}), 'verify');
+    const letter = () => t.mail.received.filter(x => x.to.some(a => a.toLowerCase() === 'link.check@zz.test') && /You are registered/i.test(x.subject)).pop();
+    const first = letter();
+    if(!first || /127\.0\.0\.1|localhost/.test(first.text + first.body)) throw new Error('the join link carries an internal address: ' + (first && first.text));
+    must(await A('PUT', '/api/admin/webinar-settings', {bossUrl: 'https://boss.zz.test/'}), 'save address');
+    const me = must(await A('GET', '/api/admin/webinars/me'), 'me');
+    if(me.linkBase !== 'https://boss.zz.test') throw new Error('linkBase ' + me.linkBase);
+    must(await A('POST', '/api/admin/webinar-registrations/' + r.registrationId + '/resend'), 'resend');
+    const second = letter();
+    const m = /(https?:\/\/[^\s"<]+)\/w\/join\?r=([^&\s"<]+)&(?:amp;)?k=([^&\s"<]+)/.exec(second.text + ' ' + second.body);
+    if(!m || m[1] !== 'https://boss.zz.test') throw new Error('the resent link is ' + (m ? m[1] : 'missing'));
+    const page = await req('GET', '/w/join?r=' + m[2] + '&k=' + m[3]);
+    if(page.status !== 200) throw new Error('the resent link does not open: ' + page.status);
+    must(await A('PUT', '/api/admin/webinar-settings', {bossUrl: ''}), 'clear');
+    return 'no internal address; https://boss.zz.test/w/join… after saving, and it opens';
   });
 
   await t.step('the PPS screen lists the webinar prospects; the Webinar screen links to them', async () => {

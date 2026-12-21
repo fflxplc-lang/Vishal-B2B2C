@@ -330,7 +330,8 @@ function settingsHtml(){
   const s = (S.me && S.me.settings) || {};
   const hook = location.origin + '/api/integrations/webinar-gg/webhook';
   return `<div class="card"><div class="wb-grid">${field('Webinar website address (its join and verify pages live here)', 'wsSite', s.siteUrl, 'text')}
-    ${field('BOSS address used in emailed join links', 'wsBoss', s.bossUrl || location.origin, 'text')}${field('Default time zone', 'wsTz', s.defaultTimezone, 'text')}</div>
+    <label class="wb-f">BOSS address used in emailed join links<input id="wsBoss" type="text" value="${e(s.bossUrl || '')}" placeholder="${e(S.me.linkBase || 'https://one.freedomlifex.co.in')}">
+      <span class="wb-note" style="display:block;margin-top:3px">${s.bossUrl ? 'Saved.' : S.me.linkBase ? 'Not saved — links use ' + e(S.me.linkBase) + ' (the server\u2019s public address). Save to fix it here.' : '<b style="color:var(--danger,#b91c1c)">Not set — join links cannot be built. Enter the address people use to open BOSS and Save.</b>'}</span></label>${field('Default time zone', 'wsTz', s.defaultTimezone, 'text')}</div>
     <button class="btn primary sm" onclick="Webinars.saveSettings()">Save</button></div>
     <div class="card"><div class="section-title" style="margin-top:0">Website API</div><div class="wb-note">The website reads <code>GET /api/public/webinars</code> and <code>/api/public/webinars/:slug</code>, registers with
       <code>POST /api/public/webinars/:id/register</code>, verifies with <code>POST /api/public/registrations/:id/verify</code> and joins with <code>POST /api/public/webinars/:id/join</code>.
@@ -489,7 +490,7 @@ const W = {
   async saveSettings(){
     const r = await call('PUT', '/api/admin/webinar-settings', {siteUrl: val('wsSite'), bossUrl: val('wsBoss'), defaultTimezone: val('wsTz')});
     if(!r.ok) return msg(r.message, true);
-    msg('Saved.'); S.me.settings = r.settings; paint();
+    msg('Saved.'); S.me.settings = r.settings; if(r.linkBase !== undefined) S.me.linkBase = r.linkBase; paint();
   },
   async newSecret(){
     if(S.me.webhookSet && !confirm('Replace the webhook secret? The provider must be given the new one.')) return;

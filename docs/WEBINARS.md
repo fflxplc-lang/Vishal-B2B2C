@@ -194,7 +194,7 @@ integration log as Synced, Failed or Needs Review.
 | Setting | Where | Purpose |
 |---|---|---|
 | Website URL | Webinars › Settings | The verify link in the code email; join hand-off to `SITE/join` |
-| BOSS URL | Webinars › Settings | The base of the personal join link (otherwise taken from the request) |
+| BOSS URL | Webinars › Settings, else `CRM_WEBINAR_BOSS_URL`, else `CRM_COMPANY_URL` | The base of the personal join link. An internal address (127.0.0.1, localhost, 10.x, 192.168.x, a name without a dot) is refused and never put in a mail, because people outside cannot open it. With none of these set, the request's own address is used only if it is public |
 | Webhook secret | Webinars › Settings, or `CRM_WEBINARGG_WEBHOOK_SECRET` | Signs provider webhooks (the environment variable wins) |
 | `WEBINAR_SITE_ORIGINS` | environment | Website origins allowed to call the public API. If unset, `WEBSITE_LEAD_ORIGINS` is used. |
 | `CRM_WEBINAR_FILE` | environment | Data file location |
