@@ -373,14 +373,15 @@ function describeIntel(x) {
   }
   const a = x.actions;
   if (a) {
-    const c = Object.keys(a.counts || {}).map((k) => k + ' ' + a.counts[k]).join(', ');
-    L.push('**2. Buy / Sell / Hold / Switch**');
-    L.push('- ' + (c ? 'Signals: ' + c + '.' : 'No scheme-level holdings to read signals from.'));
+    const n = Object.values(a.counts || {}).reduce((t, v) => t + (Number(v) || 0), 0);
+    const c = ['Hold', 'Reduce', 'Switch', 'Review'].map((k) => k + ' ' + ((a.counts || {})[k] || 0)).join(', ');
+    L.push('**2. Hold / Reduce / Switch**');
+    L.push('- ' + (n ? 'Actions: ' + c + '.' : 'No scheme-level holdings to read actions from.'));
     (a.list || []).slice(0, 5).forEach((r) => L.push('- ' + r.action + ': ' + r.scheme + (x.scope.kind === 'book' ? ' (' + r.client + ')' : '') + ' — ' + r.why));
     const r = a.riskySafe;
     if (r) L.push('- Risky to safe: small / mid / thematic ' + pct(r.riskyPct) + ' against a ' + r.capPct + '% ceiling. ' + (r.switchAmount
-      ? 'Switch about ' + money(r.switchAmount) + ' into ' + r.to.map((z) => z.category + ' ' + money(z.amount)).join(', ') + '; exit load about ' + money(r.exitLoad) + ', capital gains tax about ' + money(r.tax) + '.'
-      : 'Nothing above the ceiling to switch.'));
+      ? 'Reduce about ' + money(r.switchAmount) + ' into ' + r.to.map((z) => z.category + ' ' + money(z.amount)).join(', ') + '; exit load about ' + money(r.exitLoad) + ', capital gains tax about ' + money(r.tax) + '.'
+      : 'Nothing above the ceiling to reduce.'));
     L.push('- ' + a.governance, '');
   }
   const t = x.tax;
@@ -432,7 +433,14 @@ function describeCount(c, q) {
   const head = isHinglish(q) && / is not /.test(c.rule)
     ? '**' + c.total + ' mein se ' + c.matching + ' ' + (c.of || 'records') + '** ka ' + c.rule.replace(/ is not /, ' ') + ' nahi hai (pending).'
     : '**' + who + '** are pending: their ' + c.rule + '.';
-  return [head, ''];
+  const out = [head];
+  if (c.basis) out.push(isHinglish(q) ? '_CMS page ki tarah gina: har client record ek baar._' : '_Counted as on the CMS page: one per client record._');
+  const v = c.investors;
+  if (v && typeof v.total === 'number') out.push(isHinglish(q)
+    ? 'Unique investors (ek hi vyakti ke duplicate records — same PAN ya same naam + mobile — ek baar gine): **' + v.total + ' mein se ' + v.matching + '** pending.'
+    : 'As unique investors (duplicate records of one person — same PAN, or same name and mobile — counted once): **' + v.matching + ' of ' + v.total + '** pending.');
+  out.push('');
+  return out;
 }
 function describeChart(ch) {
   if (!ch || typeof ch !== 'object') return [];
@@ -477,6 +485,11 @@ function chat(messages, opts) {
 
   if (data) {
     if (data.attributeFilter) out.push(...describeAttributeFilter(data.attributeFilter));
+    if (data.clientPortfolioAnalysis) out.push(...describeClientPortfolio(data.clientPortfolioAnalysis), '');
+    if (data.branchAnalysis) out.push(...describeBranchPortfolio(data.branchAnalysis), '');
+    if (data.schemeSignals) out.push(...describeSchemeSignals(data.schemeSignals), '');
+    if (data.goalGap) out.push(...describeGoalGap(data.goalGap), '');
+    if (data.matureRebalancing) out.push(...describeMatureRebalancing(data.matureRebalancing), '');
     if (data.countSummary) out.push(...describeCount(data.countSummary, q));
     if (data.intel) out.push(...describeIntel(data.intel));
     if (Array.isArray(data.suggestedActions) && data.suggestedActions.length) {
@@ -491,7 +504,7 @@ function chat(messages, opts) {
     if (data.marketZone && !/not set/i.test(String(data.marketZone)) && (data.liveMarket || data.marketNow || (Array.isArray(data.portfolioSignals) && data.portfolioSignals.length))) out.push('Market zone: ' + data.marketZone + '.');
     if (Array.isArray(data.portfolioSignals) && data.portfolioSignals.length) {
       out.push('Portfolio checks the CRM computed (for the advisor to review before anything is suggested):');
-      data.portfolioSignals.slice(0, 5).forEach((s) => out.push('- ' + (s.client || '') + ': ' + [].concat(s.funds || [], s.rebalance || []).slice(0, 3).join('; ')));
+      data.portfolioSignals.filter((s) => [].concat(s.funds || [], s.rebalance || []).length).slice(0, 5).forEach((s) => out.push('- ' + (s.client || '') + ': ' + [].concat(s.funds || [], s.rebalance || []).slice(0, 3).join('; ')));
     }
     if (data.note) out.push(data.note);
   }
@@ -500,7 +513,7 @@ function chat(messages, opts) {
   /* A count question is answered by its numbers; an SOP under it is noise. */
   const countQ = isCountQ(q) && !house && !(data && data.intel) && !(data && Array.isArray(data.clients) && data.clients.length);   // a client's own question keeps its SOPs
   const listQ = /\b(clients|investors|customers)\b/i.test(q) && /\b(who|whose|which|list|all|give me|show me|without|having|have not|has not|jinka|jinke|jiska|more than|above|below|less than|lakh|crore|se (?:jyada|zyada|kam))\b/i.test(q);
-  if ((data && data.attributeFilter) || (listQ && data && data.reads)) {
+  if ((data && (data.attributeFilter || data.clientPortfolioAnalysis || data.branchAnalysis || data.schemeSignals || data.goalGap || data.matureRebalancing)) || (listQ && data && data.reads)) {
     /* A filter over the book, or a list of clients, is answered by its count and its list; no SOP under it. */
   } else if (countQ) {
     if (!data || !(data.reads || data.countSummary || data.clients)) out.push(isHinglish(q)
@@ -561,6 +574,78 @@ function openLine(q, pages, data) {
     .filter(Boolean).sort((a, b) => b.length - a.length);
   for (const n of names) if (t.includes(' ' + n + ' ')) { const p = pageFor(n, pages); if (p) return p.view; }
   return '';
+}
+
+/* One client's portfolio, as the page counted it, and an indicative verdict for
+   their risk profile. The bands are a guide for the advisor, not advice. */
+const PROFILE_EQUITY_BAND = [[/moderately conservative/i, 20, 40], [/conservative/i, 0, 25], [/moderately aggressive/i, 60, 80], [/aggressive/i, 70, 100], [/moderate|balanced/i, 40, 60]];
+function describeClientPortfolio(p) {
+  const rs = (x) => '₹' + Number(Math.round(x || 0)).toLocaleString('en-IN');
+  const cell = (x) => String(x == null || x === '' ? '—' : x).replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const c = p.client || {}, a = p.allocation || {};
+  const out = ['**📊 Portfolio Analysis: ' + cell(c.name) + ' (' + cell(c.id) + ')**',
+    '• **Total Portfolio (AUM):** ' + rs(p.totalAum) + ' | **Monthly SIP:** ' + rs(p.totalSip),
+    '• **Branch:** ' + cell(c.branch) + ' | **RM:** ' + cell(c.rm) + ' | **Risk Profile:** ' + cell(c.riskProfile)];
+  if (!p.holdingsCount) { out.push('', 'No holdings are on record for this client in BOSS, so there is no allocation to analyse yet. Import the platform holdings or record the transactions first.'); return out; }
+  out.push('', '**Asset Allocation:**');
+  [['Equity', a.equity], ['Debt', a.debt], ['Hybrid', a.hybrid], ['Gold/Commodities', a.gold], ['Liquid/Cash', a.liquid], ['Unclassified', a.unclassified]]
+    .filter(([, v]) => v && v.value > 0).forEach(([k, v]) => out.push('- ' + k + ': ' + v.pct + '% (' + rs(v.value) + ')'));
+  out.push('', '**Top Schemes Held (' + p.holdingsCount + ' Total):**', '| Scheme Name | Category | Folio | Current Value |', '|---|---|---|---|');
+  (p.schemes || []).forEach((x) => out.push('| ' + [x.name, x.category, x.folio, rs(x.currentValue)].map(cell).join(' | ') + ' |'));
+  const eq = (a.equity && a.equity.pct || 0) + Math.round((a.hybrid && a.hybrid.pct || 0) / 2);
+  const band = PROFILE_EQUITY_BAND.find(([re]) => re.test(String(c.riskProfile || '')));
+  out.push('', '**Advisory Verdict:**');
+  if (!band) out.push('This client has no risk profile on record. Complete the ISEQ / risk profiling first; the allocation can only be judged against it.');
+  else if (eq > band[2]) out.push('Equity exposure (about ' + eq + '% incl. half of hybrid) is above the ' + band[1] + '–' + band[2] + '% band for a ' + c.riskProfile + ' investor: consider moving the excess into debt / hybrid in stages.');
+  else if (eq < band[1]) out.push('Equity exposure (about ' + eq + '%) is below the ' + band[1] + '–' + band[2] + '% band for a ' + c.riskProfile + ' investor: a staggered move from debt / liquid into diversified equity (or a SIP step-up) would bring it in line.');
+  else out.push('Equity exposure (about ' + eq + '%) is within the ' + band[1] + '–' + band[2] + '% band for a ' + c.riskProfile + ' investor: hold the allocation and review fund quality and concentration.');
+  out.push('Indicative only — review with the client’s suitability before acting.');
+  return out;
+}
+/* One client's schemes against the firm's quartile matrix. */
+function describeSchemeSignals(s) {
+  const rs = (x) => '₹' + Number(Math.round(x || 0)).toLocaleString('en-IN');
+  const out = ['**🔎 Scheme signals: ' + ((s.client || {}).name || '') + '** _(' + (s.source || 'firm quartile matrix') + ')_'];
+  const block = (title, list) => { if (list && list.length) { out.push('', title); list.forEach((x) => out.push('- ' + x.signal)); } };
+  block('**🔴 Switch (' + (s.switches || []).length + '):**', s.switches);
+  block('**🟠 Reduce (' + (s.reduce || []).length + '):**', s.reduce);
+  block('**⚪ Review (' + (s.review || []).length + '):**', s.review);
+  if ((s.holds || []).length) out.push('', '**🟢 Hold (' + s.holds.length + '):** ' + s.holds.map((h) => h.scheme + ' (' + rs(h.current) + ')').join(', '));
+  if (![].concat(s.switches || [], s.reduce || [], s.review || [], s.holds || []).length) out.push('', 'No holdings to read for this client.');
+  if (s.freshAllocation) out.push('', '💡 ' + s.freshAllocation);
+  out.push('Indicative — review suitability with the client before acting.');
+  return out;
+}
+/* The SIP each mapped goal needs, against the SIP running now. */
+function describeGoalGap(g) {
+  const rs = (x) => '₹' + Number(Math.round(x || 0)).toLocaleString('en-IN');
+  const out = ['**🎯 Goal gap: ' + (g.client || '') + '**'];
+  if (!(g.goals || []).length) { out.push(g.note || 'No goals mapped.'); out.push('Current SIP: ' + rs(g.currentSip) + ' · Corpus: ' + rs(g.corpus)); return out; }
+  out.push('| Goal | Target | Year | SIP needed |', '|---|---|---|---|');
+  g.goals.forEach((x) => out.push('| ' + [x.goal, rs(x.target), x.year + ' (' + x.years + ' yrs @ ' + x.rate + '%)', rs(x.sipNeeded) + '/mo'].join(' | ') + ' |'));
+  out.push('', '**SIP needed:** ' + rs(g.sipNeededTotal) + '/mo · **Running now:** ' + rs(g.currentSip) + '/mo · **Gap:** ' + rs(g.sipGap) + '/mo', g.note || '');
+  return out;
+}
+/* Clients over 55 or near a goal still in mid / small cap. */
+function describeMatureRebalancing(m) {
+  const rs = (x) => '₹' + Number(Math.round(x || 0)).toLocaleString('en-IN');
+  const out = ['**🧓 Mature clients to de-risk: ' + (m.total || 0) + '** (' + rs(m.totalValue) + ' in mid / small cap)'];
+  if ((m.clients || []).length) { out.push('| Client | Age / goal | Mid + small cap | Schemes |', '|---|---|---|---|');
+    m.clients.forEach((c) => out.push('| ' + [c.name, (c.age != null ? 'age ' + c.age : '') + (c.yearsToGoal != null ? (c.age != null ? ', ' : '') + 'goal in ' + c.yearsToGoal + ' yrs' : ''), rs(c.midSmallValue), (c.schemes || []).join(', ')].join(' | ') + ' |')); }
+  else out.push('No client over 55 or near a goal holds mid / small cap.');
+  if (m.strategy) out.push('', '**Strategy:** ' + m.strategy);
+  return out;
+}
+
+/* One branch's book, as the page counted it. */
+function describeBranchPortfolio(b) {
+  const rs = (x) => '₹' + Number(Math.round(x || 0)).toLocaleString('en-IN');
+  const cell = (x) => String(x == null || x === '' ? '—' : x).replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const out = ['**🏢 ' + cell(b.branch) + ' Branch Portfolio Summary**', '• **Total Clients:** ' + Number(b.totalClients || 0).toLocaleString('en-IN'),
+    '• **Total Branch AUM:** ' + rs(b.totalAum), '• **Total Monthly SIP:** ' + rs(b.totalSip)];
+  const top = Array.isArray(b.topClients) ? b.topClients : [];
+  if (top.length) { out.push('', '**Top Clients in ' + cell(b.branch) + ' Branch:**', '| Client ID | Client Name | AUM |', '|---|---|---|'); top.forEach((x) => out.push('| ' + [x.id, x.name, rs(x.aum)].map(cell).join(' | ') + ' |')); }
+  return out;
 }
 
 /* "Jiska mobile no add nhi hai": the book's total, how many lack the field, and who.

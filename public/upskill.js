@@ -35,7 +35,9 @@ function apprConfig(){
   if(!(out.selfWeight + out.mgmtWeight > 0)){ out.selfWeight = APPR_DEFAULTS.selfWeight; out.mgmtWeight = APPR_DEFAULTS.mgmtWeight; }
   return out;
 }
-function apprOf(self, mgmt, w){
+/* A share that holds only Break Downs earns nothing (08-12-2026): its points are 0 whatever the rating. */
+function apprOf(self, mgmt, w, earns){
+  if(earns === false) return {score: 0, points: 0};
   const score = Math.round(((Number(self) || 0) * w.selfWeight + mgmt * w.mgmtWeight) / (w.selfWeight + w.mgmtWeight) * 100) / 100;
   return {score, points: Math.round(score * w.pointsPerStar)};
 }
@@ -166,7 +168,9 @@ function catTableHtml(k, rows){
   return `<div class="table-wrap" style="margin-top:10px"><table id="upTable" data-cat="${k}"><thead><tr><th>Date</th><th>Team member</th>${learn ? '<th>Source</th><th>Self-rating</th>' : ''}<th>${c.ic} ${esc(c.label)}</th>${learn ? '<th>Management rating</th><th>Points</th>' : ''}</tr></thead><tbody>
     ${list.slice(0, 500).map(r=>`<tr data-id="${esc(r.id)}"><td style="white-space:nowrap">${esc(fmtDate(r.date))}</td><td>${personCell(r)}</td>
       ${learn ? `<td>${esc(r.source || '—')}</td><td>${hrStars(r.impact)}</td>` : ''}
-      <td class="lg-remark"><ul class="up-entries">${hrLgList(r, k).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${r.editedAt ? hrLearningEditedNote(r) : ''}</td>
+      <td class="lg-remark"><ul class="up-entries">${Array.isArray(r.entries)
+        ? hrLgEntriesOf(r).filter(e=>e.type === c.t).map(e=>`<li>${esc(e.type === 'learning' ? e.text : e.remarks)} ${hrStars(e.impact, 11)}${hrLgEntryDetail(e)}</li>`).join('')
+        : hrLgList(r, k).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${r.editedAt ? hrLearningEditedNote(r) : ''}</td>
       ${learn ? `<td>${reviewCell(r)}</td><td><b>${r.review ? esc(String(r.review.points)) : '—'}</b></td>` : ''}</tr>`).join('')}
   </tbody></table></div>${list.length > 500 ? `<div class="small-note">Showing 500 of ${list.length} — export for all.</div>` : ''}`;
 }
@@ -196,10 +200,13 @@ function journeyHtml(f, rows){
 window.upExport = function(){
   const rows = upRows(upFilter());
   const out = [];
-  rows.forEach(r=>HR_LG_CATS.forEach(c=>hrLgList(r, c.k).forEach((x, i)=>out.push({Date: r.date, 'Employee ID': empIdOf(r), Employee: nameOf(r), Branch: branchOf(r),
-    Category: c.label, Entry: x, 'Learning Source': r.source || '', 'Self Rating': r.impact || '',
-    'Management Rating': r.review ? r.review.rating : '', 'Appreciation Points': r.review ? r.review.points : '', 'Shared At': r.at || ''}))));
-  exportDownload('upskill-' + exportStamp() + '.csv', exportCsvText(out, ['Date','Employee ID','Employee','Branch','Category','Entry','Learning Source','Self Rating','Management Rating','Appreciation Points','Shared At']));
+  /* one line per entry, with its own kind, growth impact and fields (08-12-2026); a Break Down carries 0 points */
+  rows.forEach(r=>hrLgEntriesOf(r).forEach(e=>{ const c = HR_LG_CATS.find(x=>x.t === e.type) || HR_LG_CATS[0];
+    out.push({Date: r.date, 'Employee ID': empIdOf(r), Employee: nameOf(r), Branch: branchOf(r),
+    Category: c.label, Entry: e.type === 'learning' ? e.text || '' : e.remarks || '', 'Growth Impact': e.impact || '', Why: e.why || '', 'Learning From It': e.learning || '', 'Action Point': e.action || '',
+    'Learning Source': e.type === 'learning' ? e.source || '' : '', 'Self Rating (day)': r.impact || '',
+    'Management Rating': r.review ? r.review.rating : '', 'Appreciation Points': e.type === 'breakdown' ? 0 : r.review ? r.review.points : '', 'Shared At': r.at || ''}); }));
+  exportDownload('upskill-' + exportStamp() + '.csv', exportCsvText(out, ['Date','Employee ID','Employee','Branch','Category','Entry','Growth Impact','Why','Learning From It','Action Point','Learning Source','Self Rating (day)','Management Rating','Appreciation Points','Shared At']));
 };
 
 /* ---- rating a share ---- */
@@ -227,7 +234,8 @@ window.upRatePick = function(n){
   const r = hrLearningAll().find(x=>x && x.id === st.id); const w = apprConfig();
   const el = document.getElementById('upRateCalc'); if(!el || !r) return;
   if(!n){ el.innerHTML = '<span class="small-note">Pick 1 to 5 stars.</span>'; return; }
-  const a = apprOf(r.impact, n, w);
+  const a = apprOf(r.impact, n, w, hrLgEarns(r));
+  if(!hrLgEarns(r)){ el.innerHTML = 'Only Break Down entries on this day — a Break Down carries <b id="upRatePoints">0</b> appreciation points.'; return; }
   el.innerHTML = `Weighted rating: (${Number(r.impact) || 0} × ${w.selfWeight} + ${n} × ${w.mgmtWeight}) ÷ ${w.selfWeight + w.mgmtWeight} = <b>${a.score}</b> · Appreciation points: <b id="upRatePoints">${a.points}</b>`;
 };
 window.upRateSave = async function(){
@@ -238,7 +246,7 @@ window.upRateSave = async function(){
   const was = before.find(x=>x && x.id === st.id);
   if(!was || !apprCanRate(was)) return;
   const w = apprConfig();
-  const a = apprOf(was.impact, st.rating, w);
+  const a = apprOf(was.impact, st.rating, w, hrLgEarns(was));
   const note = String((document.getElementById('upRateNote') || {}).value || '').trim();
   const review = {rating: st.rating, note, by: u.id, byName: u.name || '', at: new Date().toISOString(), selfRating: Number(was.impact) || 0,
     selfWeight: w.selfWeight, mgmtWeight: w.mgmtWeight, pointsPerStar: w.pointsPerStar, score: a.score, points: a.points};

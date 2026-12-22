@@ -94,7 +94,7 @@ function maPanOf(v){ const p = String(v || '').replace(/\s+/g, '').toUpperCase()
    ===================================================================== */
 const MaExtract = (function(){
   const AUM_FIELDS = ['client_name','client_id','pan','mobile','email','dob','branch','rm_name','associate','asset_class','category','security_name','isin','identifier','quantity',
-    'avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr','as_of','start_date','end_date','level'];
+    'avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr','as_of','start_date','end_date','level','collateral_value'];
   const CLIENT_SYNONYMS = {
     client_name: ['client name','client','investor name','investor','customer name','customer',
       'account holder','account holder name','holder name','first holder','first holder name',
@@ -125,20 +125,27 @@ const MaExtract = (function(){
     isin: ['isin','isin code','isin no'],
     identifier: ['symbol','ticker','scrip code','trading symbol','folio no','folio number','folio','code'],
     quantity: ['quantity','qty','units','balance units','no of shares','shares','holding qty',
-      'available qty','closing units','unit balance','quantity available'],
+      'available qty','closing units','unit balance','quantity available',
+      /* broker holding statements (Mangal Keshav "Client Holding As on"): the quantity column is "Total Holding" */
+      'total holding','total holdings','holding quantity','total qty','total quantity','net holding','free holding','holding units'],
     avg_cost: ['avg cost','average cost','avg price','average price','buy price','purchase price',
-      'cost price','avg nav','average nav','purchase nav','avg buy price','average buy price','avg cost price'],
+      'cost price','avg nav','average nav','purchase nav','avg buy price','average buy price','avg cost price',
+      'buy avg','buy average','avg buy','average buy','buy avg price','buy avg rate','avg buy rate'],
     invested: ['invested amount','invested value','invested','investment amount','investment value',
       'amount invested','cost value','total cost','purchase value','buy value','book value',
       'cost of acquisition','cost','inv cost','investment cost','purchase cost'],
-    current_price: ['current price','ltp','market price','current nav','nav','last price','cmp',
-      'close price','closing price','price','closing nav','latest nav','latest price'],
-    current_value: ['current value','market value','present value','valuation','current amount',
+    current_price: ['nav price','current price','ltp','market price','current nav','nav','last price','cmp',
+      'close price','closing price','price','closing nav','latest nav','latest price','rate','closing rate','market rate'],
+    current_value: ['holding value','holding val','holdings value','total holding value','current value','market value','present value','valuation','current amount',
       'closing value','mkt value','value','current market value','market val','total value',
       'closing balance','curr value','cur value','outstanding','outstanding amount','loan outstanding',
       'principal outstanding','loan amount','nav value'],
     gain_loss: ['gain loss','gain','p l','pnl','unrealised p l','unrealized p l','unrealised gain',
-      'unrealized gain','profit loss','returns','absolute return','notional gain','net gain','overall gain'],
+      'unrealized gain','profit loss','returns','absolute return','notional gain','net gain','overall gain',
+      'notional pnl','notional p l','notional profit loss','unrealised pnl','unrealized pnl'],
+    /* what a broker lends against the holding (after its VAR margin / haircut): collateral, never the holding's value */
+    collateral_value: ['value after var','value after haircut','value after hair cut','net value after var','collateral value',
+      'pledge value','pledged value','margin value','var value','haircut value'],
     return_pct: ['gain %','return %','returns %','p l %','pnl %','change %','% change',
       'abs return %','absolute return %','net chg %','% gain','abs ret %'],
     xirr: ['xirr','xirr %','cagr','cagr %','annualised return','annualized return','irr'],
@@ -149,8 +156,9 @@ const MaExtract = (function(){
       'lock in date','lock in end date','exit date'],
   }, DETAIL_SYNONYMS);
   const AUM_IGNORE = new Set(['realised gain','realized gain','realised p l','realized p l','realised gain loss',
-    'dividend','dividend amount','sch wgt %','weight %','weightage %','avg days','holding days','sip date']);
-  const AUM_NUMERIC = new Set(['quantity','avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr']);
+    'dividend','dividend amount','sch wgt %','weight %','weightage %','avg days','holding days','sip date',
+    'var %','var','var margin','var percentage','var margin %','haircut %','haircut','elm %','elm']);
+  const AUM_NUMERIC = new Set(['quantity','avg_cost','invested','current_price','current_value','gain_loss','return_pct','xirr','collateral_value']);
 
   const SIP_FIELDS = ['client_name','client_id','pan','mobile','email','dob','branch','rm_name','associate','asset_class','security_name','isin','identifier','sip_amount',
     'frequency','sip_day','start_date','end_date','status','as_of'];
@@ -231,7 +239,14 @@ const MaExtract = (function(){
   /* Column names the firm has taught it (Upload page › Column names):
      a heading, exactly as a file spells it, and the field it is. */
   let CUSTOM = new Map();
-  const TOTAL_ROW = /^(grand\s+)?(sub\s*)?total\b|^net\s+total|^overall/i;
+  /* "STP Grand Total:", "SIP Total" — a section's own total line, not an investment (14-12-2026). */
+  const TOTAL_ROW = /^((stp|swp|sip|scheme|folio|category|portfolio|client|investor)\s+)?(grand\s+)?(sub\s*)?total\b|^net\s+total|^overall/i;
+  /* A transfer table is not a list of SIPs or holdings (14-12-2026): Finowise's Current Portfolio has an
+     "STP Summary" (Folio | From Scheme Name | To Scheme Name | … | Frequency | Amount) below the holdings.
+     Its "Scheme Name", "Frequency" and "Amount" made it look like a SIP table, so each STP came in as a
+     SIP of the From scheme and the "STP Grand Total:" line as another. */
+  const TRANSFER_HEAD = /^(from|to|source|target|destination)\s+(scheme|fund|plan)\b/;
+  const TRANSFER_TITLE = /^\s*(stp|swp|systematic\s+transfer|systematic\s+withdrawal)\b/i;
   const CLIENT_HEADING = /^(?:client|investor|customer|account\s+holder|holder)(?:\s*name)?\s*[:\-–]\s*(.+?)(?:\s+(?:pan|client\s*(?:id|code)|ucc)(?:\s*no)?\s*[:\-–]\s*([A-Z0-9]+))?\s*$/i;
   const NAME_PAN = /^(?:(?:client|investor|customer)?\s*name\s*[:\-–]\s*)?([A-Za-z][A-Za-z .'&-]{1,80}?)\s*\(\s*([A-Z]{5}[0-9]{4}[A-Z])\s*\)\s*$/;
   const SECTION_END = /\b(transactions?|txn|trxn|realised|realized|redeemed|redemptions?|past|closed|sold|switch(es)?|capital gains?|dividend history|stp|swp|cash ?flows?|sip details|sip summary|systematic)\b/i;
@@ -244,6 +259,7 @@ const MaExtract = (function(){
     s = s.replace(/[^a-z0-9% ]+/g, ' ').replace(/\b(pct|percent|percentage)\b/g, '%');
     return s.split(/\s+/).filter(Boolean).join(' ');
   }
+  const EXACT_ONLY = new Set(['rate', 'var']);
   function matchField(header){
     const h = norm(header);
     if(!h || h.length > 60) return null;
@@ -258,6 +274,7 @@ const MaExtract = (function(){
       P.synonyms[field].forEach(syn=>{
         let score;
         if(h === syn) score = 100 + syn.length;
+        else if(EXACT_ONLY.has(syn)) return;          /* "rate" is a price only as a whole header, never inside "Coupon Rate" */
         else if(new RegExp('(^|\\s)' + reEsc(syn) + '(\\s|$)').test(h)) score = syn.length;
         else return;
         if(score > bestScore){ best = field; bestScore = score; }
@@ -288,7 +305,7 @@ const MaExtract = (function(){
     if(!s) return null;
     let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
     if(m) return m[1] + '-' + m[2] + '-' + m[3];
-    m = /^(\d{1,2})[-/ ]([A-Za-z]{3,9}|\d{1,2})[-/ ](\d{2,4})$/.exec(s);
+    m = /^(\d{1,2})[-/. ]([A-Za-z]{3,9}|\d{1,2})[-/. ](\d{2,4})$/.exec(s);
     if(m){
       const mon = /\d/.test(m[2]) ? Number(m[2]) : MONTHS[m[2].slice(0, 3).toLowerCase()];
       let year = Number(m[3]);
@@ -323,7 +340,15 @@ const MaExtract = (function(){
   function findHeader(rows, maxScan){
     const scan = maxScan || (P.special ? 40 : 400);
     let best = null;
+    let title = '';
     rows.slice(0, scan).forEach((row, idx)=>{
+      /* the section title right above this row ("STP Summary", "SIP Summary"): a lone text cell */
+      const filled = row.filter(c=>!blank(c));
+      if(!filled.length) return;
+      const above = title;
+      title = filled.length === 1 && typeof filled[0] === 'string' && parseNumber(filled[0]) === null ? filled[0] : '';
+      if(title) return;
+      if(row.some(c=>typeof c === 'string' && TRANSFER_HEAD.test(norm(c))) || TRANSFER_TITLE.test(above)) return;
       const mapping = {}, used = new Set();
       row.forEach((cell, col)=>{
         const field = matchField(cell);
@@ -418,6 +443,10 @@ const MaExtract = (function(){
   function complete(rec){
     const q = rec.quantity;
     if(rec.invested === null && q !== null && rec.avg_cost !== null) rec.invested = round(q * rec.avg_cost, 2);
+    /* no cost column, but the statement's own P&L ("Notional PNL"): what was put in is the holding's value less that gain */
+    if(rec.invested === null && rec.current_value === null && q !== null && rec.current_price !== null && rec.gain_loss !== null)
+      rec.current_value = round(q * rec.current_price, 2);
+    if(rec.invested === null && rec.current_value !== null && rec.gain_loss !== null) rec.invested = round(rec.current_value - rec.gain_loss, 2);
     if(rec.current_value === null && q !== null && rec.current_price !== null) rec.current_value = round(q * rec.current_price, 2);
     if(rec.avg_cost === null && q && rec.invested !== null) rec.avg_cost = round(rec.invested / q, 4);
     if(rec.current_price === null && q && rec.current_value !== null) rec.current_price = round(rec.current_value / q, 4);
@@ -442,7 +471,8 @@ const MaExtract = (function(){
     return holdings;
   }
   function reportDate(texts){
-    const re = /(?:as\s+on|as\s+of|as\s+at|statement\s+date|valuation\s+date|report\s+date|holding\s+date)[:\s]*(\d{1,2}[-/ ][A-Za-z0-9]{2,9}[-/ ]\d{2,4}|\d{4}-\d{2}-\d{2})/i;
+    /* "As on", "As of", and the run-together "Ason" of some broker statements ("Client Holding Ason 28/11/2026") */
+    const re = /(?:as\s*on|as\s+of|as\s+at|statement\s+date|valuation\s+date|report\s+date|holding\s+date)[:\s]*(\d{1,2}[-/. ][A-Za-z0-9]{2,9}[-/. ]\d{2,4}|\d{4}-\d{2}-\d{2})/i;
     for(const t of texts){ const m = re.exec(t); if(m) return parseDate(m[1]); }
     return null;
   }
@@ -1338,6 +1368,21 @@ async function maMarkHistoryRemoved(ids){
   (DB.importHistory || []).forEach(h=>{ if(h && h.uploadId && set.has(h.uploadId) && !h.uploadRemovedAt){ h.uploadRemovedAt = at; h.uploadRemovedBy = currentUser; n++; } });
   if(n) await save('importHistory');
   return n;
+}
+/* Removing uploads without asking (the caller has asked): the import history's Delete uses it for every
+   upload a deleted import brought in (15-12-2026). Returns what was removed. */
+async function maRemoveUploadsNow(ids){
+  const set = new Set(ids || []);
+  const gone = (DB.assetUploads || []).filter(x=>x && set.has(x.id));
+  if(!gone.length) return [];
+  DB.assetUploads = (DB.assetUploads || []).filter(x=>!(x && set.has(x.id)));
+  await save('assetUploads');
+  await maMarkHistoryRemoved(gone.map(u=>u.id));
+  for(const u of gone){ delete DB[maRowsKey(u.id)]; await sdel(maRowsKey(u.id)); if(u.hasFile) await sdel(maFileKey(u.id)); }
+  maInvalidate();
+  for(const u of gone) await logAudit('Import', u.id, 'Multi-asset upload removed', [
+    {field:'Upload', oldValue: u.platform + ' · ' + u.product + ' · ' + MA_KIND_LABEL[u.kind] + ' v' + u.version + ' · ' + u.file, newValue: ''}]);
+  return gone;
 }
 async function maRemoveUpload(id){
   if(!maCanUpload()){ alert('You do not have permission to remove uploads.'); return; }
@@ -2545,9 +2590,9 @@ async function maNjValuation(file){
   for(const sh of (book.sheets || [])){
     const rows = (sh.rows || []).map(r=>Array.from(r || [], v=>v === undefined || v === null ? '' : String(v).trim()));
     const title = rows.slice(0, 3).map(r=>r.join(' ')).join(' ');
-    if(!/scheme\s*wise\s*summary/i.test(title) || !/valuation\s*report/i.test(title)) continue;
+    if(!/scheme\s*wise/i.test(title) || !/valuation\s*report/i.test(title)) continue;
     const hi = rows.findIndex(r=>r.some(c=>/^scheme$/i.test(c)) && r.some(c=>/current\s*value/i.test(c)));
-    if(hi < 0) continue;
+    if(hi < 0){ const tx = maNjValuationTxn(rows, title); if(tx) return tx; continue; }
     const H = rows[hi].map(c=>c.toLowerCase());
     const col = rx => H.findIndex(h=>rx.test(h));
     const C = {scheme: col(/^scheme$/), sub: col(/sub\s*type/), amount: col(/^amount/), units: col(/no\.?\s*of\s*unit|units/), value: col(/^current\s*value/),
@@ -2590,6 +2635,68 @@ async function maNjValuation(file){
         + money(inv) + ' invested, ' + money(cur) + ' current value' + (asOf ? ', as on ' + fmtDate(asOf) : '')]};
   }
   return null;
+}
+/* NJ — SCHEME WISE VALUATION REPORT, TRANSACTION BY TRANSACTION (07-12-2026).
+   The other shape of NJ's valuation report ("Scheme Wise - Valuation Report", not "… Summary"):
+   no Scheme column. Each scheme is a heading line of its own, then one line per purchase
+   (Sr. No., Investor, UCC, ISIN, Folio No, Date, Sub Type = the transaction type, Amount, units,
+   Current Value…), then that scheme's "Sub Total". Read as one holding per scheme: the heading's
+   name, the lines' ISIN and folio(s), and the Sub Total's own amount, units and current value
+   (the lines added up only when a scheme has no Sub Total). Before this the generic reader took
+   the Folio No column ("*1234567", NJ's mark for a dematerialised folio) for the scheme name and
+   made a holding of every purchase. */
+function maNjValuationTxn(rows, title){
+  const P = MaExtract;
+  const hi = rows.findIndex(r=>/^sr\.?\s*no/i.test(r[0] || '') && r.some(c=>/^folio/i.test(c)) && r.some(c=>/current\s*value/i.test(c)));
+  if(hi < 0) return null;
+  const H = rows[hi].map(c=>c.toLowerCase());
+  const col = rx => H.findIndex(h=>rx.test(h));
+  const C = {investor: col(/^investor/), isin: col(/^isin/), folio: col(/^folio/), amount: col(/^amount/), units: col(/no\.?\s*of\s*unit|^units?$/),
+    value: col(/^current\s*value/), ann: col(/annuali[sz]ed/), abs: col(/abs\.?\s*return/)};
+  if(C.value < 0) return null;
+  const dm = /as\s*on\s*date\s*:?\s*(\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{2,4})/i.exec(title);
+  const asOf = dm ? P.parseDate(dm[1]) : null;
+  let mobile = '', email = '';
+  rows.slice(0, hi).forEach(r=>{
+    if(/^mobile$/i.test(r[0]) && /\d{10}/.test(String(r[1]).replace(/\D/g, ''))) mobile = String(r[1]).replace(/\D/g, '').slice(-10);
+    if(/^e-?mail$/i.test(r[0]) && /@/.test(r[1])) email = r[1];
+  });
+  const top = rows.slice(1, 6).map(r=>r[0]).find(c=>c && !/^(address|city|pincode|phone|e-?mail|mobile)$/i.test(c) && !/valuation\s*report/i.test(c)) || '';
+  const num = (r, k) => C[k] >= 0 ? P.parseNumber(r[C[k]]) : null;
+  const out = [];
+  let cur = null, portfolioXirr = null;
+  const emit = (sub) => {
+    if(!cur || !cur.lines) { cur = null; return; }
+    const sum = k => cur.sum[k];
+    const h = {client_name: cur.investor || top || null, security_name: cur.scheme, isin: cur.isin || null,
+      identifier: [...cur.folios].join(', ') || null, invested: sub ? num(sub, 'amount') : sum('amount'), quantity: sub ? num(sub, 'units') : sum('units'),
+      current_value: sub ? num(sub, 'value') : sum('value'), xirr: sub ? num(sub, 'ann') : null, return_pct: sub ? num(sub, 'abs') : null,
+      as_of: asOf, asset_class: P.inferAssetClass(cur.scheme, null, null, null)};
+    const cd = {}; if(mobile) cd.mobile = mobile; if(email) cd.email = email; h.cd = cd;
+    if(h.current_value !== null && h.invested !== null) h.gain_loss = Math.round((h.current_value - h.invested) * 100) / 100;
+    out.push(h); cur = null;
+  };
+  for(let i = hi + 1; i < rows.length; i++){
+    const r = rows[i], first = r[0] || '', filled = r.filter(c=>c !== '');
+    if(/^grand\s*total/i.test(first)){ emit(null); if(C.ann >= 0) portfolioXirr = P.parseNumber(r[C.ann]); break; }
+    if(/^sub\s*total/i.test(first)){ emit(r); continue; }
+    if(/^return\s*:|^current value of your|^note\b/i.test(first)) continue;
+    if(filled.length === 1 && first && !/^\d+$/.test(first)){ emit(null); cur = {scheme: first, isin: '', investor: '', folios: new Set(), lines: 0, sum: {amount: 0, units: 0, value: 0}}; continue; }
+    if(!cur || !/^\d+$/.test(first)) continue;
+    cur.lines++;
+    if(!cur.isin && C.isin >= 0 && /^INF[A-Z0-9]{9}$/i.test(r[C.isin])) cur.isin = r[C.isin].toUpperCase();
+    if(!cur.investor && C.investor >= 0 && r[C.investor]) cur.investor = r[C.investor];
+    if(C.folio >= 0 && r[C.folio]) cur.folios.add(String(r[C.folio]).replace(/^\*/, ''));
+    ['amount', 'units', 'value'].forEach(k=>{ const v = num(r, k); if(v !== null) cur.sum[k] += v; });
+  }
+  emit(null);
+  if(!out.length) return null;
+  if(portfolioXirr !== null) out.forEach(h=>{ h.portfolio_xirr = portfolioXirr; });
+  const name = out[0].client_name || 'the investor';
+  const inv = out.reduce((n, h)=>n + (h.invested || 0), 0), val = out.reduce((n, h)=>n + (h.current_value || 0), 0);
+  return {fmt: {id: 'nj_valuation', label: 'NJ — Scheme Wise Valuation Report (transaction-wise)'}, rows: out, failed: 0,
+    notes: ['Read as NJ’s Scheme Wise Valuation Report (transaction-wise) for ' + name + ': ' + out.length + ' schemes, '
+      + money(inv) + ' invested, ' + money(val) + ' current value' + (asOf ? ', as on ' + fmtDate(asOf) : '')]};
 }
 /* OMNISCIENCE — DETAILED PORTFOLIO REPORT (24-11-2026).
    Every Omniscience product (Stocks and PMS) is uploaded as Omniscience's own Detailed Portfolio

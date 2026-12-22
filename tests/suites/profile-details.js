@@ -193,6 +193,9 @@ suite({mail: true}, async t => {
 
   t.section('desktop notifications');
 
+  /* The browser's permission is faked here; the test browser itself still refuses a real push subscription
+     (headless, incognito), which the page catches and logs as "push …" while notifications stay on. */
+  t.expectConsole(/push AbortError|Push API in incognito/);
   await t.step('Enable asks the browser, and ENABLED only when it agrees', async () => {
     const r = await t.eval(async ()=>{
       const real = window.Notification;

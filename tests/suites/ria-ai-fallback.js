@@ -262,6 +262,42 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
       return 'the two clients; no [' + sop.id + '] steps';
     });
 
+    await step('one client’s portfolio and one branch’s book, answered by BOSS when the provider cannot', async () => {
+      gemini('503');
+      const cpa = { client: { id: 'CMS-ZZP', name: 'ZZ Portfolio Person', branch: 'Pune', rm: 'ZZ RM', riskProfile: 'Moderate' }, totalAum: 2500000, totalSip: 10000, holdingsCount: 2,
+        allocation: { equity: { value: 2000000, pct: 80 }, debt: { value: 500000, pct: 20 }, hybrid: { value: 0, pct: 0 }, gold: { value: 0, pct: 0 }, liquid: { value: 0, pct: 0 }, unclassified: { value: 0, pct: 0 } },
+        schemes: [{ name: 'ZZ Flexi Cap', category: 'Flexi Cap', folio: 'F1', currentValue: 2000000 }, { name: 'ZZ Short Duration', category: 'Short Duration', folio: '—', currentValue: 500000 }] };
+      const ask = (data, q) => admin.post('/api/ai/chat', { connector: 'gemini', system: 'You are RIA AI.', maxTokens: 1200, messages: [{ role: 'user', content: '<data>\n' + JSON.stringify(data) + '\n</data>\n\nQuestion: ' + q }] });
+      const a = await ask({ clientPortfolioAnalysis: cpa }, 'iska portfolio analysis do');
+      const b = await ask({ branchAnalysis: { branch: 'Pune', totalClients: 2, totalAum: 4500000, totalSip: 10000, topClients: [{ id: 'CMS-ZZP', name: 'ZZ Portfolio Person', aum: 2500000 }] } }, 'Pune branch ka portfolio analysis do');
+      gemini('ok');
+      const t1 = (a.json && a.json.text) || '', t2 = (b.json && b.json.text) || '';
+      if (!t1.startsWith('**📊 Portfolio Analysis: ZZ Portfolio Person (CMS-ZZP)**') || !t1.includes('• **Total Portfolio (AUM):** ₹25,00,000 | **Monthly SIP:** ₹10,000') || !t1.includes('- Equity: 80% (₹20,00,000)')
+        || !t1.includes('| ZZ Flexi Cap | Flexi Cap | F1 | ₹20,00,000 |') || !/above the 40–60% band for a Moderate investor/.test(t1) || /\[[a-z]+-[a-z-]+\]/.test(t1))
+        throw new Error('client: ' + t1.slice(0, 700));
+      if (!t2.startsWith('**🏢 Pune Branch Portfolio Summary**') || !t2.includes('• **Total Branch AUM:** ₹45,00,000') || !t2.includes('| CMS-ZZP | ZZ Portfolio Person | ₹25,00,000 |')) throw new Error('branch: ' + t2.slice(0, 500));
+      return 'portfolio: header, AUM / SIP, allocation, scheme table, verdict (equity 80% above the Moderate band); branch: summary and top clients';
+    });
+
+    await step('scheme signals, goal gap and mature clients from the quartile matrix, answered by BOSS when the provider cannot', async () => {
+      gemini('503');
+      const data = { schemeSignals: { client: { id: 'CMS-ZZQ', name: 'ZZ Quartile Person' }, source: 'Firm 10-year quartile consistency matrix (2014–2023), as supplied by the firm',
+          switches: [{ scheme: 'DSP Midcap Fund', current: 260000, signal: 'DSP Midcap Fund (₹2.6 L) ranked Bottom in 2020, 2021, 2022. Switch to Motilal Oswal Midcap Fund (90% consistency).' }],
+          reduce: [{ scheme: 'ZZ Big Holding Fund', current: 900000, signal: 'ZZ Big Holding Fund: 41% of the portfolio in this one holding, above the 25% limit — trim toward 25%.' }],
+          review: [{ scheme: 'ZZ Unknown Fund', current: 50000, signal: 'ZZ Unknown Fund: not in the firm’s quartile ranking sheet; review it against its category peers.' }],
+          holds: [{ scheme: 'Kotak Flexi Cap Fund', current: 610000 }], freshAllocation: 'Best-ranked peers in the sheet for fresh SIPs: Parag Parikh Flexi Cap / Mirae Asset Large & Midcap.' },
+        goalGap: { client: 'ZZ Quartile Person', goals: [{ goal: 'Child education', target: 2500000, year: '2034', years: 7.6, rate: 12, sipNeeded: 17420 }], currentSip: 5000, corpus: 1600000, sipNeededTotal: 17420, sipGap: 12420, note: 'Illustrative.' },
+        matureRebalancing: { total: 1, totalValue: 800000, clients: [{ name: 'ZZ Senior', age: 61, yearsToGoal: null, midSmallValue: 800000, schemes: ['Kotak Midcap Fund'] }], strategy: '15% Liquid / 35% Corporate Debt / 50% Growth Equity.' } };
+      const r = await admin.post('/api/ai/chat', { connector: 'gemini', system: 'You are RIA AI.', maxTokens: 1200, messages: [{ role: 'user', content: '<data>\n' + JSON.stringify(data) + '\n</data>\n\nQuestion: iska switch analysis do aur goal gap batao' }] });
+      gemini('ok');
+      const t = (r.json && r.json.text) || '';
+      if (!t.includes('**🔴 Switch (1):**') || !/Switch to Motilal Oswal Midcap Fund/.test(t) || !t.includes('**🟢 Hold (1):** Kotak Flexi Cap Fund (₹6,10,000)') || !t.includes('**🟠 Reduce (1):**')
+        || !/\*\*⚪ Review \(1\):\*\*\n- ZZ Unknown Fund/.test(t) || /\b(Buy|Sell)\b/.test(t)
+        || !t.includes('| Child education | ₹25,00,000 | 2034 (7.6 yrs @ 12%) | ₹17,420/mo |') || !t.includes('**Gap:** ₹12,420/mo') || !t.includes('**🧓 Mature clients to de-risk: 1**') || /\[[a-z]+-[a-z-]+\]/.test(t))
+        throw new Error(t.slice(0, 900));
+      return 'Switch / Reduce / Review / Hold blocks (no Buy or Sell), goal table with the gap, mature clients and the bucket strategy; no SOP';
+    });
+
     await step('Gemini overloaded on its model is tried next on gemini-2.5-flash, whose answer is used', async () => {
       gemini('ok'); mode['gemini-2.5-pro'] = '503';
       const n = seen.length;
@@ -552,16 +588,16 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
         return 'total ' + inr(TOTAL) + '; Equity 74.8 / Liquid 16.4 / Debt 8.8; donut drawn; ' + r.charts.length + ' charts; PDF button shown';
       });
 
-      await step('buy / sell / hold / switch and risky-to-safe: switch ₹2,48,750, exit load ₹1,382, with the comparison chart and the governance note', async () => {
+      await step('hold / reduce / switch and risky-to-safe: reduce ₹2,48,750, exit load ₹1,382, with the comparison chart and the governance note', async () => {
         const r = await askI('buy sell hold switch and risky to safe switch for ZZ Intel Client');
         clean(r);
         const sw = r.charts.find((c) => /Risky-to-safe/.test(c.title));
         const share = 248750 / 720000, tax = Math.round((120000 * share * 12.5 + 150000 * share * 20) / 100);
-        if (!sw || !/₹2,48,750/.test(sw.sub) || !/₹1,382/.test(sw.sub) || !sw.sub.includes(inr(tax)) || !r.charts.some((c) => /Buy \/ Sell \/ Hold \/ Switch/.test(c.title))
+        if (!sw || !/₹2,48,750/.test(sw.sub) || !/₹1,382/.test(sw.sub) || !sw.sub.includes(inr(tax)) || !r.charts.some((c) => /^Hold \/ Reduce \/ Switch — /.test(c.title)) || r.charts.some((c) => /\b(Buy|Sell)\b/.test(c.title + ' ' + (c.sub || '')))
           || !r.dom.some((d) => d.kind === 'donut2' && d.svg === 'ria-donut2' && /Suggested/.test(d.text))
           || !/human advisor & client approval is mandatory/.test(r.text) || !r.dom.some((d) => d.svg === 'ria-bars'))
           throw new Error(JSON.stringify({ charts: r.charts, text: r.text.slice(0, 500) }));
-        return 'small + mid 38.2% vs 25% ceiling → switch ₹2,48,750; load ₹1,382; tax ' + inr(tax);
+        return 'small + mid 38.2% vs 25% ceiling → reduce ₹2,48,750; load ₹1,382; tax ' + inr(tax);
       });
 
       await step('tax harvesting: ₹1,25,000 tax-free, ₹15,625 saved, ₹1,95,000 still taxable, ₹10,000 loss — before/after chart', async () => {
@@ -729,7 +765,7 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
         const f2 = fs.readFileSync(await d2.path());
         const info = await pg2.evaluate((i) => { const b = bossTurnPdfBlocks(i); const raw = pdfRender(b, { footer: RIA_PDF_FOOT });
           return { head: raw.slice(0, 5), blocks: b.length, kinds: [...new Set(b.map((x) => x.t))], text: b.map((x) => [x.text, x.label, x.value, x.title].concat((x.items || []).map((it) => it.label)).filter(Boolean).join(' ')).join(' | ') }; }, r.i);
-        const want = ['Freedom LifeX Wealth Advisory Report', 'ZZ Intel Client', 'Executive summary', 'Asset allocation', 'Tax harvesting', 'Risk analytics', 'Future projection',
+        const want = ['Finowise Freedom LLP Wealth Advisory Report', 'ZZ Intel Client', 'Executive summary', 'Asset allocation', 'Tax harvesting', 'Risk analytics', 'Future projection',
           'Cross-sell', 'Std dev (sigma)', 'Mean return (mu)', 'Recommended 3-bucket split', 'Current vs suggested', 'Generated by RIA AI from live BOSS records. Human advisor approval required before execution.'];
         const missing = want.filter((w) => !info.text.includes(w));
         if (f1.slice(0, 5).toString() !== '%PDF-' || f2.slice(0, 5).toString() !== '%PDF-' || info.head !== '%PDF-' || missing.length
@@ -937,7 +973,7 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
         const a = await sliceOf('Varanasi branch ke March birthday wale clients');
         if (!isSlice(a) || a.table.rows.length !== 1 || a.table.rows[0][0] !== 'ZZ Ravi Kumar' || a.table.cols[1] !== 'Date of birth' || !/Birthday mar/i.test(a.text)) throw new Error(JSON.stringify(a).slice(0, 400));
         const b = await sliceOf('Varanasi branch ke May birthday wale clients');
-        if (!b.table || b.table.rows.length !== 0 || !/Nothing in your visible records matches all of these filters/.test(b.text)) throw new Error(JSON.stringify(b).slice(0, 400));
+        if (b.table || !/^🎂 \*\*No client has a birthday in May in Varanasi branch\.\*\*/.test(b.text)) throw new Error(JSON.stringify(b).slice(0, 400));
         return 'March: ZZ Ravi Kumar; May: none';
       });
       await step('"Varanasi branch ke pending KYC clients" and "… 60+ age wale clients": branch and status, branch and age', async () => {

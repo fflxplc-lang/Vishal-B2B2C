@@ -23,6 +23,16 @@
    The third step is the one that keeps this honest: a fact nobody
    holds is still missing, and still stops the plan. */
 const {suite} = require('../lib/harness');
+const http = require('http');
+/* The client's page looks the PIN up as it is typed; the PIN directory is a stub on the lookup port, as in
+   pin-autofill (without one, the lookup's 502 was an unexplained console error). */
+const LOOKUP_PORT = Number(process.env.BOSS_PORT || 3000) + 252;
+const lookups = http.createServer((req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  if(/^\/pincode\/221001$/.test(req.url)) return res.end(JSON.stringify([{Status:'Success', PostOffice:[
+    {Name:'Varanasi H.O', District:'Varanasi', State:'Uttar Pradesh', Country:'India'}]}]));
+  res.end(JSON.stringify([{Status:'Error', Message:'No records found', PostOffice:null}]));
+});
 
 const LEAD = 'LMS-CARRY';
 
@@ -73,9 +83,7 @@ const FILL = `function(token){
 }`;
 
 suite(async t => {
-  /* A PIN code typed into the form is looked up; this suite runs no lookup
-     service, so the server answers 502, which the form handles. */
-  t.expectConsole(/502/);
+  await new Promise(r => lookups.listen(LOOKUP_PORT, '127.0.0.1', r));
   await t.home();
   let token = '';
 
@@ -157,4 +165,5 @@ suite(async t => {
       throw new Error('it refused without saying why: ' + r.said.join(' / '));
     return 'refused, and said Date of birth';
   });
+  lookups.close();
 });

@@ -46,6 +46,7 @@ function pgSlice(tableId, list, module){
   if(module) window._pgFullIds[module] = {view: pgViewKey(), ids: list.map(r=>r && r.id).filter(Boolean)};
   if(list.length <= PG_SIZE){ delete window._pgVirtual[key]; return list; }
   const pages = Math.ceil(list.length / PG_SIZE);
+  if(window._pg[key] === 'all'){ window._pgVirtual[key] = {total: list.length, page: 'all', pages, from: 0}; return list; }
   let page = Number(window._pg[key]) || 1;
   if(page > pages) page = pages;
   if(page < 1) page = 1;
@@ -102,8 +103,7 @@ function pgApply(root){
         const bar = old && old.isConnected ? old : document.createElement('div');
         bar.className = 'pg-bar';
         bar.setAttribute('data-pg', key0);
-        bar.innerHTML = pgBarHtml(virt.page, virt.pages, virt.total, virt.from, Math.min(virt.from + PG_SIZE, virt.total));
-        bar.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); pgGoVirtual(key0, Number(b.getAttribute('data-go')), table); }));
+        pgFillBar(bar, pgBarHtml(virt.page, virt.pages, virt.total, virt.from, Math.min(virt.from + PG_SIZE, virt.total)), b=>pgGoVirtual(key0, pgTarget(b), table));
         if(!bar.isConnected){ const after = table.closest('.table-wrap') || table; after.parentNode.insertBefore(bar, after.nextSibling); }
         table.__pgBar = bar;
         return;
@@ -119,18 +119,16 @@ function pgApply(root){
         return;
       }
       const pages = Math.ceil(shown.length / PG_SIZE);
-      let page = Number(window._pg[key]) || 1;
-      if(page > pages) page = pages;
-      if(page < 1) page = 1;
-      window._pg[key] = page;
-      const from = (page - 1) * PG_SIZE, to = from + PG_SIZE;
+      const all = window._pg[key] === 'all';
+      let page = all ? 'all' : (Number(window._pg[key]) || 1);
+      if(!all){ if(page > pages) page = pages; if(page < 1) page = 1; window._pg[key] = page; }
+      const from = all ? 0 : (page - 1) * PG_SIZE, to = all ? shown.length : from + PG_SIZE;
       const on = new Set(shown.slice(from, to));
       units.forEach(u=>{ const vis = on.has(u); u.forEach(r=>r.classList.toggle('pg-hide', !vis)); });
       const bar = old && old.isConnected ? old : document.createElement('div');
       bar.className = 'pg-bar';
       bar.setAttribute('data-pg', key);
-      bar.innerHTML = pgBarHtml(page, pages, shown.length, from, Math.min(to, shown.length));
-      bar.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); pgGo(key, Number(b.getAttribute('data-go')), table); }));
+      pgFillBar(bar, pgBarHtml(page, pages, shown.length, from, Math.min(to, shown.length)), b=>pgGo(key, pgTarget(b), table));
       if(!bar.isConnected){
         const after = table.closest('.table-wrap') || table;
         after.parentNode.insertBefore(bar, after.nextSibling);
@@ -139,7 +137,32 @@ function pgApply(root){
     });
   } finally { pgBusy = false; }
 }
+/* The bar's buttons, written only when they change (22-12-2026). "When we click on next page first time it is
+   clickable but next time it is not": a page turn rewrote the buttons of a bar already on the page, and the
+   watcher below took those new buttons for a redraw of the screen and paged again — which wrote them again, every
+   frame, for as long as the screen stayed open. A press then landed on a button replaced between mouse-down and
+   mouse-up, and no click happened. Now the same bar is left alone, and the watcher ignores changes inside a bar.
+   One click handler per bar (on the bar, not on each button), so a bar reused across draws still goes to the
+   table it belongs to now. */
+function pgFillBar(bar, html, go){
+  bar.__pgGo = go;
+  if(bar.__pgHtml !== html){ bar.innerHTML = html; bar.__pgHtml = html; }
+  if(!bar.__pgWired){
+    bar.__pgWired = true;
+    bar.addEventListener('click', e=>{
+      const b = e.target && e.target.closest && e.target.closest('[data-go]');
+      if(!b || !bar.contains(b) || b.disabled) return;
+      e.preventDefault(); e.stopPropagation();
+      if(typeof bar.__pgGo === 'function') bar.__pgGo(b);
+    });
+  }
+}
+/* "All" (09-12-2026): every record the filters leave, on one page; "15 per page" goes back to page 1. */
+function pgTarget(b){ const g = b.getAttribute('data-go'); return g === 'all' ? 'all' : Number(g); }
 function pgBarHtml(page, pages, total, from, to){
+  if(page === 'all') return `<span class="pg-info">Showing <b>all ${total}</b></span>
+    <button type="button" class="pg-all on" aria-pressed="true" disabled>All</button>
+    <button type="button" class="pg-paged" data-go="1">${PG_SIZE} per page</button>`;
   const nums = [];
   const push = n => nums.push(n === page ? `<button type="button" class="pg-n on" aria-current="page" disabled>${n}</button>` : `<button type="button" class="pg-n" data-go="${n}">${n}</button>`);
   const win = new Set([1, pages, page - 1, page, page + 1].filter(n=>n >= 1 && n <= pages));
@@ -148,6 +171,7 @@ function pgBarHtml(page, pages, total, from, to){
   return `<button type="button" class="pg-prev" data-go="${page - 1}" ${page <= 1 ? 'disabled' : ''}>‹ Previous</button>
     <span class="pg-nums">${nums.join('')}</span>
     <button type="button" class="pg-next" data-go="${page + 1}" ${page >= pages ? 'disabled' : ''}>Next ›</button>
+    <button type="button" class="pg-all" data-go="all" title="Show all ${total} on one page">All</button>
     <span class="pg-info">Page <b>${page}</b> of <b>${pages}</b> · ${from + 1}–${to} of ${total}</span>`;
 }
 function pgGo(key, page, table){
@@ -168,7 +192,8 @@ function pgGoVirtual(key, page, table){
 /* A search typed or a filter changed: the lists on this screen start again from page 1. */
 function pgResetHere(){
   const view = (typeof currentView !== 'undefined' ? currentView : '') + ':' + (window._navArg || '') + '|';
-  Object.keys(window._pg).forEach(k=>{ if(k.indexOf(view) === 0) delete window._pg[k]; });
+  // "All" stays chosen through a search or a filter: it still shows every record they leave
+  Object.keys(window._pg).forEach(k=>{ if(k.indexOf(view) === 0 && window._pg[k] !== 'all') delete window._pg[k]; });
 }
 document.addEventListener('input', e=>{
   const t = e.target;
@@ -204,7 +229,9 @@ document.addEventListener('click', e=>{
   const start = () => {
     const obs = new MutationObserver(muts=>{
       if(pgBusy || queued) return;
-      if(muts.every(m=>[...m.addedNodes, ...m.removedNodes].every(n=>n.nodeType !== 1 || (n.classList && n.classList.contains('pg-bar'))))) return;
+      /* a bar's own buttons changing, or a bar added or removed, is not a redraw of the screen */
+      const inBar = n => n && n.nodeType === 1 && n.closest && n.closest('.pg-bar');
+      if(muts.every(m=>inBar(m.target) || [...m.addedNodes, ...m.removedNodes].every(n=>n.nodeType !== 1 || (n.classList && n.classList.contains('pg-bar'))))) return;
       queued = true;
       (window.requestAnimationFrame || setTimeout)(run);
     });
@@ -221,7 +248,7 @@ document.addEventListener('click', e=>{
 .pg-bar button{border:1px solid var(--line);background:var(--card, #fff);color:var(--text);border-radius:8px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer;min-width:32px}
 .pg-bar button:hover:not([disabled]){border-color:var(--accent, var(--info))}
 .pg-bar button[disabled]{opacity:.45;cursor:default}
-.pg-bar .pg-n.on{background:var(--navy, #164B5E);color:#fff;border-color:var(--navy, #164B5E);opacity:1}
+.pg-bar .pg-n.on,.pg-bar .pg-all.on{background:var(--navy, #164B5E);color:#fff;border-color:var(--navy, #164B5E);opacity:1}
 .pg-bar .pg-nums{display:inline-flex;gap:4px;align-items:center}
 .pg-bar .pg-gap{color:var(--muted);padding:0 2px}
 .pg-bar .pg-info{margin-left:auto;color:var(--muted)}

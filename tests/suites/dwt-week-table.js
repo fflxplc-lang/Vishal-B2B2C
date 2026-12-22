@@ -166,8 +166,73 @@ suite(async t => {
     return 'asked: "' + r.asked.split('\n')[0] + '" — declined, nothing added';
   });
 
+  await t.step('a long title in a tall block wraps to show every word; a half-hour block still fits its line', async () => {
+    const r = await t.eval(async (ids)=>{
+      const st = dwtState();
+      const mk = (o)=>Object.assign({id: uid('WA'), userId: st.userId, status: 'Planned', sourceType: 'manual', activityType: 'Blocked / recurring', createdAt: new Date().toISOString(), createdBy: currentUser}, o);
+      const long = 'ZZ With the Branch Head - Branch Review and Quarterly Planning';
+      const tall = mk({date: ids.thu, title: long, plannedStart: '18:00', plannedEnd: '20:30'});
+      const small = mk({date: ids.thu, title: long + ' again', plannedStart: '16:00', plannedEnd: '16:30'});
+      DB.workActivities = DB.workActivities.concat([tall, small]); await save('workActivities');
+      render(); await new Promise(z=>setTimeout(z, 300));
+      const box = document.getElementById('dwtgScroll'); box.scrollTop = box.scrollHeight; await new Promise(z=>setTimeout(z, 50));
+      const look = id => { const c = [...document.querySelectorAll('.dwtg .dwt-block')].find(x=>x.getAttribute('onclick').includes(id));
+        const t = c.querySelector('.dwt-block-title'), cr = c.getBoundingClientRect(), tr = t.getBoundingClientRect();
+        return {lines: Math.round(tr.height / parseFloat(getComputedStyle(t).lineHeight)), whole: t.scrollHeight <= t.clientHeight + 1 && t.scrollWidth <= t.clientWidth + 1,
+          inside: tr.bottom <= cr.bottom + 1, timeInside: (()=>{ const tm = c.querySelector('.dwtg-time'); return !tm || getComputedStyle(tm).display === 'none' || tm.getBoundingClientRect().bottom <= cr.bottom + 1; })()}; };
+      return {tall: look(tall.id), small: look(small.id)};
+    }, ids);
+    if(r.tall.lines < 2 || !r.tall.whole || !r.tall.inside || !r.tall.timeInside) throw new Error('the tall block still cuts its title: ' + JSON.stringify(r.tall));
+    if(!r.small.inside || !r.small.timeInside) throw new Error('the short block spills: ' + JSON.stringify(r.small));
+    return 'the 18:00–20:30 block shows its whole title over ' + r.tall.lines + ' lines; the 30-minute block keeps ' + r.small.lines + ' line(s) inside it';
+  });
+
   await t.step('nothing went wrong on the page', async () => {
     if(t.errors.length) throw new Error(t.errors.join(' | '));
     return 'no page errors';
+  });
+  /* Reported 09-12-2026 with a screenshot: actuals 13:00–13:15, 13:16–13:40, 13:41–14:00 and 14:02–14:30 (none
+     clashing) drawn in two columns, boxes overlapping, because a short block was laid out as a whole slot. */
+  await t.step('back-to-back actual times that do not clash stay in one column and do not overlap', async () => {
+    const r = await t.eval(async (ids)=>{
+      const st = dwtState();
+      const fri = weekDates(st.weekStart).find(d=>new Date(d + 'T00:00:00').getDay() === 5);
+      const mk = (title, ps, pe, as, ae)=>({id: uid('WA'), userId: st.userId, date: fri, title, plannedStart: ps, plannedEnd: pe,
+        actualStart: as, actualEnd: ae, status: 'Completed', sourceType: 'manual', activityType: 'Blocked / recurring', createdAt: new Date().toISOString(), createdBy: currentUser});
+      const list = [mk('ZZ Back A', '13:00', '13:30', '13:00', '13:15'), mk('ZZ Back B', '13:00', '13:30', '13:16', '13:40'),
+        mk('ZZ Back C', '13:00', '14:00', '13:41', '14:00'), mk('ZZ Back D', '14:00', '14:30', '14:02', '14:30')];
+      DB.workActivities = (DB.workActivities || []).concat(list); await save('workActivities');
+      navigate('dwt'); await new Promise(z=>setTimeout(z, 400));
+      const box = [...document.querySelectorAll('.dwtg-chip')].filter(el=>/ZZ Back [A-D]/.test(el.textContent))
+        .map(el=>{ const b = el.getBoundingClientRect(); return {t: el.textContent.match(/ZZ Back ([A-D])/)[1], left: Math.round(b.left), w: Math.round(b.width), top: Math.round(b.top), bottom: Math.round(b.bottom)}; })
+        .sort((a, b)=>a.top - b.top);
+      return box;
+    }, ids);
+    if(r.length !== 4) throw new Error('found ' + r.length + ' of the 4 blocks');
+    if(new Set(r.map(x=>x.left)).size !== 1) throw new Error('not one column: ' + JSON.stringify(r));
+    for(let i = 1; i < r.length; i++) if(r[i].top < r[i - 1].bottom) throw new Error(r[i - 1].t + ' overlaps ' + r[i].t + ': ' + JSON.stringify(r));
+    return 'one column, ' + r.map(x=>x.t + ' ' + (x.bottom - x.top) + 'px').join(' · ');
+  });
+  /* Reported 19-12-2026 with a screenshot: "Connect with…" (a short actual, about 09:39–09:50), "Freedomlifex…"
+     09:50–10:20 and "Branch Meeting" 10:22–11:00 — none clashing — drawn in two columns. A block shorter than the
+     smallest drawn height was counted as that height when columns were shared out, so it "clashed" with 09:50. */
+  await t.step('a short actual followed straight on by the next stays in the same column', async () => {
+    const r = await t.eval(async ()=>{
+      const st = dwtState();
+      const thu = weekDates(st.weekStart).find(d=>new Date(d + 'T00:00:00').getDay() === 4);
+      const mk = (title, ps, pe, as, ae)=>({id: uid('WA'), userId: st.userId, date: thu, title, plannedStart: ps, plannedEnd: pe,
+        actualStart: as, actualEnd: ae, status: 'Completed', sourceType: 'manual', activityType: 'Blocked / recurring', createdAt: new Date().toISOString(), createdBy: currentUser});
+      const list = [mk('ZZ Inline Connect', '09:30', '10:00', '09:39', '09:50'), mk('ZZ Inline Review', '09:30', '10:00', '09:50', '10:20'),
+        mk('ZZ Inline Branch', '10:00', '11:00', '10:22', '11:00')];
+      DB.workActivities = (DB.workActivities || []).concat(list); await save('workActivities');
+      navigate('dwt'); await new Promise(z=>setTimeout(z, 400));
+      return [...document.querySelectorAll('.dwtg-chip')].filter(el=>/ZZ Inline /.test(el.textContent))
+        .map(el=>{ const b = el.getBoundingClientRect(); return {t: el.textContent.match(/ZZ Inline (\w+)/)[1], left: Math.round(b.left), w: Math.round(b.width), top: Math.round(b.top), bottom: Math.round(b.bottom)}; })
+        .sort((a, b)=>a.top - b.top);
+    });
+    if(r.length !== 3) throw new Error('found ' + r.length + ' of the 3 blocks');
+    if(new Set(r.map(x=>x.left)).size !== 1) throw new Error('not one column: ' + JSON.stringify(r));
+    for(let i = 1; i < r.length; i++) if(r[i].top < r[i - 1].bottom) throw new Error(r[i - 1].t + ' overlaps ' + r[i].t + ': ' + JSON.stringify(r));
+    return 'one column, ' + r.map(x=>x.t + ' ' + (x.bottom - x.top) + 'px').join(' · ');
   });
 });

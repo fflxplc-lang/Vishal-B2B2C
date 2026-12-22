@@ -120,6 +120,37 @@ suite(async t => {
     if(!/ZZ to client/.test(r.logE) || /ZZ to staff\b/.test(r.logE)) throw new Error('external log: ' + r.logE.slice(0, 200));
     return 'both Live, each log its own';
   });
+  /* Reported 09-12-2026: "EXTERNAL channel is off but client receive cif form link". The client's address
+     was also a team member's, and routing by the address alone sent the client's letter by Internal. */
+  await t.step('External switched off: a form link to a client whose address is also a team member\'s is not sent at all', async () => {
+    await t.eval(async (staff)=>{
+      DB.clients.push({id: uid('C'), cmsName: 'ZZMail Same Address Client', email: staff, rmName: currentUser, createdAt: new Date().toISOString()});
+      await save('clients');
+    }, staff);
+    await put('email', {enabled: false});
+    ext.clear(); intl.clear();
+    const a = await send({to: staff, subject: 'ZZ CIF link by address', body: 'x'});
+    const b = await t.eval(async (staff)=>{
+      const c = DB.clients.find(x=>x.cmsName === 'ZZMail Same Address Client');
+      mailChannel.loaded = false;
+      const out = await deliverMail({to: staff, subject: 'ZZ CIF link from the page', body: 'Your CIF form', clientId: c.id, module: 'CMS', recordId: c.id});
+      return {status: out.status, note: out.note};
+    }, staff);
+    await t.wait(300);
+    if(a.ok || a.channel !== 'External' || !/External email channel is switched off/.test(a.message)) throw new Error('server: ' + JSON.stringify(a));
+    if(b.status === 'Sent') throw new Error('page: ' + JSON.stringify(b));
+    if(ext.received.length || intl.received.length) throw new Error('a letter left: ' + (ext.received.length + intl.received.length));
+    return 'refused: ' + a.message.slice(0, 60) + '…; nothing left either mailbox';
+  });
+
+  await t.step('the same person\'s own staff letters (sign-in code, reminders) still go by Internal', async () => {
+    ext.clear(); intl.clear();
+    const r = await send({to: staff, subject: 'ZZ sign-in code', body: 'x', channel: 'internal'});
+    await t.wait(300);
+    if(!r.ok || r.channel !== 'Internal' || intl.matching(/ZZ sign-in code/).length !== 1 || ext.received.length) throw new Error(JSON.stringify(r));
+    await put('email', {enabled: true}); await test('email');
+    return 'Internal, through BOSS@';
+  });
   } finally {
     await ext.close(); await intl.close();
     await t.eval(async () => { await fetch('/api/connections/emailInternal', {method: 'DELETE', headers: apiHeaders()}); }).catch(()=>{});

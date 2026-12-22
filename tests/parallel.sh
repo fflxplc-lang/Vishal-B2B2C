@@ -74,11 +74,14 @@ worker(){
         CRM_PJ_AUTORUN=off \
         CRM_NAV_URL="http://127.0.0.1:$(($PORT + 311))/NAVAll.txt" \
         NSE_MF_URL="http://127.0.0.1:$(($PORT + 331))" \
+        CRM_MFAPI_URL="http://127.0.0.1:$(($PORT + 311))" CRM_NSE_FIIDII_URL="http://127.0.0.1:$(($PORT + 311))/api/fiidiiTradeReact" \
         CRM_MARKET_URL="http://127.0.0.1:$(($PORT + 317))" \
         CRM_NAV_HISTORY_URL="http://127.0.0.1:$(($PORT + 318))" \
+        CRM_NSE_INDICES_URL="http://127.0.0.1:$(($PORT + 317))/api/allIndices" CRM_RBI_URL="http://127.0.0.1:$(($PORT + 317))/rbi/" \
         CRM_MARKET_CACHE_SECONDS=0 \
         CRM_MS_LOGIN_URL="http://127.0.0.1:$(($PORT + 323))" \
         CRM_MS_GRAPH_URL="http://127.0.0.1:$(($PORT + 323))/v1.0" \
+        RIA_ENGINE_PORT=$(($PORT + 400)) RIA_ENGINE_TOKEN= \
         exec node server.js ) > "$D/server.log" 2>&1 &
     SRV=$!
     for _ in $(seq 1 150); do

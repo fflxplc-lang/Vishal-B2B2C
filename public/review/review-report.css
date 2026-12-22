@@ -412,3 +412,9 @@ table.xl-grid.xl-modern td.xl-edited::after { border-color: transparent #f2a900 
 .ria-ins-grid label{display:block;font-size:11.5px;font-weight:700;color:#1f3864;margin-bottom:2px}
 .ria-ins.card{background:#fff;border:1px solid #e5e7eb;border-radius:14px}
 .ria-ins .badge{font-size:11px}
+/* The firm's quartile-sheet verdict, shown where the reviewer has not written one. */
+.cv-ria { display: inline-block; font-weight: 600; font-size: 12px; line-height: 1.35; white-space: normal; }
+.cv-ria-red { color: #dc2626; }
+.cv-ria-amber { color: #b45309; }
+.cv-ria-green { color: #15803d; }
+.cv-ria-grey { color: var(--muted, #64748b); font-weight: 500; }

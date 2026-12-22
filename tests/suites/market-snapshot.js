@@ -111,6 +111,13 @@ suite(async t => {
     return s.items.map(i => i.label + ' ' + i.price + ' ' + i.trend).join(' · ');
   });
 
+  await t.step('(09-12) with the API enabled, the board\'s Gold / Silver / Crude cards are its MCX prices in rupees', async () => {
+    const j = await t.eval(async () => (await (await fetch('/api/market/board?refresh=1', {headers: apiHeaders()})).json()));
+    const com = j.sections.find(s => s.id === 'commodities').items.slice(0, 3);
+    if(com[0].price !== 76420 || !/^Gold \(MCX, ₹ \/ 10 g\)$/.test(com[0].label) || !/^MCX · Your market data API/.test(com[0].note || '') || com[0].approx) throw new Error(JSON.stringify(com[0]));
+    if(!/^Silver \(MCX/.test(com[1].label) || !/^Crude oil \(MCX, ₹ \/ barrel\)/.test(com[2].label)) throw new Error(com.map(i => i.label).join(' | '));
+    return com.map(i => i.label + ' ' + i.price).join(' · ');
+  });
   await t.step('the sideways band is the firm\'s: at 0.6% Sideways covers Silver\'s +0.55%', async () => {
     await put({config: {trendBand: '0.6'}});
     const s = await snap(false);

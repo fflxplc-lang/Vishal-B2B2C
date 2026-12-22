@@ -316,7 +316,13 @@ function cwiSipPlan(){
   }
   const inactive = cwi.rows.filter(r=>/\(\s*sip\s+inactive\s*\)/i.test(String(r.v.security_name || ''))).map(r=>r.v);
   if((cwi.sipRows || []).length) return {active: cwi.sipRows, cease: on.filter(o=>!cwi.sipRows.some(v=>cwiSipSame(o, v))), source: 'summary', inactive};
-  return {active: [], cease: on.filter(o=>inactive.some(v=>cwiSipSame(o, v))), source: inactive.length ? 'inactive' : '', inactive};
+  /* No SIP Summary in this statement: the SIPs an earlier statement's summary put on file are no longer
+     listed, so they are not running (14-12-2026). This is also how the STP rows an older reader took for
+     SIPs ("STP Grand Total:" among them) go when the statement is imported again. SIPs from a SIP report
+     are left alone: a statement without a summary says nothing about them. */
+  const fromSummary = o => o._u && /SIP summary of a Client-Wise Import/i.test(String(o._u.notes || ''));
+  const cease = on.filter(o=>inactive.some(v=>cwiSipSame(o, v)) || fromSummary(o));
+  return {active: [], cease, source: inactive.length ? 'inactive' : (cease.length ? 'summary-gone' : ''), inactive};
 }
 function cwiDerive(v){
   if(!v || (cwi && cwi.kind === 'sip')) return v;
@@ -432,6 +438,7 @@ function cwiSipBoxHtml(){
   const monthly = (sp.active || []).reduce((n, v)=>n + (cwiNum(v.monthly_amount) || cwiNum(v.sip_amount) || 0), 0);
   const lead = sp.source === 'summary' ? 'This statement also lists the client’s <b>' + sp.active.length + ' active SIP' + (sp.active.length === 1 ? '' : 's') + '</b> (' + money(monthly) + ' a month) — they are imported with it.'
     : sp.source === 'report' ? 'These are the client’s running SIPs on ' + esc(p.name) + '.'
+    : sp.source === 'summary-gone' ? 'This statement lists no running SIPs (it has no SIP Summary).'
     : 'Holdings marked “(SIP Inactive)” in this statement.';
   const cease = sp.cease || [];
   return `<label class="fx-note info" id="cwiSipBox" style="display:flex;gap:8px;align-items:flex-start;margin:0 0 10px;cursor:pointer">

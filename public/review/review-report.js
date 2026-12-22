@@ -125,6 +125,13 @@ const Review = (() => {
 
     clear(ref) { if (this.rows.get(splitRef(ref)[1])?.cells.has(splitRef(ref)[0])) this.set(ref, null); }
 
+    // Does the cell hold anything — a value, text or a formula?
+    filled(ref) {
+      const [c, r] = splitRef(ref);
+      const x = this.rows.get(r)?.cells.get(c) || "";
+      return /<v>|<is>|<f[\s>]/.test(x);
+    }
+
     clearArea(c1, c2, r1, r2) {
       for (let r = r1; r <= r2; r++) {
         const row = this.rows.get(r);
@@ -332,8 +339,8 @@ const Review = (() => {
     return [fixed[0], fixed[1], fixed[2], rest[0], rest.slice(1)].map((x) => (Array.isArray(x) ? x : x ? [x] : []));
   }
 
-  function fillJourney(sh, years, current, reviewDate, allMf) {
-    const startYear = Math.min(Number(reviewDate.slice(0, 4)), ...years.keys());
+  function fillJourney(sh, years, current, reviewDate, allMf, earlier = []) {
+    const startYear = Math.max(Number(reviewDate.slice(0, 4)) - YEAR_COLS.length + 1, Math.min(Number(reviewDate.slice(0, 4)), ...years.keys(), ...earlier));
     sh.set("G2", serial(reviewDate));
     sh.set("F5", startYear);
     sh.set("G5", { f: "F5+1" });
@@ -369,7 +376,7 @@ const Review = (() => {
     return startYear;
   }
 
-  function fillSummaryPortfolio(sh, name, timeline) {
+  function fillSummaryPortfolio(sh, name, timeline, totalStyle = null) {
     const st = { a: sh.style("A37"), b: sh.style("B37"), n: sh.style("C37") };
     const attrs = sh.rowAttrs(37), gap = sh.rowAttrs(36);
     sh.deleteRowsFrom(3);
@@ -389,14 +396,9 @@ const Review = (() => {
         ? p.reduce((a, x) => a + x.sipTotal, 0) : p.reduce((a, x) => a + x.total, 0)]);
     };
     const span = (from, n) => Array.from({ length: n }, (_, i) => colName(colNum(from) + i));
-    timeline.forEach(({ date, f }, i) => {
-      const r = 3 + i * 2;
-      sh.rows.set(r, { attrs, cells: new Map() });
-      if (i) sh.rows.set(r - 1, { attrs: gap, cells: new Map() });
-      sh.set(`A${r}`, serial(date), { s: st.a });
-      sh.set(`B${r}`, name, { s: st.b });
+    const cellsOf = (f) => {
       const ar = [...f.mf.entries()].filter(([n]) => is(n, "anandRathi")).map(([, v]) => v);
-      const cells = [
+      return [
         ...mfCols(f, "nj", span("C", 10)),
         ...mfCols(f, "finowise", span("M", 10)),
         ...MF_TYPES.map((t, k) => [colName(23 + k), ar.reduce((a, x) => a + x.value[t], 0)]), // W..Z
@@ -405,8 +407,36 @@ const Review = (() => {
         ...mfCols(f, "freedom", span("AG", 10)),
         ["BL", f.sip], ["BM", f.invested], ["BN", f.value],
       ];
-      for (const [c, v] of cells) sh.set(`${c}${r}`, v || null, { s: st.n });
-      sh.set(`BO${r}`, { f: `BN${r}-BM${r}` }, { s: st.n });
+    };
+    /* A review date is a line per investor and, when there is more than one, a TOTAL line under them — as
+       the firm's own review sheets have it (09-12-2026): a family's members from BOSS, or the investors an
+       uploaded previous review listed. One investor: one line, as before. */
+    const LAST = colNum("BN");
+    let r = 3;
+    timeline.forEach((e, i) => {
+      if (i) sh.rows.set(r++, { attrs: gap, cells: new Map() });
+      const lines = e.hist
+        ? e.hist.map((l) => ({ name: String(l.name || name), cells: Object.entries(l.v || {}).filter(([c, v]) => typeof v === "number" && colNum(c) >= 3 && colNum(c) <= LAST && c !== "AQ" && c !== "AR") }))
+        : e.members && e.members.length > 1 ? e.members.map((m) => ({ name: String(m.name).toUpperCase(), cells: cellsOf(m.f) }))
+        : [{ name: e.members && e.members.length === 1 ? String(e.members[0].name).toUpperCase() : name, cells: cellsOf(e.f) }];
+      const sum = new Map();
+      for (const l of lines) {
+        sh.rows.set(r, { attrs, cells: new Map() });
+        sh.set(`A${r}`, serial(e.date), { s: st.a });
+        sh.set(`B${r}`, l.name, { s: st.b });
+        for (const [c, v] of l.cells) { sh.set(`${c}${r}`, v || null, { s: st.n }); sum.set(c, (sum.get(c) || 0) + (v || 0)); }
+        sh.set(`BO${r}`, { f: `BN${r}-BM${r}` }, { s: st.n });
+        r++;
+      }
+      if (lines.length > 1) {
+        const ts = (s) => (totalStyle ? totalStyle(s) : s);
+        sh.rows.set(r, { attrs, cells: new Map() });
+        sh.set(`A${r}`, null, { s: ts(st.a) });
+        sh.set(`B${r}`, "TOTAL", { s: ts(st.b) });
+        for (let c = 3; c <= LAST; c++) sh.set(`${colName(c)}${r}`, sum.get(colName(c)) || null, { s: ts(st.n) });
+        sh.set(`BO${r}`, { f: `BN${r}-BM${r}` }, { s: ts(st.n) });
+        r++;
+      }
     });
   }
 
@@ -640,13 +670,84 @@ const Review = (() => {
     const raw = { holdings: latestRows(all.holdings, data.uploads, null), sips: latestRows(all.sips, data.uploads, null) };
     const now = applyEdits(raw.holdings, raw.sips, edits);
     const current = figures(now.holdings, now.sips);
+    // A family's figures member by member (Summary Portfolio shows a line for each, then the total).
+    const memberList = data.family && Array.isArray(data.members) ? data.members : null;
+    const split = (hs, ss) => (memberList ? memberList.map((m) => ({ name: m.name,
+      f: figures(hs.filter((r) => r._member === m.id), ss.filter((r) => r._member === m.id)) })).filter((m) => m.f.value || m.f.sip) : null);
+    const membersAt = (date) => split(latestRows(all.holdings, data.uploads, date), latestRows(all.sips, data.uploads, date));
     // The latest date shows today's figures, edits included.
-    const timeline = dates.map((date, i) => ({ date, f: i === dates.length - 1 ? current : at(date) }));
+    const timeline = dates.map((date, i) => {
+      const last = i === dates.length - 1;
+      return { date, f: last ? current : at(date), members: memberList ? (last ? split(now.holdings, now.sips) : membersAt(date)) : null };
+    });
     const years = new Map();
     for (const t of timeline) years.set(Number(t.date.slice(0, 4)), t.f); // the last date of each year wins
+    /* PREVIOUS REVIEWS (09-12-2026). Review dates from an uploaded earlier review sheet (rrHistoryOf) that BOSS
+       has no upload for join the timeline, each with its investor lines as they were. A date BOSS has data for
+       keeps BOSS's figures; a date on or after BOSS's own latest data is left out (the latest is the review). */
+    const history = mergeHistory(data.history);
+    const reviewDate = ISO.test(edits.reviewDate || "") ? edits.reviewDate : data.today;
+    const limit = dates.length ? dates[dates.length - 1] : reviewDate;
+    const have = new Set(dates);
+    for (const h of history.dates) if (!have.has(h.date) && (dates.length ? h.date < limit : h.date <= limit)) timeline.push({ date: h.date, hist: h.lines });
+    timeline.sort((a, b) => a.date.localeCompare(b.date));
     const allMf = [...new Set([...all.holdings, ...all.sips].filter((x) => x.product === "MF").map((x) => x.platform))];
-    return { raw, now, current, timeline, years, allMf };
+    return { raw, now, current, timeline, years, allMf, history };
   }
+
+  /* Every previous-review upload of a client as one: uploads in the order they were made, a later one
+     replacing an earlier one's review date and its Portfolio Journey cells. */
+  function mergeHistory(list) {
+    const dates = new Map(), journey = {}, labels = {};
+    for (const u of [...(list || [])].sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))) {
+      for (const d of u.dates || []) if (ISO.test(d.date || "") && Array.isArray(d.lines) && d.lines.length) dates.set(d.date, d.lines);
+      for (const [y, rows] of Object.entries(u.journey || {})) Object.assign((journey[y] ||= {}), rows);
+      for (const [r, l] of Object.entries(u.labels || {})) labels[r] = l;
+    }
+    return { dates: [...dates.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, lines]) => ({ date, lines })), journey, labels };
+  }
+
+  /* Summary Portfolio columns -> Portfolio Journey rows, for a year an upload has only Summary Portfolio for:
+     NJ, Finowise and Anand Rathi by fund type (value, SIP), and the equity shares by broker. */
+  const SUMMARY_TO_JOURNEY = { C: 6, E: 7, G: 8, I: 9, D: 10, F: 11, H: 12, J: 13, M: 16, O: 17, Q: 18, S: 19, N: 20, P: 21, R: 22, T: 23,
+    W: 26, X: 27, Y: 28, Z: 29, AC: 73, AD: 75, AE: 77 };
+  // Earlier years from previous reviews, into cells BOSS has left empty (never over BOSS's figures, a
+  // formula or a typed change). The item names the client's sheet gave those rows come with them.
+  // In a year BOSS holds uploads for (and the review year), mutual funds and stocks (rows above 96) are BOSS's
+  // alone: a fund it shows empty may have been sold, so an older figure must not stand in for it.
+  const BOSS_ROWS_END = 96;
+  function fillJourneyHistory(sh, history, startYear, reviewDate, bossYears = new Set()) {
+    if (!history) return;
+    const ry = Number(reviewDate.slice(0, 4));
+    const rows = new Set();
+    const put = (y, r, v) => {
+      if (!(y >= startYear && y <= ry && y < startYear + YEAR_COLS.length) || !(r >= 6) || typeof v !== "number" || !v) return;
+      if ((y === ry || bossYears.has(y)) && r < BOSS_ROWS_END) return;
+      const ref = `${YEAR_COLS[y - startYear]}${r}`;
+      if (sh.filled(ref)) return;
+      sh.set(ref, v); rows.add(r);
+    };
+    const withJourney = new Set(Object.keys(history.journey).map(Number));
+    for (const [y, cells] of Object.entries(history.journey)) for (const [r, v] of Object.entries(cells)) put(Number(y), Number(r), v);
+    const lastOfYear = new Map();
+    for (const d of history.dates) { const y = Number(d.date.slice(0, 4)); if (!withJourney.has(y)) lastOfYear.set(y, d); }
+    for (const [y, d] of lastOfYear) {
+      for (const [col, r] of Object.entries(SUMMARY_TO_JOURNEY)) put(y, r, d.lines.reduce((a, l) => a + (Number((l.v || {})[col]) || 0), 0));
+    }
+    for (const r of rows) {
+      if (r < 66) continue;
+      for (const at of [r, r - 1]) {
+        const l = history.labels[at];
+        if (!l) continue;
+        if (l.b) sh.set(`B${at}`, l.b);
+        if (l.d && at === r) sh.set(`D${at}`, l.d);
+      }
+    }
+  }
+  const historyYears = (history, reviewDate) => {
+    const ry = Number(reviewDate.slice(0, 4));
+    return [...Object.keys(history?.journey || {}).map(Number), ...(history?.dates || []).map((d) => Number(d.date.slice(0, 4)))].filter((y) => y >= 1990 && y <= ry);
+  };
 
   // Rows of Portfolio Journey for other savings (value row, monthly row) and passive income.
   const SAVINGS = [
@@ -727,7 +828,7 @@ const Review = (() => {
     const xfs = [...m[1].matchAll(/<xf\b[^>]*?\/>|<xf\b[^>]*>[\s\S]*?<\/xf>/g)].map((x) => x[0]);
     const start = xfs.length, made = new Map();
     const fmtOf = (id) => Number((/numFmtId="(\d+)"/.exec(xfs[id] || "") || [0, 0])[1]);
-    let rupeeFmt = null;
+    let rupeeFmt = null, totalFill = null;
     return {
       // Style `id` with the number format of style `ref` (the Live SIP column's ₹ format).
       rupee(id, ref) {
@@ -741,9 +842,33 @@ const Review = (() => {
         made.set(k, String(xfs.length - 1));
         return made.get(k);
       },
+      // Style `id` bold on yellow: the TOTAL line of a review date on Summary Portfolio.
+      total(id) {
+        const k = `${id}|total`;
+        if (made.has(k)) return made.get(k);
+        let x = xfs[Number(id)];
+        if (x === undefined) return id;
+        if (totalFill === null) {
+          const fm = /<fills count="(\d+)">([\s\S]*?)<\/fills>/.exec(xml);
+          if (!fm) return id;
+          totalFill = Number(fm[1]);
+          xml = xml.replace(fm[0], `<fills count="${totalFill + 1}">${fm[2]}<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>`);
+        }
+        const fo = /<fonts count="(\d+)"([^>]*)>([\s\S]*?)<\/fonts>/.exec(xml);
+        const fonts = fo ? [...fo[3].matchAll(/<font\b[^>]*?\/>|<font\b[^>]*>[\s\S]*?<\/font>/g)].map((f) => f[0]) : [];
+        const fid = Number((/fontId="(\d+)"/.exec(x) || [0, 0])[1]);
+        let font = fonts[fid] || "<font/>";
+        if (!/<b\/>|<b\s/.test(font)) font = font === "<font/>" ? "<font><b/></font>" : font.replace(/^<font\b([^>]*)>/, "<font$1><b/>");
+        if (fo) xml = xml.replace(fo[0], `<fonts count="${fonts.length + 1}"${fo[2]}>${fonts.join("")}${font}</fonts>`);
+        const boldId = fo ? fonts.length : fid;
+        x = x.replace(/\s(fillId|applyFill|fontId|applyFont)="[^"]*"/g, "").replace(/^<xf\b/, `<xf fontId="${boldId}" fillId="${totalFill}" applyFont="1" applyFill="1"`);
+        xfs.push(x);
+        made.set(k, String(xfs.length - 1));
+        return made.get(k);
+      },
       save() {
-        if (xfs.length === start) return;
-        xml = xml.replace(m[0], `<cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs>`);
+        if (xfs.length === start && totalFill === null) return;
+        xml = xml.replace(/<cellXfs count="\d+">[\s\S]*?<\/cellXfs>/, `<cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs>`);
         zip.file("xl/styles.xml", xml);
       },
     };
@@ -816,7 +941,7 @@ const Review = (() => {
     const write = (name, sh) => zip.file(paths[name], sh.toXml());
     const reviewDate = ISO.test(edits.reviewDate || "") ? edits.reviewDate : data.today;
     const client = { name: data.clientName, id: data.clientId };
-    const { now, current, timeline, years, allMf } = prepare(data, edits);
+    const { now, current, timeline, years, allMf, history } = prepare(data, edits);
 
     const cover = await read("1");
     cover.set("D17", client.name.toUpperCase());
@@ -824,14 +949,15 @@ const Review = (() => {
     write("1", cover);
 
     const journey = await read("Portfolio Journey");
-    const startYear = fillJourney(journey, years, current, reviewDate, allMf);
+    const startYear = fillJourney(journey, years, current, reviewDate, allMf, historyYears(history, reviewDate));
+    fillJourneyHistory(journey, history, startYear, reviewDate, new Set(years.keys()));
 
+    const styleBook = await cellStyles(zip);
     const summary = await read("SUMMARY PORTFOLIO");
-    fillSummaryPortfolio(summary, client.name.toUpperCase(), timeline);
+    fillSummaryPortfolio(summary, client.name.toUpperCase(), timeline, (s) => styleBook.total(s ?? "0"));
     write("SUMMARY PORTFOLIO", summary);
 
     const detailed = await read("DETAILED PORTFOLIO");
-    const styleBook = await cellStyles(zip);
     const { schemeRows, groups, blocks, grand } = fillDetailed(detailed, client, now.holdings, now.sips, (id, ref) => styleBook.rupee(id, ref));
     const planRupee = (data.plans || []).length ? styleBook.rupee("0") : null;
     styleBook.save();
@@ -973,7 +1099,7 @@ const Review = (() => {
     return { buffer, name, date };
   }
 
-  return { build, assemble, template, DETAIL_FIELDS, exportFile, prepare, figures, rowKey, typeOfRow, fileName, Sheet, mfType, subType, num,
+  return { build, assemble, template, DETAIL_FIELDS, exportFile, prepare, mergeHistory, figures, rowKey, typeOfRow, fileName, Sheet, mfType, subType, num,
     MF_TYPES, SAVINGS, PASSIVE, REDEMPTION, LEVELS, LOANS };
 })();
 
@@ -2208,8 +2334,10 @@ const ReviewPage = (() => {
         <label class="xl-date" title="Review date">Date <input type="date" id="xlDate" value="${esc(edits.reviewDate || data.today)}"></label>
         <span id="xlStatus" class="xl-status ${data.editsSavedAt ? "ok" : ""}">${data.editsSavedAt ? "Changes saved" : "No changes yet"}</span>
         <button type="button" class="xl-btn" id="xlView" title="Switch between the dashboard look and a spreadsheet look">${excelView ? "Dashboard view" : "Excel view"}</button>
+        <button type="button" class="xl-btn" id="xlRia" title="Writes the firm's quartile-sheet verdict into every scheme whose Suggestions is empty. Yours are never overwritten; edit or clear any of them.">Fill RIA suggestions</button>
         <button type="button" class="xl-btn" id="xlReset">Reset changes</button>
         <button type="button" class="xl-btn" id="xlPrev" title="Review reports exported before, kept with the client">Previous reviews</button>
+        <button type="button" class="xl-btn" id="xlHist" title="Upload an earlier review sheet: the review dates and years BOSS has no data for show on Summary, Portfolio Journey and Summary Portfolio">${histLabel()}</button>
         <button type="button" class="xl-btn" id="xlPdf" title="Every sheet of the review, one to a page, to save as a PDF from the print window">Export PDF</button>
         <button type="button" class="xl-btn xl-export" id="xlExport" title="Builds the review workbook, downloads it and keeps a copy under Previous reviews">Export Excel</button>
       </div>
@@ -2227,7 +2355,9 @@ const ReviewPage = (() => {
     $("xlExport").addEventListener("click", exportNow);
     $("xlClose").addEventListener("click", () => ReviewReport.close());
     $("xlPdf").addEventListener("click", exportPdf);
+    $("xlRia").addEventListener("click", fillRiaSuggestions);
     $("xlPrev").addEventListener("click", (e) => openMenu(e, rrPreviousItems(data.clientKey)));
+    $("xlHist").addEventListener("click", (e) => openMenu(e, historyItems()));
     $("xlView").addEventListener("click", () => {
       excelView = !excelView;
       store("xlExcelView", excelView ? "1" : "0");
@@ -2491,6 +2621,17 @@ const ReviewPage = (() => {
         + `${edit ? ` title="Click to change"` : ""}>${shown || "–"}</b></div>`;
     },
     pct(r, c) { const v = this.num(r, c); return v === null ? "" : fmt.pct(v); },
+    // A scheme the reviewer has not written a suggestion for: the firm's quartile-sheet verdict, marked as RIA's.
+    verdict(r) {
+      if (typeof window.riaReviewSuggestion !== "function" || !data) return null;
+      const name = this.text(r, "B");
+      if (!name || /\(investor total\)|^Not broken out/i.test(name)) return null;   // a platform's total is not a scheme
+      return window.riaReviewSuggestion(data.clientKey, { name, subType: this.text(r, "C"), xirr: this.num(r, "K"), current: this.cur(r) });
+    },
+    ria(r) {
+      const v = this.verdict(r);
+      return v ? `<span class="cv-ria cv-ria-${esc(v.tone)}" title="${esc(v.signal + " — " + v.source)}">RIA: ${esc(v.cardText)}</span>` : "";
+    },
     gain(r) {
       const inv = this.num(r, "D") || 0, cur = this.num(r, "J") ?? this.num(r, "G") ?? 0;
       return cur - inv;
@@ -2534,7 +2675,7 @@ const ReviewPage = (() => {
           ${this.cell(r, "P", "New SIP", this.num(r, "P") === null ? "" : fmt.money(this.num(r, "P")))}
         </div>
         ${this.cell(r, "T", "Remarks", esc(this.text(r, "T")), "cv-wide cv-note")}
-        ${this.cell(r, "U", "Suggestions", esc(this.text(r, "U")), "cv-wide cv-note")}
+        ${this.cell(r, "U", "Suggestions", esc(this.text(r, "U")) || this.ria(r), "cv-wide cv-note")}
       </article>`;
     },
     rowsOf: (g) => [...schemeRows.keys()].filter((x) => x >= g.first && x <= g.last).sort((a, b) => a - b),
@@ -2822,7 +2963,25 @@ const ReviewPage = (() => {
     // date), then a card per platform that opens to its figures by date.
     "SUMMARY PORTFOLIO"(host) {
       const sh = wb.sheet(sheetName);
-      const dates = this.range(3, sh.maxRow).filter((r) => this.v(r, 1) !== null && this.v(r, 1) !== "");
+      /* A review date is its investor lines and, under them, a TOTAL line when there are several (09-12-2026):
+         the date's figures are the TOTAL line's, or its one line's. */
+      const entries = [];
+      let cur = null;
+      for (let r = 3; r <= sh.maxRow; r++) {
+        const dated = this.v(r, 1) !== null && this.v(r, 1) !== "";
+        if (dated) {
+          const label = this.t(r, 1);
+          if (!cur || cur.label !== label) { cur = { label, lines: [] }; entries.push(cur); }
+          cur.lines.push(r);
+        } else if (cur && /^TOTAL$/i.test(this.t(r, 2))) { cur.total = r; cur = null; }
+        else cur = null;
+      }
+      for (const e of entries) e.r = e.total || e.lines[e.lines.length - 1];
+      const dates = entries.map((e) => e.r);
+      const dateLabel = new Map(entries.map((e) => [e.r, e.label]));
+      const tableRows = entries.flatMap((e) => (e.lines.length > 1
+        ? [...e.lines.map((r) => ({ r, label: `${e.label} · ${this.t(r, 2)}` })), ...(e.total ? [{ r: e.total, label: `${e.label} · Total`, cls: "cv-trow" }] : [])]
+        : [{ r: e.r, label: e.label }]));
       const groups = sh.merges.filter((m) => m.r1 === 1 && this.t(1, m.c1)).sort((a, b) => a.c1 - b.c1)
         .map((m) => ({ title: this.t(1, m.c1), cols: this.range(m.c1, m.c2).filter((c) => this.t(2, c)) }));
       const head = (c) => this.t(2, c);
@@ -2835,7 +2994,7 @@ const ReviewPage = (() => {
         <div class="cv-yeargrid">${dates.map((r, i) => {
           const v = wealth ? this.n(r, wealth) : null, p = i && wealth ? this.n(dates[i - 1], wealth) : null;
           const g = p ? ((v - p) / Math.abs(p)) * 100 : null;
-          return `<div class="cv-year ${r === latest ? "on" : ""}"><span>${esc(this.t(r, 1))}</span><b>${fmt.money(v ?? 0)}</b>
+          return `<div class="cv-year ${r === latest ? "on" : ""}"><span>${esc(dateLabel.get(r) || this.t(r, 1))}</span><b>${fmt.money(v ?? 0)}</b>
             ${g !== null && Number.isFinite(g) ? `<em class="${g < 0 ? "cv-down" : "cv-up"}">${g >= 0 ? "▲" : "▼"} ${Math.abs(g).toFixed(1)}% since last review</em>` : "<em>&nbsp;</em>"}
             ${inv ? `<small>Invested <i>${fmt.money(this.n(r, inv) ?? 0)}</i></small>` : ""}
             ${gain ? `<small>Gain <i>${fmt.money(this.n(r, gain) ?? 0)}</i></small>` : ""}
@@ -2846,9 +3005,9 @@ const ReviewPage = (() => {
         const tot = colOf(g, /WEALTH|PORTFOLIO VALUE/i) || colOf(g, /TOTAL/i), sip = colOf(g, /SIP/i);
         return this.drop({ key: `sp|${g.title}`, logo: this.initials(g.title.replace(/\b(TOTAL|PORTFOLIO)\b/gi, "").trim() || g.title), logoCls: `cv-t${i % 6}`,
           title: g.title.replace(/\b\w+/g, (w) => (w.length > 3 || !/^[A-Z]+$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w)), dim: !any,
-          sub: any ? `${g.cols.length} column${g.cols.length === 1 ? "" : "s"} · latest ${esc(this.t(latest, 1))}` : "No figures yet · open to add",
+          sub: any ? `${g.cols.length} column${g.cols.length === 1 ? "" : "s"} · latest ${esc(dateLabel.get(latest) || "")}` : "No figures yet · open to add",
           stats: any ? (tot ? this.stat(head(tot).replace(/^TOTAL\s*/i, "") || "Total", fmt.money(this.n(latest, tot) ?? 0)) : "<div></div>") + (sip && sip !== tot ? this.stat("Live SIP", fmt.money(this.n(latest, sip) ?? 0)) : "<div></div>") : "",
-          body: () => this.table(dates.map((r) => ({ r, label: this.t(r, 1) })), g.cols.map((c) => ({ c, label: head(c) })), { corner: "Review date" }) });
+          body: () => this.table(tableRows, g.cols.map((c) => ({ c, label: head(c) })), { corner: "Review date" }) });
       });
       this.page(host, hist + cards.join(""));
     },
@@ -3119,6 +3278,20 @@ const ReviewPage = (() => {
     scheduleSave();
     rebuild();
   }
+  // Every scheme with no suggestion of the reviewer's gets the sheet's verdict, saved like a typed one.
+  function fillRiaSuggestions() {
+    let n = 0;
+    for (const [row, k] of schemeRows) {
+      if (Cards.text(row, "U")) continue;
+      const v = Cards.verdict(row);
+      if (!v || !v.cardText) continue;
+      ((edits.schemes ||= {})[k] ||= {}).suggestions = v.cardText;
+      n++;
+    }
+    if (!n) { setStatus("Every scheme already has a suggestion.", "warn"); return; }
+    changed();
+    setStatus(n + " suggestion" + (n === 1 ? "" : "s") + " filled from the firm's quartile sheet. Edit or clear any of them before exporting.");
+  }
 
   // ---- Right-click menu -------------------------------------------------------------------------
   function hideMenu() { const m = $("xlMenu"); if (m) m.hidden = true; }
@@ -3267,6 +3440,77 @@ const ReviewPage = (() => {
     }
   }
 
+  /* ---- Previous review data: upload an earlier review sheet, list and remove what was uploaded ---- */
+  function histLabel() { const n = (data.history || []).length; return n ? `Previous data (${n})` : "Upload previous data"; }
+  function historyItems() {
+    const list = [...(data.history || [])].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const items = [{ head: "Earlier reviews BOSS has no data for" },
+      { label: "Upload a previous review sheet (.xlsx)…", run: pickHistory },
+      { label: "Download a blank review sheet to fill in", run: blankHistory }];
+    if (list.length) items.push("-", { head: "Uploaded · press one to remove it" });
+    for (const x of list) {
+      const d = x.dates || [], ys = Object.keys(x.journey || {}).map(Number).sort((a, b) => a - b);
+      items.push({ label: `${x.file} · ${d.length} date${d.length === 1 ? "" : "s"}${ys.length ? ` · years ${ys[0]}–${ys[ys.length - 1]}` : ""} · ${fmtDate(String(x.at).slice(0, 10))}, ${teamName(x.by) || x.by || "—"}`,
+        run: () => removeHistory(x) });
+    }
+    return items;
+  }
+  function pickHistory() {
+    const inp = Object.assign(document.createElement("input"), { type: "file", accept: ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    inp.id = "xlHistFile"; inp.hidden = true;
+    inp.addEventListener("change", () => { const f = inp.files && inp.files[0]; inp.remove(); if (f) uploadHistory(f); });
+    document.body.appendChild(inp);
+    inp.click();
+  }
+  async function blankHistory() {
+    download(xlsxBlob(await Review.template()), "Previous review data - blank review sheet.xlsx");
+  }
+  // Reads the workbook, says what it found and what will show, and keeps it once confirmed.
+  async function uploadHistory(file, opts = {}) {
+    if (file.size > 25 * 1024 * 1024) { alert("That file is over 25 MB. Upload the review sheet itself."); return null; }
+    setStatus("Reading the previous review…");
+    let parsed;
+    try {
+      const book = await SheetView.load(await JSZip.loadAsync(await file.arrayBuffer()));
+      parsed = rrParseHistory(book);
+    } catch (e) {
+      setStatus("");
+      alert(`Could not read ${file.name}: ${e.message}\n\nUpload an Excel review sheet (.xlsx) with a Summary Portfolio or Portfolio Journey sheet.`);
+      return null;
+    }
+    const years = Object.keys(parsed.journey).map(Number).sort((a, b) => a - b);
+    if (!parsed.dates.length && !years.length) {
+      setStatus("");
+      alert(`${file.name} has no review dates on a Summary Portfolio sheet and no years on a Portfolio Journey sheet, so there is nothing to add.`);
+      return null;
+    }
+    const ex = clean(edits);
+    const before = Review.prepare(data, ex).timeline.filter((t) => t.hist).length;
+    const trial = Review.prepare({ ...data, history: [...(data.history || []), { ...parsed, at: new Date().toISOString() }] }, ex).timeline.filter((t) => t.hist).length;
+    const added = Math.max(0, trial - before), left = parsed.dates.length - added;
+    const msg = `${file.name}\n\n`
+      + (parsed.dates.length ? `Summary Portfolio: ${parsed.dates.length} review date${parsed.dates.length === 1 ? "" : "s"}, ${fmtDate(parsed.dates[0].date)} to ${fmtDate(parsed.dates[parsed.dates.length - 1].date)} (${parsed.investors.join(", ")}).\n`
+        + `${added} will be added${left ? `; ${left} BOSS already has data for, or are on or after its latest data, and are left out` : ""}.\n` : "Summary Portfolio: none found.\n")
+      + (years.length ? `Portfolio Journey: years ${years[0]} to ${years[years.length - 1]} — they fill only what BOSS has no figure for.\n` : "Portfolio Journey: none found.\n")
+      + `\nAdd this to ${data.clientName}'s review report?`;
+    if (!opts.yes && !confirm(msg)) { setStatus(""); return null; }
+    try { await rrSaveHistory(data, parsed, file.name); }
+    catch (e) { setStatus(`Not saved: ${e.message}`, "err"); alert(`The previous review data was not saved: ${e.message}`); return null; }
+    data.history = rrHistoryOf(data.clientKey);
+    $("xlHist").textContent = histLabel();
+    setStatus("Previous review data added", "ok");
+    await rebuild();
+    return { added, left, years };
+  }
+  async function removeHistory(x) {
+    if (!confirm(`Remove the previous review data from ${x.file}? Its dates and years leave this review report (the file itself was never kept).`)) return;
+    try { await rrRemoveHistory(x.id); } catch (e) { alert(`Could not remove it: ${e.message}`); return; }
+    data.history = rrHistoryOf(data.clientKey);
+    $("xlHist").textContent = histLabel();
+    setStatus("Previous review data removed", "ok");
+    await rebuild();
+  }
+
   async function reset() {
     if (!confirm(`Remove every change made to ${data.clientName}'s review sheet? It goes back to the uploaded figures.`)) return;
     clearTimeout(saveTimer);
@@ -3292,7 +3536,7 @@ const ReviewPage = (() => {
   document.addEventListener("mousedown", (e) => { if (!e.target.closest("#xlMenu")) hideMenu(); });
   window.addEventListener("beforeunload", (e) => { if (dirty) { save().catch(() => {}); e.preventDefault(); } });
 
-  return { show, leave, flush };
+  return { show, leave, flush, uploadHistory };
 })();
 
 /* ===== BOSS: where the review's data, changes and exports live ===== */
@@ -3390,10 +3634,11 @@ async function rrLoad(clientId) {
   }
   /* SWP and STP (systematic-plans.js): their own sheet, never added to the holdings or SIPs. */
   const plans = typeof spForReview === "function" ? spForReview(clientId) : [];
-  if (!holdings.length && !sips.length && !plans.length) throw new Error("No data for this client yet. Upload their platform files in Setup › Platform Import Mapping.");
+  const history = rrHistoryOf(clientId);
+  if (!holdings.length && !sips.length && !plans.length && !history.length) throw new Error("No data for this client yet. Upload their platform files in Setup › Platform Import Mapping.");
   const saved = (DB.reviewEdits || []).find((x) => x.clientId === clientId);
   return { clientName: name, clientId: cid, clientKey: clientId, today, personal: rrPersonal(c), uploads: [...uploads.values()].sort((a, b) => a.id - b.id),
-    holdings, sips, plans, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
+    holdings, sips, plans, history, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
 }
 /* Section A of Freedom Blueprint from the CMS record (03-12-2026). */
 function rrIsoDate(v) {
@@ -3449,17 +3694,130 @@ async function rrLoadFamily(fam) {
     d.sips.forEach((s) => sips.push(mark(s)));
     (d.plans || []).forEach((p) => plans.push({ ...p, member: name }));
   }
-  if (!holdings.length && !sips.length && !plans.length) throw new Error("No data for any member of this family yet. Upload their platform files in Setup › Platform Import Mapping.");
   const key = "FAM:" + fam.headId;
+  const history = rrHistoryOf(key);
+  if (!holdings.length && !sips.length && !plans.length && !history.length) throw new Error("No data for any member of this family yet. Upload their platform files in Setup › Platform Import Mapping.");
   const saved = (DB.reviewEdits || []).find((x) => x.clientId === key);
   return { clientName: (head.cmsName || "Client") + " Family", clientId: head.pan || clientCode(head), clientKey: key, family: true, headId: fam.headId, personal: rrPersonal(head),
     hiddenMembers: fam.hidden || 0, members, today, uploads: [...uploads.values()].sort((a, b) => a.id - b.id),
-    holdings, sips, plans, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
+    holdings, sips, plans, history, edits: saved ? saved.edits || {} : {}, editsSavedAt: saved ? saved.savedAt : null };
 }
 /* EACH CLIENT'S EDITS ARE A RECORD OF THEIR OWN (26-11-2026). The rows had no id, so the store could
    not be saved as a patch: every save sent the whole list, and the server — which keeps records by
    id — took it whole, so a tab that had not yet read a colleague's edits for another client wiped
    them. Each row now carries id "RE-<client>", and rows saved before get theirs here. */
+/* PREVIOUS REVIEW DATA (09-12-2026). Asked: the firm's review sheets carry every earlier review — Summary
+   Portfolio a line per investor per review date, Portfolio Journey a column per year, and the Summary charts
+   drawn from it — and BOSS only had the dates it holds uploads for. An earlier review sheet (any workbook
+   with a Summary Portfolio and/or Portfolio Journey sheet laid out as the firm's) can now be uploaded on the
+   review page; what it holds that BOSS has no data for shows on those three tabs and in the Excel export
+   (Review.prepare / fillJourneyHistory / fillSummaryPortfolio). Kept per client — or per family, under the
+   head — in the store reviewHistory (access.js scopes it by the client's RM and branch); "Reset changes"
+   does not touch it. Each upload can be removed on its own. */
+function rrHistoryOf(key) {
+  const fam = /^FAM:/.test(String(key || "")), id = fam ? String(key).slice(4) : key;
+  return (DB.reviewHistory || []).filter((x) => x && !x.deletedAt && x.clientId === id && !!x.family === fam);
+}
+const RR_SUMMARY_LAST = 66;   // BN, the last figure column of Summary Portfolio
+/* Portfolio Journey rows the review workbook works out itself (totals, and the year repeated in rows 70, 95,
+   124 and 130): never taken from an upload, the new workbook works them out again. */
+const RR_JOURNEY_WORKED = new Set([14, 15, 24, 25, 34, 35, 44, 45, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 70, 89, 90, 95, 120, 121, 124, 125, 126, 127, 130, 141]);
+function rrHistoryDate(v, dayFirst) {
+  if (typeof v === "number" && v > 20000 && v < 80000) return SheetView.fromSerial(v).toISOString().slice(0, 10);
+  if (v instanceof Date && !isNaN(v)) return v.toISOString().slice(0, 10);
+  const t = String(v ?? "").trim();
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t);
+  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  m = /^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/.exec(t);
+  if (!m) return "";
+  let d = Number(m[1]), mo = Number(m[3]);
+  // 22/5/2021 is day first, 5/22/2021 month first; a date that could be either follows the sheet's other dates
+  // (dots and dashes are always day first, as Indian sheets write them).
+  if (m[2] === "/" && (mo > 12 || (d <= 12 && !dayFirst))) [d, mo] = [mo, d];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return "";
+  return `${m[4]}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+/* What an uploaded review workbook holds: Summary Portfolio's dated investor lines (TOTAL lines are worked
+   out again, so they are not taken), and Portfolio Journey's figures year by year with the item names. */
+function rrParseHistory(wb) {
+  const name = (re) => (wb.sheets.find((x) => re.test(String(x.name).trim())) || {}).name;
+  const val = (n, r, c) => {
+    try { const v = wb.value(n, r, c); return v && typeof v === "object" ? (v instanceof Date ? v : null) : v; } catch (e) { return null; }
+  };
+  const out = { dates: [], journey: {}, labels: {}, investors: [] };
+  const sp = name(/^summary\s*portfolio$/i);
+  if (sp) {
+    const sh = wb.sheet(sp);
+    const rows = [];
+    for (let r = 3; r <= sh.maxRow; r++) {
+      const who = String(val(sp, r, 2) ?? "").trim();
+      const a = val(sp, r, 1);
+      if (!who || /^total\b/i.test(who) || a === null || a === "") continue;
+      rows.push({ r, who, a });
+    }
+    // Slash dates: month first unless one of them can only be day first.
+    const slash = rows.map((x) => /^(\d{1,2})\/(\d{1,2})\/\d{4}$/.exec(String(x.a).trim())).filter(Boolean);
+    const dayFirst = slash.some((m) => Number(m[1]) > 12) || !slash.some((m) => Number(m[2]) > 12);
+    const byDate = new Map();
+    for (const x of rows) {
+      const date = rrHistoryDate(x.a, dayFirst);
+      if (!date) continue;
+      const v = {};
+      for (let c = 3; c <= RR_SUMMARY_LAST; c++) {
+        const n = val(sp, x.r, c);
+        if (typeof n === "number" && Number.isFinite(n) && n) v[SheetView.colName(c)] = Math.round(n * 100) / 100;
+      }
+      if (!Object.keys(v).length) continue;
+      if (!byDate.has(date)) byDate.set(date, []);
+      byDate.get(date).push({ name: x.who.replace(/\s+/g, " "), v });
+      if (!out.investors.includes(x.who.replace(/\s+/g, " ").toUpperCase())) out.investors.push(x.who.replace(/\s+/g, " ").toUpperCase());
+    }
+    out.dates = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, lines]) => ({ date, lines }));
+  }
+  const pj = name(/^portfolio\s*journey$/i);
+  if (pj) {
+    const sh = wb.sheet(pj);
+    const start = Number(val(pj, 5, 6));
+    if (start > 1990 && start < 2100) {
+      for (let c = 6; c <= Math.min(sh.maxCol, 6 + 40); c++) {
+        const y = start + (c - 6);   // one column a year from the first, as the sheet's own G5 = F5+1 has it
+        if (!(y > 1990 && y < 2100)) continue;
+        for (let r = 6; r <= Math.min(sh.maxRow, 141); r++) {
+          if (RR_JOURNEY_WORKED.has(r)) continue;
+          const n = val(pj, r, c);
+          if (typeof n === "number" && Number.isFinite(n) && n) (out.journey[y] ||= {})[r] = Math.round(n * 100) / 100;
+        }
+      }
+      for (let r = 66; r <= 123; r++) {
+        const txt = (c) => { const x = wb.raw(pj, r, c); return x && !x.f && typeof x.v === "string" && x.v.trim() ? x.v.trim() : ""; };
+        const l = { b: txt(2), d: txt(4) };
+        if (l.b || l.d) out.labels[r] = l;
+      }
+    }
+  }
+  return out;
+}
+async function rrSaveHistory(data, parsed, file) {
+  const fam = !!data.family, clientId = fam ? data.headId : data.clientKey;
+  const row = { id: uid("RH"), clientId, family: fam, clientName: data.clientName, file: String(file || "Previous review.xlsx").slice(0, 200),
+    dates: parsed.dates, journey: parsed.journey, labels: parsed.labels, at: new Date().toISOString(), by: currentUser };
+  if (JSON.stringify(row).length > 1536 * 1024) throw new Error("That sheet holds too much to keep (over 1.5 MB of figures).");
+  DB.reviewHistory = (DB.reviewHistory || []).concat([row]);
+  const ok = await save("reviewHistory");
+  if (ok === false) { DB.reviewHistory = DB.reviewHistory.filter((x) => x.id !== row.id); throw new Error("the server did not take it"); }
+  const span = parsed.dates.length ? `${parsed.dates.length} review date(s), ${fmtDate(parsed.dates[0].date)} to ${fmtDate(parsed.dates[parsed.dates.length - 1].date)}` : "no review dates";
+  await logAudit("CMS", clientId, fam ? "Family previous review data uploaded" : "Previous review data uploaded", [{ field: "Previous review data", oldValue: "", newValue: `${row.file} · ${span}` }]);
+  return row;
+}
+async function rrRemoveHistory(id) {
+  const x = (DB.reviewHistory || []).find((r) => r.id === id);
+  if (!x) return false;
+  DB.reviewHistory = DB.reviewHistory.filter((r) => r.id !== id);
+  const ok = await save("reviewHistory");
+  if (ok === false) { DB.reviewHistory.push(x); throw new Error("the server did not take it"); }
+  await logAudit("CMS", x.clientId, "Previous review data removed", [{ field: "Previous review data", oldValue: x.file, newValue: "" }]);
+  return true;
+}
 function rrEditsId(clientId) { return "RE-" + String(clientId); }
 async function rrSaveEdits(clientId, edits) {
   (DB.reviewEdits || []).forEach((x) => { if (x && !x.id && x.clientId) x.id = rrEditsId(x.clientId); });
@@ -3568,5 +3926,6 @@ function close() {
   if (typeof render === "function") render();
 }
 return { open, close, download: rrDownload, remove: rrRemove, previousHtml, load: rrLoad, reports: rrReportsOf,
-  _review: Review, _page: ReviewPage, _sheetView: SheetView, _load: rrLoad, _saveEdits: rrSaveEdits, _resetEdits: rrResetEdits };
+  _review: Review, _page: ReviewPage, _sheetView: SheetView, _load: rrLoad, _saveEdits: rrSaveEdits, _resetEdits: rrResetEdits,
+  _parseHistory: rrParseHistory, _saveHistory: rrSaveHistory, _removeHistory: rrRemoveHistory, _historyOf: rrHistoryOf };
 })();

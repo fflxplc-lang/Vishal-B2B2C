@@ -41,12 +41,16 @@ suite(async t => {
     const r = await t.eval(async id=>{
       hrLearningAsk('', id); await new Promise(z=>setTimeout(z, 150));
       const f = document.getElementById('lgAsk');
-      const shown = {title: f.querySelector('#lgTitle').textContent, source: document.getElementById('lgSource').value,
-        stars: f.querySelectorAll('.lg-star.on').length, remark: document.getElementById('lgRemark').value, btn: document.getElementById('lgSubmit').textContent};
+      // 08-12-2026: the summary lists the share's entry; Edit on it opens its Learning form filled in
+      const btn = document.getElementById('lgSubmit').textContent, rows = f.querySelectorAll('.lg-sum-row').length;
+      f.querySelector('.lg-sum-edit').click();
+      const shown = {title: f.querySelector('#lgTitle').textContent, source: document.getElementById('lgSource').value, rows,
+        stars: f.querySelectorAll('.lg-star.on').length, remark: document.getElementById('lgRemark').value, btn};
       document.getElementById('lgSource').value = 'Client';
       hrLearningRate(5);
       document.getElementById('lgRemark').value = 'ZZ learned to read a factsheet, and to explain it to a client';
-      await hrLearningSubmit(); await new Promise(z=>setTimeout(z, 300));
+      await hrLearningSubmit();                                           // saves the entry
+      await hrLearningSubmit(); await new Promise(z=>setTimeout(z, 300)); // saves the share
       const srv = (await sget('hrLearning', [])).find(x=>x.id === id) || {};
       const audit = (DB.auditLog || []).filter(a=>a.recordId === id && a.action === 'Learning & Growth Updated').pop();
       return {shown, open: !!document.getElementById('lgAsk'), poDone: !!document.getElementById('poDone'),
@@ -55,7 +59,7 @@ suite(async t => {
         att: JSON.stringify(hrAttendanceOf(me().id, hrToday()) || null)};
     }, ids.today);
     const s = r.shown;
-    if(!/Update/.test(s.title) || s.source !== 'Team' || s.stars !== 3 || s.remark !== 'ZZ learned to read a factsheet' || !/Save changes/.test(s.btn)) throw new Error('form: ' + JSON.stringify(s));
+    if(!/Update/.test(s.title) || s.rows !== 1 || s.source !== 'Team' || s.stars !== 3 || s.remark !== 'ZZ learned to read a factsheet' || !/Save changes/.test(s.btn)) throw new Error('form: ' + JSON.stringify(s));
     if(r.open || r.poDone) throw new Error('after saving: form open ' + r.open + ', punch-out card ' + r.poDone);
     if(r.srv.source !== 'Client' || r.srv.impact !== 5 || !/explain it to a client/.test(r.srv.remark) || !r.srv.editedAt) throw new Error('saved: ' + JSON.stringify(r.srv));
     const e = (r.srv.edits || [])[0] || {};

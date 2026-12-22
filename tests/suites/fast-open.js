@@ -91,12 +91,13 @@ suite(async t => {
     const html = await raw('/'), js = await raw('/multi-asset.js');
     const again = await raw('/multi-asset.js', {'If-None-Match': js.etag});
     const bad = [];
-    if(r.batch !== 'gzip') bad.push('batch not compressed: ' + r.batch);
+    // a browser always offers brotli too, and the server prefers it since 09-12-2026 (load-speed.js)
+    if(r.batch !== 'gzip' && r.batch !== 'br') bad.push('batch not compressed: ' + r.batch);
     if(html.status !== 200 || html.enc !== 'gzip') bad.push('page: ' + JSON.stringify(html));
     if(js.status !== 200 || js.enc !== 'gzip') bad.push('script: ' + JSON.stringify(js));
     if(again.status !== 304) bad.push('refresh of the script: ' + again.status);
     if(bad.length) throw new Error(bad.join(' | '));
-    return 'batch gzip · page gzip · script gzip, then 304';
+    return 'batch ' + r.batch + ' · page gzip · script gzip, then 304';
   });
 
   await t.step('a refresh reuses what this browser already holds: the server sends only what changed', async () => {

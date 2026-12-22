@@ -5,6 +5,8 @@
    submit checks again against the server's latest leave; the server refuses it too. Synthetic. */
 const {suite} = require('../lib/harness');
 suite(async t => {
+  // the step that asks the server to delegate to somebody on leave expects its refusal
+  t.expectConsole(/status of 422/);
   await t.home();
   const ids = await t.eval(async ()=>{
     window.confirm = () => true; window._alerts = []; window.alert = m => window._alerts.push(String(m));

@@ -146,20 +146,20 @@ suite(async t => {
     return want.join(' · ') + '; a click → 5 stream cards and the Total EP card, the total, the Monthly / Quarterly / Annual split in the header and the business tables';
   });
 
-  await t.step('sales or not is set on the account in Users & Access', async () => {
+  /* (10-12-2026) The method is set per department, or for somebody in no department in the incentive setup's
+     People table; Users & Access no longer carries an Incentive column. */
+  await t.step('sales or not: no Incentive column in Users & Access; set in the incentive setup', async () => {
     const r = await t.eval(async (U) => {
       openSetupScreen('usermanagement'); await new Promise(r => setTimeout(r, 200));
-      const sel = [...document.querySelectorAll('.inc-method-pick')];
-      const row = [...document.querySelectorAll('tr')].find(tr => /ZZ Feed/.test(tr.textContent) && tr.querySelector('.inc-method-pick'));
-      const pick = row && row.querySelector('.inc-method-pick');
-      const before = pick && pick.value;
+      const heads = [...document.querySelectorAll('#content thead th, .modal thead th, thead th')].map(th => th.innerText.trim());
+      const picks = document.querySelectorAll('.inc-method-pick').length;
       await incSetPersonCategory(U, 'nonSales');
       const after = DB.team.find(x => x.id === U).incentiveCategory;
       await incSetPersonCategory(U, 'sales');
-      return {n: sel.length, before, after};
+      return {incHead: heads.some(h => /^incentive$/i.test(h)), twoFactor: heads.some(h => /two-factor/i.test(h)), picks, after};
     }, U);
-    if(!r.n || r.before !== 'sales' || r.after !== 'nonSales') throw new Error(JSON.stringify(r));
-    return r.n + ' accounts with an Incentive picker; ZZ Feed set to Non-sales and back';
+    if(r.incHead || r.picks || !r.twoFactor || r.after !== 'nonSales') throw new Error(JSON.stringify(r));
+    return 'Users & Access has no Incentive column; ZZ Feed set to Non-sales and back from the incentive setup';
   });
 
   await t.step('nothing went wrong on the page', async () => { if(t.errors.length) throw new Error(t.errors.join(' | ')); return 'no page errors'; });

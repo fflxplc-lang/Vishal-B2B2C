@@ -128,6 +128,26 @@ suite(async t => {
     return 'Thursday at 11:30: "' + r.thuTime + '" · Friday still "' + r.friTime.trim() + '"';
   });
 
+  await t.step('a recurring block completed early: actual 13:30–13:51 reads 13:30–13:51, not 13:30–14:00 (08-12-2026)', async () => {
+    const r = await t.eval(async (act)=>{
+      const a = {id: uid('WA'), userId: currentUser, date: act.wed, days: [0,1,2,3,4,5,6], repeatWeekly: true, activityType: 'Blocked / recurring', title: 'ZZ Lunch',
+        plannedStart: '13:30', plannedEnd: '14:00', durationMin: 30, status: 'Planned', sourceType: 'manual', createdAt: new Date().toISOString(), createdBy: currentUser};
+      a.sourceId = a.id; DB.workActivities.push(a); await save('workActivities');
+      navigate('dwt'); await new Promise(z=>setTimeout(z, 150));
+      openDwtActualEditor(a.id, act.thu); await new Promise(z=>setTimeout(z, 100));
+      document.getElementById('f_acStart').value = '13:30'; document.getElementById('f_acEnd').value = '13:51';
+      await dwtSaveActual(true); await new Promise(z=>setTimeout(z, 250));
+      const chip = d => [...document.querySelectorAll('#content .dwt-block')].find(b=>(b.getAttribute('onclick') || '').indexOf("'" + a.id + "','" + d + "'") >= 0);
+      const thu = chip(act.thu), fri = chip(act.fri);
+      return {thu: thu ? thu.querySelector('.dwtg-time').textContent : '', tip: thu ? thu.getAttribute('title') : '', fri: fri ? fri.querySelector('.dwtg-time').textContent.trim() : '',
+        stored: ((DB.workActivities.find(x=>x.id === a.id).doneOn || {})[act.thu] || {}).actualEnd};
+    }, act);
+    if(r.stored !== '13:51') throw new Error('not saved: ' + r.stored);
+    if(!/^13:30–13:51/.test(r.thu) || !/planned 13:30–14:00/.test(r.thu) || !/13:30–13:51/.test(r.tip)) throw new Error('Thursday reads ' + JSON.stringify(r));
+    if(r.fri !== '13:30–14:00') throw new Error('Friday changed: ' + r.fri);
+    return 'Thursday "' + r.thu + '" · Friday still "' + r.fri + '"';
+  });
+
   await t.step('nothing went wrong on the page', async () => {
     if(t.errors.length) throw new Error(t.errors.join(' | '));
     const bad = t.dialogs.filter(m=>/error|undefined|not a function/i.test(m));

@@ -90,14 +90,19 @@ suite(async t => {
       const f = formFields(type).find(x=>x.k === 'cif_docsIndividual');
       const html = formAnswerHtml(f, (sub.answers || {}).cif_docsIndividual, sub.answers || {});
       const files = await Promise.all(ids.map(id=>sget('cifFile.' + id, null)));
-      return {type, onRecord: Object.keys(onRecord), html: /zz-pan\.png/.test(html) && /zz-aadhaar\.pdf/.test(html) && /formDocOpen/.test(html),
-        files: files.map(x=>x && {name: x.name, type: x.type, data: String(x.dataUrl || '').slice(0, 30), rec: x.recordId === cid})};
+      /* 08-12-2026: BOSS keeps only the note; the file is opened through /api/client-docs (OneDrive is not
+         connected in this suite, so it is still waiting to be sent there) */
+      const bytes = await Promise.all(ids.map(async id=>{ const r = await fetch('/api/client-docs/file/' + id, {headers: apiHeaders()});
+        return {s: r.status, type: r.headers.get('Content-Type'), cache: r.headers.get('Cache-Control'), n: (await r.arrayBuffer()).byteLength}; }));
+      return {type, onRecord: Object.keys(onRecord), html: /zz-pan\.png/.test(html) && /zz-aadhaar\.pdf/.test(html) && /formDocOpen/.test(html), bytes,
+        files: files.map(x=>x && {name: x.name, type: x.type, data: String(x.dataUrl || '').slice(0, 30), status: x.status, rec: x.recordId === cid})};
     }, [s.cid, fileIds]);
     if(r.onRecord.sort().join() !== 'Aadhaar Card,PAN Card') throw new Error('on the record: ' + JSON.stringify(r));
     if(!r.html) throw new Error('the submission does not list the files as links');
-    if(!r.files[0] || r.files[0].type !== 'image/png' || !/^data:image\/png;base64,/.test(r.files[0].data) || !r.files[0].rec) throw new Error('PAN file: ' + JSON.stringify(r.files));
-    if(!r.files[1] || r.files[1].type !== 'application/pdf' || !r.files[1].rec) throw new Error('Aadhaar file: ' + JSON.stringify(r.files));
-    return 'record and submission list both files as links; stored as a PNG and a PDF, tied to the client';
+    if(!r.files[0] || r.files[0].type !== 'image/png' || r.files[0].data || r.files[0].status !== 'pending' || !r.files[0].rec) throw new Error('PAN file: ' + JSON.stringify(r.files));
+    if(!r.files[1] || r.files[1].type !== 'application/pdf' || r.files[1].data || !r.files[1].rec) throw new Error('Aadhaar file: ' + JSON.stringify(r.files));
+    if(r.bytes[0].s !== 200 || r.bytes[0].type !== 'image/png' || r.bytes[0].n !== 70 || !/no-store/.test(r.bytes[0].cache) || r.bytes[1].s !== 200 || r.bytes[1].type !== 'application/pdf') throw new Error('opening: ' + JSON.stringify(r.bytes));
+    return 'record and submission list both files as links; a PNG and a PDF, tied to the client, no file kept in the note; both open (no-store)';
   });
 
   await t.step('the server takes only a photo or a PDF of up to 10 MB, through a valid client link', async () => {

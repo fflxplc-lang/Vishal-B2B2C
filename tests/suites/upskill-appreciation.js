@@ -16,7 +16,8 @@ suite(async t => {
   let ids, build;
 
   t.section('§1 punch-out in three categories');
-  await t.step('Punch Out shows Learning, Breakthrough and Breakdown, each with + Add Entry; all three empty is refused', async () => {
+  /* 08-12-2026: the form first offers the three kinds; each opens its own form; entries collect in a summary. */
+  await t.step('Punch Out offers Learning, Break Through and Break Down first; each kind\'s form refuses a missing field; none at all is refused', async () => {
     const r = await t.eval(async ()=>{
       DB.hrConfig = Object.assign({}, DB.hrConfig, {location: {required: false, note: ''}, weeklyOff: [], holidays: [],
         day: Object.assign({}, (DB.hrConfig || {}).day, {punchInFrom: '00:00', punchOutUntil: '23:59'})});
@@ -27,53 +28,59 @@ suite(async t => {
       document.getElementById('piDone') && document.getElementById('piDone').remove();
       await hrPunchOut(); await new Promise(z=>setTimeout(z, 200));
       const f = document.getElementById('lgAsk');
-      const cats = [...f.querySelectorAll('.lg-cat')].map(c=>({id: c.id, label: c.querySelector('label').innerText, add: !!c.querySelector('.lg-add'), boxes: c.querySelectorAll('textarea').length}));
-      await hrLearningSubmit(); await new Promise(z=>setTimeout(z, 100));
+      const picks = [...f.querySelectorAll('.lg-pick .lg-pick-t')].map(x=>x.textContent);
+      const fieldsShown = f.querySelectorAll('textarea, select').length;
+      const submitOff = document.getElementById('lgSubmit').disabled;
+      await hrLearningSubmit(); await new Promise(z=>setTimeout(z, 50));
       const err = (document.getElementById('lgCatsErr') || {}).textContent || '';
-      const optErr = HR_LG_CATS.map(c=>(document.querySelector('#lgCat_' + c.k + ' .lg-err') || {}).textContent || '').join('');
-      return {cats, err, optErr, saved: !!hrLearningOf(me().id, hrToday())};
+      const errsOf = async type => { hrLgOpen(type); await hrLearningSubmit(); const e = [...document.querySelectorAll('#lgAsk .lg-field.bad label')].map(x=>x.innerText.replace(/\s*\*$/, '').trim()); hrLgBack(); return e; };
+      return {picks, fieldsShown, submitOff, err, bt: await errsOf('breakthrough'), bd: await errsOf('breakdown'), ln: await errsOf('learning'), saved: !!hrLearningOf(me().id, hrToday())};
     });
-    const lbl = r.cats.map(c=>c.label.replace(/\s+/g, ' ').trim()).join(' | ').replace(/LEARNING/g, 'Learning').replace(/BREAKTHROUGH/g, 'Breakthrough').replace(/BREAKDOWN/g, 'Breakdown');
-    if(r.cats.length !== 3 || !/Learning/.test(lbl) || !/Breakthrough/i.test(lbl) || !/Breakdown/i.test(lbl) || /\*|optional/i.test(lbl) || r.cats.some(c=>!c.add)) throw new Error(lbl);
-    if(r.cats.some(c=>c.boxes !== 1)) throw new Error('boxes: ' + r.cats.map(c=>c.boxes));
-    if(r.err !== 'Please add at least one entry in Learning, Breakthrough, or Breakdown to proceed with Punch-Out.' || r.optErr || r.saved) throw new Error(JSON.stringify(r));
-    return lbl;
+    if(r.picks.join('|') !== 'Learning|Break Through|Break Down' || r.fieldsShown) throw new Error('first screen: ' + JSON.stringify(r));
+    if(!r.submitOff || r.err !== 'Please add at least one entry — Learning, Break Through or Break Down — to proceed with Punch-Out.' || r.saved) throw new Error(JSON.stringify(r));
+    const up = x => x.map(y=>y.toUpperCase()).join(',');
+    if(up(r.bt) !== 'GROWTH IMPACT,REMARKS,WHY') throw new Error('Break Through: ' + r.bt);
+    if(up(r.bd) !== 'GROWTH IMPACT,REMARKS,WHY,LEARNING,ACTION POINT') throw new Error('Break Down: ' + r.bd);
+    if(up(r.ln) !== 'LEARNING SOURCE,GROWTH IMPACT,LEARNING') throw new Error('Learning: ' + r.ln);
+    return 'three choices only · Break Through needs ' + r.bt.join(', ') + ' · Break Down needs ' + r.bd.join(', ') + ' · Learning as before';
   });
 
-  await t.step('two learnings, two breakthroughs, one breakdown (an empty extra box ignored) → saved with name, employee ID and date, and punched out', async () => {
-    await t.eval(()=>{ if(document.activeElement) document.activeElement.blur(); document.querySelectorAll('.pick-list.open').forEach(x=>x.classList.remove('open')); });
-    await t.page.selectOption('#lgSource', 'Team');
-    await t.page.click('#lgAsk .lg-star[data-n="4"]');
-    await t.page.fill('#lgRemark', 'ZZ learned how to read a fund factsheet');
-    await t.page.click('#lgCat_learnings .lg-add');
-    await t.page.fill('#lgCat_learnings .lg-entry:nth-child(2) textarea', 'ZZ learned the SIP top-up calculator');
-    await t.page.click('#lgCat_breakthroughs .lg-add');
-    await t.page.fill('#lgCat_breakthroughs .lg-entry:nth-child(1) textarea', 'ZZ closed the Sharma family review');
-    await t.page.click('#lgCat_breakthroughs .lg-add');
-    await t.page.fill('#lgCat_breakthroughs .lg-entry:nth-child(2) textarea', 'ZZ first ₹1 lakh SIP this month');
-    await t.page.click('#lgCat_breakthroughs .lg-add');            // left empty
-    await t.page.click('#lgCat_breakdowns .lg-add');
-    await t.page.fill('#lgCat_breakdowns .lg-entry:nth-child(1) textarea', 'ZZ missed a follow-up call');
-    await t.page.click('#lgCat_breakdowns .lg-add');
-    await t.page.click('#lgCat_breakdowns .lg-entry:nth-child(2) .lg-entry-x');   // added, then removed
+  await t.step('two learnings, two breakthroughs, one breakdown — added one by one, one edited, one removed → saved with name, employee ID and date, and punched out', async () => {
+    const r = await t.eval(async ()=>{
+      const set = (id, v) => { const el = document.getElementById(id); el.value = v; };
+      const add = (type, impact, f) => { hrLgOpen(type); hrLearningRate(impact); Object.keys(f).forEach(k=>set(k, f[k])); hrLgSaveEntry(); };
+      add('learning', 4, {lgSource: 'Team', lgRemark: 'ZZ learned how to read a fund factsheet'});
+      add('learning', 4, {lgSource: 'Self', lgRemark: 'ZZ learned the SIP top-up calculator'});
+      add('breakthrough', 5, {lgF_remarks: 'ZZ closed the Sharma family review', lgF_why: 'ZZ prepared the goal sheet in advance'});
+      add('breakthrough', 2, {lgF_remarks: 'ZZ first lakh SIP this month', lgF_why: 'ZZ followed up three times'});
+      add('breakdown', 1, {lgF_remarks: 'ZZ missed a follow-up call', lgF_why: 'ZZ no reminder set', lgF_learning: 'ZZ calendar everything', lgF_action: 'ZZ set DWT reminders daily'});
+      add('breakdown', 2, {lgF_remarks: 'ZZ to be removed', lgF_why: 'ZZ placeholder why', lgF_learning: 'ZZ placeholder learning', lgF_action: 'ZZ placeholder action'});
+      const shown = document.querySelectorAll('#lgSummary .lg-sum-row').length;
+      hrLgRemove(5);
+      hrLgOpen('breakthrough', 3); hrLearningRate(3); hrLgSaveEntry();            // edited: 2 stars → 3
+      return {shown, rows: document.querySelectorAll('#lgSummary .lg-sum-row').length, another: !!document.getElementById('lgAddAnother'), zero: (document.querySelector('.lg-sum-breakdown .lg-sum-pts') || {}).textContent};
+    });
+    if(r.shown !== 6 || r.rows !== 5 || !r.another || r.zero !== '0 points') throw new Error('summary: ' + JSON.stringify(r));
     await t.page.click('#lgSubmit');
     await t.page.waitForSelector('#poDone', {timeout: 15000});
-    const r = await t.eval(async ()=>{
+    const r2 = await t.eval(async ()=>{
       const mine = hrLearningOf(me().id, hrToday());
       const srv = (await sget('hrLearning', [])).find(x=>mine && x.id === mine.id) || {};
       const box = document.createElement('div'); box.innerHTML = djtPunchOutLearningHtml(me().id, hrToday());
-      return {srv: {name: srv.name, employeeId: srv.employeeId, date: srv.date, remark: srv.remark, learnings: srv.learnings, breakthroughs: srv.breakthroughs, breakdowns: srv.breakdowns},
+      return {srv: {name: srv.name, employeeId: srv.employeeId, date: srv.date, remark: srv.remark, source: srv.source, impact: srv.impact, learnings: srv.learnings, breakthroughs: srv.breakthroughs, breakdowns: srv.breakdowns, entries: srv.entries},
         empId: me().employeeId, name: me().name, out: hrAttendanceOf(me().id, hrToday()).sessions.some(s=>s.out), djt: box.innerText,
         audit: (DB.auditLog.filter(a=>a.recordId === (mine || {}).id && a.action === 'Learning & Growth Shared').pop() || {details: []}).details.map(d=>d.field).join(', ')};
     });
-    const s = r.srv;
-    if(s.name !== r.name || !s.employeeId || s.employeeId !== r.empId) throw new Error('name / employee ID: ' + JSON.stringify(s));
-    if(JSON.stringify(s.learnings) !== JSON.stringify(['ZZ learned how to read a fund factsheet', 'ZZ learned the SIP top-up calculator']) || s.remark !== s.learnings[0]) throw new Error('learnings: ' + JSON.stringify(s));
+    const s = r2.srv;
+    if(s.name !== r2.name || !s.employeeId || s.employeeId !== r2.empId) throw new Error('name / employee ID: ' + JSON.stringify(s));
+    if(JSON.stringify(s.learnings) !== JSON.stringify(['ZZ learned how to read a fund factsheet', 'ZZ learned the SIP top-up calculator']) || s.remark !== s.learnings[0] || s.source !== 'Team') throw new Error('learnings: ' + JSON.stringify(s));
     if(s.breakthroughs.length !== 2 || JSON.stringify(s.breakdowns) !== JSON.stringify(['ZZ missed a follow-up call'])) throw new Error('others: ' + JSON.stringify(s));
-    if(!r.out) throw new Error('not punched out');
-    if(!/Breakthrough[\s\S]*Sharma family[\s\S]*Breakdown[\s\S]*follow-up call/.test(r.djt)) throw new Error('DJT: ' + r.djt.slice(0, 300));
-    if(!/Breakthrough \(2\)/.test(r.audit)) throw new Error('audit: ' + r.audit);
-    return '2 learnings, 2 breakthroughs, 1 breakdown · ' + s.employeeId + ' · ' + s.date;
+    if(s.entries.length !== 5 || s.entries[3].impact !== 3 || s.entries[4].action !== 'ZZ set DWT reminders daily' || s.entries[2].why !== 'ZZ prepared the goal sheet in advance') throw new Error('entries: ' + JSON.stringify(s.entries));
+    if(s.impact !== 4) throw new Error('impact (Learning 4, 4 and Break Through 5, 3 — Break Down left out) should be 4, is ' + s.impact);
+    if(!r2.out) throw new Error('not punched out');
+    if(!/Break Through[\s\S]*Sharma family[\s\S]*Break Down[\s\S]*follow-up call[\s\S]*Action point: ZZ set DWT/.test(r2.djt)) throw new Error('DJT: ' + r2.djt.slice(0, 400));
+    if(!/Break Through 3/.test(r2.audit) || !/Break Down 5/.test(r2.audit)) throw new Error('audit: ' + r2.audit);
+    return '5 entries (2 Learning, 2 Break Through, 1 Break Down with its why, learning and action) · day impact ' + s.impact + ' (Break Down left out) · ' + s.employeeId;
   });
 
   await t.step('the server refuses an empty entry, a learning list that does not start with the remark, and 21 entries', async () => {
@@ -83,8 +90,8 @@ suite(async t => {
         const res = await fetch('/api/storage/hrLearning', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()), body: JSON.stringify({value: JSON.stringify(list)})});
         return res.status + ' ' + ((await res.json()).error || ''); };
       const d = addInterval(today, -40, 'Days');
-      const mk = o => Object.assign({id: uid('HRL'), userId: u.id, name: u.name, branch: u.branch || '', date: d, source: 'Self', impact: 3, remark: 'ZZ a', learnings: ['ZZ a'], at: new Date().toISOString()}, o);
-      return [await put(mk({breakthroughs: ['  ']})), await put(mk({learnings: ['ZZ b']})), await put(mk({breakdowns: Array.from({length: 21}, (_, i)=>'ZZ ' + i)}))];
+      const mk = o => Object.assign({id: uid('HRL'), userId: u.id, name: u.name, branch: u.branch || '', date: d, source: 'Self', impact: 3, remark: 'ZZ a placeholder', learnings: ['ZZ a placeholder'], at: new Date().toISOString()}, o);
+      return [await put(mk({breakthroughs: ['  ']})), await put(mk({learnings: ['ZZ b placeholder']})), await put(mk({breakdowns: Array.from({length: 21}, (_, i)=>'ZZ entry no ' + i)}))];
     });
     if(!r.every(x=>/^422/.test(x))) throw new Error(r.join(' | '));
     return r.map(x=>x.replace(/^422 /, '')).join(' | ');

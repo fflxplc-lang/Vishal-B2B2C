@@ -56,7 +56,11 @@ const PLATFORM_LABEL = { partner: 'Partner Platform', company: 'Company Platform
 /* ---- which stores are what ---------------------------------------------- */
 // Fields that say who a record belongs to.
 const OWNER_FIELDS = ['assignedTo', 'assignTo', 'rmName', 'owner', 'loggedBy', 'createdBy', 'userId', 'memberId',
-  'raisedBy', 'requestedBy', 'submittedBy', 'approverId', 'by'];
+  'raisedBy', 'requestedBy', 'submittedBy', 'approverId', 'by',
+  // Task Approvals (FINOWISE 22 Dec): a request is its recipient's and its assigner's.
+  'to', 'from', 'decidedBy'];
+/* Lists of people on a record who also see it: the BOSS people attending a meeting (FINOWISE 10 Dec). */
+const PEOPLE_LISTS = ['mappedTo', 'attendeesInternal', 'withTeam'];
 // Fields that hang a record off another one.
 const LINK_FIELDS = ['leadId', 'clientId', 'reviewId', 'recordId', 'projectId', 'queryId', 'allocationId',
   'recommendationId', 'taskId', 'parentId', 'convertedFromLeadId', 'convertedToClientId', 'prospectId', 'goalId',
@@ -75,7 +79,10 @@ const BUSINESS_ROWS = ['leads', 'clients', 'reviews', 'recommendations', 'meetin
   // Website FQ results: an RM with Own / Team scope sees those of their own leads.
   'websiteFqResults',
   // RIA AI: every report prepared — by whoever prepared it (createdBy), and about a client only for those who may see the client.
-  'reportRuns'];
+  'reportRuns',
+  // FINOWISE 22 Dec: Task Approvals (from / to), the CMS insurance register, proposals from Resources,
+  // previous review data uploaded on a review page — each by whose it is and by its client.
+  'taskApprovals', 'insurancePolicies', 'proposals', 'reviewHistory'];
 /* What a partner also works in, row by row. */
 const PARTNER_ROWS = BUSINESS_ROWS.concat(['tasks', 'queries', 'queryReplies', 'supportQueries', 'approvals',
   'deleteRequests', 'projects', 'projectTasks', 'projectClients', 'notifications', 'workActivities', 'djtEntries',
@@ -113,8 +120,20 @@ const rowKey = (r) => (r && typeof r === 'object' && r.id !== undefined && r.id 
 const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
 
 function createAccess({ getStore, revision }) {
-  const list = (k) => { const v = parse(getStore()[k], []); return Array.isArray(v) ? v : []; };
-  const value = (k, f) => (getStore()[k] === undefined ? f : parse(getStore()[k], f));
+  /* Each store is parsed once per version and the parse shared (FINOWISE 15 Dec: parsing the 6 MB client
+     list again for every check was most of a save's time). What comes back is only read, never changed. */
+  const parseCache = new Map();
+  function parsed(k) {
+    const t = getStore()[k];
+    if (t === undefined) return undefined;
+    const c = parseCache.get(k);
+    if (c && c.t === t) return c.v;
+    let v; try { v = JSON.parse(t); } catch (e) { v = null; }
+    parseCache.set(k, { t, v });
+    return v;
+  }
+  const list = (k) => { const v = parsed(k); return Array.isArray(v) ? v : []; };
+  const value = (k, f) => { const v = parsed(k); return v === undefined || v === null ? f : v; };
 
   /* ---- the reporting line ---- */
   function descendants(team, id) {
@@ -263,8 +282,12 @@ function createAccess({ getStore, revision }) {
       const pobs = new Set(people.map((t) => t.partnerPobId).filter(Boolean));
       list('pjOnboarding').forEach((r) => { if (r && !r.deletedAt && ids.has(r.assignedTo)) pobs.add(r.id); });
       const ops = isOps(member);
-      return { kind: 'employee', unrestricted: false, user, member, ids, pobs, scope, ops,
-        branch: (parts.indexOf('branch') >= 0 || ops) ? member.branch || '' : null, label: ops ? 'Operations' : 'Employee' };
+      /* NATIONAL (FINOWISE 11 Dec): a person whose branch is "National" works across the firm — every
+         branch's records, whatever their scope. Their module permissions and departments still apply. */
+      const national = /^\s*national\s*$/i.test(String(member.branch || ''));
+      return { kind: 'employee', unrestricted: false, user, member, ids, pobs, scope, ops, national,
+        granted: grantedTo(member.id, ids),
+        branch: (parts.indexOf('branch') >= 0 || ops) ? member.branch || '' : null, label: ops ? 'Operations' : national ? 'National' : 'Employee' };
     }
     const cfg = value('config', {}) || {};
     if (member.partnerTeamOf && !member.partnerPobId) {
@@ -306,13 +329,16 @@ function createAccess({ getStore, revision }) {
   /* ---- which records are in reach ---- */
   function direct(row, p) {
     if (!row || typeof row !== 'object') return false;
+    if (p.national) return true;
     if (p.branch !== null && p.branch !== undefined) {
       if (row.branch && row.branch === p.branch) return true;
     }
     for (const f of OWNER_FIELDS) { const v = row[f]; if (v && p.ids.has(v)) return true; }
     for (const f of POB_FIELDS) { const v = row[f]; if (v && p.pobs.has(v)) return true; }
     if (row.id && p.pobs.has(row.id)) return true;
-    if (asArr(row.mappedTo).some((id) => p.ids.has(id))) return true;
+    if (PEOPLE_LISTS.some((f) => asArr(row[f]).some((id) => p.ids.has(id)))) return true;
+    /* a task waiting for somebody to take it, or turned back by somebody (FINOWISE 22 Dec) */
+    if ((row.pendingAssign && p.ids.has(row.pendingAssign.to)) || (row.lastRejection && p.ids.has(row.lastRejection.by))) return true;
     return false;
   }
   function linked(row, seen) {
@@ -372,13 +398,19 @@ function createAccess({ getStore, revision }) {
   }
   function read(key, text, p) {
     if (key === 'team' && text !== undefined && p && !isPartnerSide(p)) text = teamPrivacy(text, p);
+    /* who may see whose data: a user manager reads every grant, anybody else only their own */
+    if (key === 'dataAccess' && text !== undefined && p && !mayGrant(p)) {
+      const rows = parse(text, null);
+      return JSON.stringify(Array.isArray(rows) && p.member ? rows.filter((g) => g && g.viewerId === p.member.id) : []);
+    }
     const dm = text === undefined ? null : deptMode(p, key);
     if (dm === 'deny') return null;
     if (dm === 'linked') {
       const rows = parse(text, null);
       if (!Array.isArray(rows)) return text;
       const seen = linkedReach(p);
-      return JSON.stringify(rows.filter((r) => { const k = rowKey(r); return !!k && seen.has(k); }));
+      const granted = GRANT_READ.has(key) ? grantReach(p) : null;
+      return JSON.stringify(rows.filter((r) => { const k = rowKey(r); return !!k && (seen.has(k) || (!!granted && granted.has(k))); }));
     }
     if (!restricted(p) || text === undefined) return text;
     if (!readable(key, p)) return null;
@@ -403,7 +435,8 @@ function createAccess({ getStore, revision }) {
     const rows = parse(text, null);
     if (!Array.isArray(rows)) return text;
     const seen = reach(p);
-    return JSON.stringify(rows.filter((r) => rowVisible(key, r, p, seen)));
+    const granted = GRANT_READ.has(key) ? grantReach(p) : null;
+    return JSON.stringify(rows.filter((r) => rowVisible(key, r, p, seen) || (granted && rowKey(r) && granted.has(rowKey(r)))));
   }
   function teamView(team, p) {
     if (!Array.isArray(team)) return team;
@@ -456,6 +489,8 @@ function createAccess({ getStore, revision }) {
   }
   /* Whether this person may make this change. Returns { error } or { patch }. */
   function authorize(key, storedText, body, headers, p) {
+    if (key === 'dataAccess' && !mayGrant(p)) return { error: 'Only an administrator or a user manager grants or takes away access to colleagues\' data.' };
+    if (key === 'auditMode' && !realAdminOf(p)) return { error: 'Only an administrator switches Audit Mode.' };
     const dm = deptMode(p, key);
     if (dm === 'deny') return { error: deptStoreName(key, p) + ' belongs to a department you are not in, so ' + key + ' cannot be changed from your account.' };
     const acts = deptActions(p, key);
@@ -573,6 +608,7 @@ function createAccess({ getStore, revision }) {
   }
   /* A partner may only delete their own per-file stores; core stores need an admin. */
   function deletable(key, p) {
+    if (key === 'auditMode' || key === 'dataAccess') return realAdminOf(p);
     const dm = deptMode(p, key);
     if (dm) return false;          // a store outside their departments, or seen only in part
     const acts = deptActions(p, key);
@@ -686,11 +722,36 @@ function createAccess({ getStore, revision }) {
     });
     return Object.assign({}, patch, { changes });
   }
+  /* The field registry (config.customFields: Setup › Fields, and a field added from an upload by
+     field-detect.js, FINOWISE 12 Dec): only an administrator or somebody holding Manage Fields changes it. */
+  function guardFieldRegistry(p, beforeText, patch, value2, denied) {
+    if (flagOf(p, 'manageFields')) return { patch, value: value2 };
+    const before = parse(beforeText || '{}', {}) || {};
+    const was = JSON.stringify(before.customFields === undefined ? null : before.customFields);
+    if (patch && patch.kind === 'obj') {
+      if (patch.set && 'customFields' in patch.set) {
+        if (JSON.stringify(patch.set.customFields) !== was) denied.push({ id: 'customFields', why: 'only an administrator or Manage Fields adds or changes fields' });
+        delete patch.set.customFields;
+      }
+      if (Array.isArray(patch.unset) && patch.unset.indexOf('customFields') >= 0) {
+        patch.unset = patch.unset.filter((x) => x !== 'customFields'); denied.push({ id: 'customFields', why: 'only an administrator or Manage Fields removes fields' });
+      }
+    } else if (typeof value2 === 'string') {
+      const next = parse(value2, null);
+      if (next && typeof next === 'object' && JSON.stringify(next.customFields === undefined ? null : next.customFields) !== was) {
+        if (before.customFields === undefined) delete next.customFields; else next.customFields = before.customFields;
+        denied.push({ id: 'customFields', why: 'only an administrator or Manage Fields adds or changes fields' });
+        return { patch, value: JSON.stringify(next) };
+      }
+    }
+    return { patch, value: value2 };
+  }
   function guardWrite(user, key, before, patch, value2, removed) {
     const p = principal(user);
     const denied = [];
     /* Only a real administrator is exempt; "everyone" scope widens what a person sees, not what they may grant. */
-    const realAdmin = !!p && p.kind === 'admin' && (p.user.role === 'admin' || (p.member && p.member.role === 'Admin'));
+    const realAdmin = realAdminOf(p);
+    if (key === 'config' && p && !realAdmin) ({ patch, value: value2 } = guardFieldRegistry(p, before, patch, value2, denied));
     if (!p || realAdmin || !p.member || isPartnerSide(p)) return { patch, value: value2, removed, denied };
     if (key === 'team') return guardAccounts(p, before, patch, value2, removed, denied);
     patch = guardDeletes(p, key, patch, denied);
@@ -717,8 +778,107 @@ function createAccess({ getStore, revision }) {
      so the stamp is only ever one of the two. */
   function readStamp(user, key) { const p = principal(user); return p && !restricted(p) ? 'full' : 'plain'; }
 
+  /* ---- FINOWISE 22 Dec: team member data access & visibility (Setup › Users, public/data-access.js) ----
+     An administrator, or whoever manages users or permissions, lets a person read chosen colleagues'
+     DJT and performance records. Rows {viewerId, memberIds[]}. Read only: a grant widens what is sent,
+     never what may be changed (authorize() still judges every write by the person's own reach). */
+  const GRANT_READ = new Set(['leads', 'clients', 'reviews', 'tasks', 'meetings', 'callEntries', 'businessEntries', 'transactions',
+    'platformHoldings', 'platformSips', 'queries', 'recommendations', 'hrLearning', 'sdcResults', 'projects']);
+  function grantedTo(id, mine) {
+    const out = new Set();
+    list('dataAccess').forEach((g) => {
+      if (!g || g.deletedAt || g.viewerId !== id || !Array.isArray(g.memberIds)) return;
+      g.memberIds.forEach((x) => { if (x && x !== id && !(mine && mine.has(x))) out.add(String(x)); });
+    });
+    return out;
+  }
+  const grantCache = new Map();
+  function grantReach(p) {
+    if (!p || !p.granted || !p.granted.size) return null;
+    const ck = (p.user && p.user.id) + '|' + (revision ? revision() : 0);
+    const hit = grantCache.get(ck);
+    if (hit && Date.now() - hit.at < 5000) return hit.seen;
+    const seen = reach({ kind: 'employee', user: { id: 'grant:' + ((p.user && p.user.id) || '') }, ids: p.granted, pobs: new Set(), branch: null });
+    if (grantCache.size > 200) grantCache.clear();
+    grantCache.set(ck, { seen, at: Date.now() });
+    return seen;
+  }
+  const realAdminOf = (p) => !!p && p.kind === 'admin' && !!p.user && (p.user.role === 'admin' || (p.member && p.member.role === 'Admin'));
+  const flagOf = (p, f) => realAdminOf(p) || !!(p && p.member && p.member.adminFlags && p.member.adminFlags[f]);
+  const mayGrant = (p) => flagOf(p, 'manageUsers') || flagOf(p, 'managePermissions');
+
+  /* ---- the calls FINOWISE's server code makes (client documents, DJT mail, audit mode) ---- */
+  const ADMIN_ROLE = 'Admin';
+  const OPS_MODULES = ['LMS', 'CMS', 'RMS', 'DST', 'Queries', 'Recommendations', 'Meetings', 'Calls', 'Business', 'Transactions', 'Projects'];
+  const OPS_ACTIONS = ['view', 'create', 'edit', 'delete', 'import', 'export', 'download', 'upload', 'changeStage', 'changeStatus', 'bulkUpdate'];
+  const PERM_DEFAULT_ON = { changeStage: 1 };
+  function memberOf(user) {
+    if (!user) return null;
+    const team = list('team');
+    return team.find((t) => t && t.id === user.member_id)
+      || team.find((t) => t && t.email && String(t.email).toLowerCase() === String(user.email || '').toLowerCase()) || null;
+  }
+  function isAdminUser(user) {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    const m = memberOf(user);
+    return !!(m && m.role === ADMIN_ROLE);
+  }
+  /* A viewer as FINOWISE's code expects one: full (a company administrator), none (nobody), m (their team row). */
+  function viewer(user) {
+    const p = principal(user);
+    if (!p) return { none: true, user, m: null, p: null };
+    return { full: p.kind === 'admin', none: false, user, m: p.member || null, ops: !!p.ops, p };
+  }
+  function can(v, mod, a) {
+    if (!v || v.none) return false;
+    if (v.full) return true;
+    if (!v.m) return false;
+    if (OPS_MODULES.indexOf(mod) >= 0 && OPS_ACTIONS.indexOf(a) >= 0 && v.ops) return true;
+    const roles = ((value('config', {}) || {}).moduleRoles || {})[mod];
+    if (Array.isArray(roles) && roles.length && roles.indexOf(v.m.role) < 0) return false;
+    const ticked = !!(v.m.perms && v.m.perms[mod] && v.m.perms[mod][a]);
+    if (!PERM_DEFAULT_ON[a]) return ticked;
+    return !(v.m.permsOff && v.m.permsOff[mod] && v.m.permsOff[mod][a]);
+  }
+  /* Whether this viewer reaches this record (the same rule every read applies). */
+  function sees(v, key, row) {
+    if (!v || v.none || !row) return false;
+    const p = v.p;
+    const dm = deptMode(p, key);
+    if (dm === 'deny') return false;
+    if (dm === 'linked') { const k = rowKey(row); return !!k && linkedReach(p).has(k); }
+    if (!restricted(p)) return true;
+    if (!rowKeysFor(p).includes(key)) return readable(key, p);
+    return rowVisible(key, row, p);
+  }
+  function seesRead(v, key, row) {
+    if (sees(v, key, row)) return true;
+    if (!v || !v.p || !GRANT_READ.has(key)) return false;
+    const g = grantReach(v.p); const k = rowKey(row);
+    return !!(g && k && g.has(k));
+  }
+  let lookCache = null;
+  function lookups() {
+    const c = list('clients'), l = list('leads'), t = list('team');
+    if (lookCache && lookCache.c === c && lookCache.l === l && lookCache.t === t) return lookCache.L;
+    const byId = (rows) => { const mp = new Map(); rows.forEach((r) => { if (r && r.id) mp.set(r.id, r); }); return mp; };
+    const L = { clients: byId(c), leads: byId(l), team: byId(t), memo: new Map() };
+    lookCache = { c, l, t, L };
+    return L;
+  }
+  function deptNames(m) {
+    if (!m) return [];
+    const all = ((value('config', {}) || {}).departments) || [];
+    const ids = Array.isArray(m.departments) ? m.departments : [];
+    const names = ids.map((id) => (all.find((d) => d && d.id === id) || {}).name).filter(Boolean);
+    if (!names.length && m.department) names.push(m.department);
+    return names.map((n) => String(n).trim().toLowerCase());
+  }
+
   return { principal, restricted, isPartnerSide, read, readable, writable, authorize, deletable, summary, filterRead, guardWrite, mayDeleteStore, scopeParts,
-    mayUsePlatform, reach, rowVisible, readStamp, deptMode };
+    mayUsePlatform, reach, rowVisible, readStamp, deptMode,
+    viewer, can, sees, seesRead, lookups, deptNames, memberOf, isAdminUser, parsed };
 }
 
 module.exports = { createAccess, platformOf, PLATFORM_LABEL, BUSINESS_ROWS, PARTNER_ROWS, HR_ROWS, PARTNER_SHARED };

@@ -227,10 +227,73 @@ let storeRevision = 0;
 const { createAccess, platformOf, PLATFORM_LABEL } = require('./access');
 const DeptArch = require('./public/dept-arch.js');
 const access = createAccess({ getStore: () => store, revision: () => storeRevision });
+/* The journal beside data.json (see SAVING WRITES ONLY WHAT CHANGED, below) is replayed here, onto the
+   store as read, before anything at start changes it. */
+const JOURNAL_ON = String(process.env.CRM_JOURNAL || '').toLowerCase() !== 'off';
+const JOURNAL_HEAD = '{"journal":1,"base":"';
+const JOURNAL_ZERO = '0'.repeat(40);            // "continues the journal before it"
+function journalList() {
+  const dir = path.dirname(DB_FILE), base = path.basename(DB_FILE) + '.journal.';
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return []; }
+  return names.filter((f) => f.indexOf(base) === 0 && /^\d+$/.test(f.slice(base.length)))
+    .map((f) => ({ n: Number(f.slice(base.length)), file: path.join(dir, f) })).sort((a, b) => a.n - b.n);
+}
+function journalApply(st, e) {
+  const [op, k] = e;
+  if (op === 's') { st[k] = e[2]; return true; }
+  if (op === 'd') { delete st[k]; return true; }
+  if (op === 'p') {
+    const cur = st[k];
+    if (typeof cur !== 'string' || cur.length !== e[2]) return false;
+    st[k] = cur.slice(0, e[3]) + e[5] + cur.slice(cur.length - e[4]);
+    return true;
+  }
+  return false;
+}
+let journalBootInfo = { hash: crypto.createHash('sha1').update('').digest('hex'), size: 0, next: 1, replayed: 0, refused: 0, had: 0 };
 if (fs.existsSync(DB_FILE)) {
-  try { store = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
+  try {
+    const buf = fs.readFileSync(DB_FILE);
+    journalBootInfo.hash = crypto.createHash('sha1').update(buf).digest('hex');
+    journalBootInfo.size = buf.length;
+    store = JSON.parse(buf.toString('utf8'));
+  }
   catch (e) { console.error('Could not parse existing data.json — starting from an empty store. Original error:', e.message); }
 }
+(function journalReplay(r) {
+  const all = journalList();
+  r.had = all.length;
+  if (all.length) r.next = all[all.length - 1].n + 1;
+  let from = -1;
+  for (let i = all.length - 1; i >= 0; i--) {
+    let head = '';
+    try { const fd = fs.openSync(all[i].file, 'r'); const b = Buffer.alloc(JOURNAL_HEAD.length + 40); fs.readSync(fd, b, 0, b.length, 0); fs.closeSync(fd); head = b.toString('utf8'); }
+    catch (e) { continue; }
+    if (head === JOURNAL_HEAD + r.hash) { from = i; break; }
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  all.forEach((j, i) => {
+    if (i < from) { try { fs.unlinkSync(j.file); } catch (e) { /* gone */ } return; }        // already in data.json
+    if (from < 0) {                                              // continues some other data.json: never applied
+      try { fs.renameSync(j.file, j.file + '.unapplied-' + stamp); } catch (e) { /* left */ }
+      console.error('JOURNAL ' + path.basename(j.file) + ' does not continue this data.json; set aside, not applied');
+      return;
+    }
+    const lines = fs.readFileSync(j.file, 'utf8').split('\n');
+    for (let l = 1; l < lines.length; l++) {
+      if (!lines[l]) continue;
+      let e; try { e = JSON.parse(lines[l]); } catch (err) {
+        if (l === lines.length - 1) break;                       // the last line, cut off by a stop mid-write
+        console.error('JOURNAL ' + path.basename(j.file) + ' line ' + (l + 1) + ' could not be read; skipped'); r.refused++; continue;
+      }
+      if (journalApply(store, e)) r.replayed++;
+      else { r.refused++; console.error('JOURNAL ' + path.basename(j.file) + ' line ' + (l + 1) + ' (' + e[1] + ') does not fit; skipped'); }
+    }
+  });
+  if (r.replayed || r.refused) console.log('Journal: ' + r.replayed + ' change(s) replayed onto data.json' + (r.refused ? ', ' + r.refused + ' skipped' : ''));
+})(journalBootInfo);
+const bootDisk = Object.assign({}, store);                       // what data.json and its journal hold, before start-up repairs
 /* Client links on file get their id (made from their token) once; nothing else
    about them changes. See linkIds (19-11-2026). */
 try { const l = store.docLinks ? JSON.parse(store.docLinks) : null; if (Array.isArray(l) && linkIds(l)) store.docLinks = JSON.stringify(l); } catch (e) {}
@@ -265,6 +328,24 @@ function ownClientsByPartner(clientsRaw) {
     if (o && c.rmName !== o) { c.rmName = o; n++; }
   });
   return n ? { value: JSON.stringify(list), changed: n } : null;
+}
+/* The same, on a client list as a patch left it (rows not touched by the save are shared with the parse
+   the access checks keep, so a row that changes is copied, never changed in place). */
+function ownClientRowsByPartner(list, oldRows, touched) {
+  const owners = partnerClientOwners(store.team, store.pjOnboarding);
+  if (!owners.size) return 0;
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c || typeof c !== 'object' || c.deletedAt || !c.partnerPobId) continue;
+    const o = owners.get(c.partnerPobId);
+    if (!o || c.rmName === o) continue;
+    const k = rowKey(c);
+    if (k !== null && touched.has(k)) c.rmName = o;
+    else { list[i] = Object.assign({}, c, { rmName: o }); if (k !== null) { touched.add(k); if (!oldRows.has(k)) oldRows.set(k, c); } }
+    n++;
+  }
+  return n;
 }
 setTimeout(() => {
   const fixed = ownClientsByPartner(store.clients);
@@ -377,6 +458,18 @@ function selfReportGuard(oldRaw, newRaw) {
   }
   return '';
 }
+/* IMPORT HISTORY LINES GET AN ID (15-12-2026). Reported: imports could not be deleted. Lines written before
+   import history lines had ids made every save of the list a whole write (a row without an id cannot be
+   saved as a change), and a whole write keeps the rows it leaves out — so the line a Delete took away came
+   straight back. Each such line gets an id made from what it records, the same every time, so a page that
+   still holds it without one names the same line. */
+function importHistoryIds(list) {
+  let n = 0;
+  (Array.isArray(list) ? list : []).forEach((h) => { if (h && typeof h === 'object' && (h.id === undefined || h.id === null || h.id === '')) {
+    h.id = 'IMH-' + crypto.createHash('sha1').update(JSON.stringify([h.module, h.file, h.date, h.total, h.imported, h.skipped])).digest('hex').slice(0, 12); n++; } });
+  return n;
+}
+try { const l = store.importHistory ? JSON.parse(store.importHistory) : null; if (Array.isArray(l) && importHistoryIds(l)) store.importHistory = JSON.stringify(l); } catch (e) {}
 /* ---------------------------------------------------------------------
    LIVE UPDATES — one stream for the whole system
 
@@ -446,50 +539,175 @@ const storeHashCache = new Map();   // fingerprints of whole stores, for /api/st
    the store text and access stamp it came from (access.readStamp). Same text, same stamp: same answer,
    so an unchanged store is answered "same" without filtering it again (04-12-2026). */
 const readCache = new Map();
-/* WRITING data.json RE-ENCODES ONLY WHAT CHANGED (01-12-2026). Every save
-   used to run JSON.stringify over the whole store — 16 MB on a firm-sized
-   one, about a quarter of a second with the server unable to answer anybody,
-   for each save (measured with tests/perf; a save took 0.2–0.4 s). Each
-   store's piece of the file is kept, and made again only when that store's
-   value is no longer the same; the file written is byte for byte what
-   JSON.stringify(store) wrote. */
-const diskFrag = new Map();
-function storeFileParts() {
-  const parts = [];
-  const keys = Object.keys(store);
-  const live = new Set(keys);
-  for (const k of keys) {
-    const v = store[k];
-    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;   // as JSON.stringify leaves them out
-    let f = diskFrag.get(k);
-    if (!f || f.v !== v) { f = { v, t: JSON.stringify(k) + ':' + JSON.stringify(v) }; diskFrag.set(k, f); }
-    parts.push(f.t);
-  }
-  if (diskFrag.size > live.size) diskFrag.forEach((_, k) => { if (!live.has(k)) diskFrag.delete(k); });
-  return parts;
+/* ---------------------------------------------------------------------
+   SAVING WRITES ONLY WHAT CHANGED: THE JOURNAL (15-12-2026)
+
+   Measured at the live size (195 MB, twenty people working): every save
+   rewrote the whole of data.json, and that was the largest cost left on
+   the server (11.5 of 45 s busy) — one person's change to one client cost
+   the same as rewriting the firm. Now a save appends to a journal beside
+   data.json, one line per store that changed, and a store that changed in
+   one place (a client edited, audit lines added) is written as that place
+   only — a few hundred bytes, not the store and not the file.
+
+     data.json                 the whole store, as before (plain JSON)
+     data.json.journal.<n>     what changed since, in order
+
+   The first line of a journal names the data.json it continues from (the
+   sha1 of its bytes). At start the journal(s) continuing the data.json on
+   disk are replayed onto it; a journal that does not continue it (a backup's
+   data.json put back by hand) is set aside as .unapplied-…, never applied.
+
+   data.json is rewritten whole — in the background, a store at a time —
+   when the journal reaches a quarter of it, every ten minutes while there
+   is anything in the journal, and on every clean stop, so the file on its
+   own is never far behind and is complete whenever the server is stopped
+   (a deploy, a rollback to older code, a copy of data.json alone). While
+   it is being rewritten, saves go on into the next journal; the old ones
+   are removed only once the new file is in place.
+   --------------------------------------------------------------------- */
+const JOURNAL_COMPACT_MS = Math.max(10000, Number(process.env.CRM_JOURNAL_COMPACT_MS || 600000));
+const journalFile = (n) => DB_FILE + '.journal.' + String(n).padStart(8, '0');
+const jState = new Map();                       // key -> the value data.json + journal now hold for it
+let jSeq = 0, jFd = null, jBytes = 0, fileBytes = 0;
+let compacting = false, compactAgain = false, compactWaiters = [];
+const journalStats = { appends: 0, bytes: 0, compactions: 0, lastCompactMs: 0, lastCompactAt: null, failures: 0 };
+function journalOpen(n, baseHash) {
+  const file = journalFile(n);
+  fs.writeFileSync(file, JOURNAL_HEAD + baseHash + '"}\n', { mode: 0o600 });
+  if (jFd !== null) { try { fs.closeSync(jFd); } catch (e) { /* closed */ } }
+  jFd = fs.openSync(file, 'a');
+  jSeq = n; jBytes = 0;
 }
-function storeFileText() { return '{' + storeFileParts().join(',') + '}'; }
-/* WRITTEN IN PIECES (04-12-2026). The file is 126 MB on the live server; joined into one string and turned
-   into bytes in one go, each save held the server for a few hundred milliseconds. The same bytes now go
-   out store by store, and between pieces the server answers whoever is waiting. The pieces are taken
-   when the write starts, so the file is the store as it was at that moment, whatever changes meanwhile
-   (that change writes the file again). */
-function writeStoreFile(file, done) {
-  const parts = storeFileParts();
-  let out;
-  try { out = fs.createWriteStream(file); } catch (e) { return done(e); }
+/* One store's change as one line: set, delete, or the span that changed ("p": length before, where the
+   change starts, how much of the end is kept, what goes between) — checked against the length on replay. */
+function sameSpan(a, b, from, to) { return a.slice(from, to) === b.slice(from, to); }
+function commonPrefix(a, b) {
+  const n = Math.min(a.length, b.length);
+  let lo = 0;
+  while (lo < n) { const e = Math.min(n, lo + 65536); if (sameSpan(a, b, lo, e)) lo = e; else break; }
+  if (lo >= n) return n;
+  let l = lo, h = Math.min(n, lo + 65536);
+  while (l < h) { const m = (l + h + 1) >> 1; if (a.slice(lo, m) === b.slice(lo, m)) l = m; else h = m - 1; }
+  return l;
+}
+function commonSuffix(a, b, cap) {
+  const la = a.length, lb = b.length;
+  let k = 0;
+  while (k < cap) { const e = Math.min(cap, k + 65536); if (a.slice(la - e, la - k) === b.slice(lb - e, lb - k)) k = e; else break; }
+  if (k >= cap) return cap;
+  let l = k, h = Math.min(cap, k + 65536);
+  while (l < h) { const m = (l + h + 1) >> 1; if (a.slice(la - m, la - k) === b.slice(lb - m, lb - k)) l = m; else h = m - 1; }
+  return l;
+}
+function journalEntry(k, before, after) {
+  if (after === undefined) return ['d', k];
+  if (typeof before === 'string' && typeof after === 'string' && before.length > 4096) {
+    const p = commonPrefix(before, after);
+    const s = commonSuffix(before, after, Math.min(before.length, after.length) - p);
+    return ['p', k, before.length, p, s, after.slice(p, after.length - s)];
+  }
+  return ['s', k, after];
+}
+/* What changed since the last call goes into the journal, in order. */
+function journalChanges() {
+  if (!JOURNAL_ON || jFd === null) return false;
+  const lines = [];
+  for (const k of Object.keys(store)) {
+    const v = store[k];
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+    const was = jState.get(k);
+    if (was === v) continue;
+    lines.push(JSON.stringify(journalEntry(k, was, v)));
+    jState.set(k, v);
+  }
+  if (jState.size > lines.length) jState.forEach((v, k) => {
+    const now = store[k];
+    if (now === undefined || typeof now === 'function' || typeof now === 'symbol') { lines.push(JSON.stringify(['d', k])); jState.delete(k); }
+  });
+  if (!lines.length) return false;
+  const text = lines.join('\n') + '\n';
+  fs.writeSync(jFd, text);
+  jBytes += Buffer.byteLength(text); journalStats.appends += lines.length; journalStats.bytes += Buffer.byteLength(text);
+  if (jBytes > Math.max(32e6, fileBytes / 4)) setImmediate(() => compactStore());
+  return true;
+}
+/* data.json written whole, a store at a time, with the server answering between pieces. The pieces are
+   the store as it was when the write started; saves meanwhile go into the next journal. */
+function writeStoreFile(file, snap, done) {
+  const hash = crypto.createHash('sha1');
+  let out, bytes = 0;
+  try { out = fs.createWriteStream(file, { mode: 0o600 }); } catch (e) { return done(e); }
   let i = 0, finished = false;
-  const end = (err) => { if (finished) return; finished = true; done(err || null); };
+  const end = (err) => { if (finished) return; finished = true; done(err || null, hash.digest('hex'), bytes); };
+  const put = (s) => { hash.update(s, 'utf8'); bytes += Buffer.byteLength(s); return out.write(s); };
   out.on('error', (err) => { try { out.destroy(); } catch (e) { /* already gone */ } end(err); });
-  out.on('finish', () => end(null));
+  out.on('finish', () => {
+    fs.open(file, 'r+', (e1, fd) => {
+      if (e1) return end(e1);
+      fs.fsync(fd, (e2) => fs.close(fd, () => end(e2)));
+    });
+  });
   const pump = () => {
-    while (i < parts.length) {
-      const chunk = (i === 0 ? '{' : ',') + parts[i]; i++;
-      if (!out.write(chunk)) { out.once('drain', pump); return; }
+    while (i < snap.length) {
+      const [k, v] = snap[i];
+      const chunk = (i === 0 ? '{' : ',') + JSON.stringify(k) + ':' + JSON.stringify(v); i++;
+      if (!put(chunk)) { out.once('drain', pump); return; }
     }
-    out.end(parts.length ? '}' : '{}');
+    const last = snap.length ? '}' : '{}';
+    hash.update(last, 'utf8'); bytes += last.length;
+    out.end(last);
   };
   pump();
+}
+function compactStore(cb) {
+  if (cb) compactWaiters.push(cb);
+  if (compacting) { compactAgain = true; return; }
+  compacting = true;
+  const t0 = Date.now();
+  journalChanges();                                              // the journal now holds everything up to here
+  const snap = [];
+  for (const k of Object.keys(store)) {
+    const v = store[k];
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+    snap.push([k, v]);
+  }
+  const was = jSeq;
+  if (JOURNAL_ON) {
+    try { journalOpen(was + 1, JOURNAL_ZERO); }
+    catch (e) {
+      console.error('Could not start a new journal; saves write data.json whole until one starts:', e.message);
+      if (jFd !== null) { try { fs.closeSync(jFd); } catch (e2) { /* closed */ } jFd = null; }
+    }
+  }
+  const tmpFile = DB_FILE + '.tmp';
+  writeStoreFile(tmpFile, snap, (err, h, bytes) => {
+    const done = (ok) => {
+      compacting = false;
+      if (!ok) journalStats.failures++;
+      const w = compactWaiters; compactWaiters = [];
+      w.forEach((f) => { try { f(ok); } catch (e) { /* the caller's own */ } });
+      if (compactAgain) { compactAgain = false; setImmediate(() => compactStore()); }
+      else if (!ok) setTimeout(() => compactStore(), 5000);       // a failed write is tried again, not left to the next save
+    };
+    if (err) { console.error('Failed writing data.json:', err); return done(false); }
+    try {
+      /* the new journal now continues the new data.json — named before the file is swapped in, so at any
+         moment the journals on disk continue whichever data.json is there */
+      if (JOURNAL_ON && jSeq === was + 1) {
+        const fd = fs.openSync(journalFile(jSeq), 'r+');
+        fs.writeSync(fd, h, JOURNAL_HEAD.length, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd);
+      }
+    } catch (e) { console.error('Failed naming the journal:', e.message); return done(false); }
+    fs.rename(tmpFile, DB_FILE, (err2) => {
+      if (err2) { console.error('Failed finalizing data.json:', err2); return done(false); }
+      fileBytes = bytes;
+      journalList().forEach((j) => { if (j.n < jSeq || !JOURNAL_ON || jFd === null) { try { fs.unlinkSync(j.file); } catch (e) { /* gone */ } } });
+      journalStats.compactions++; journalStats.lastCompactMs = Date.now() - t0; journalStats.lastCompactAt = new Date().toISOString();
+      if (Date.now() - lastBackupAt > 3600 * 1000) backupStore('');   // the hourly copy in backups/, of data.json as just written
+      done(true);
+    });
+  });
 }
 /* Fingerprints kept against a store's text are dropped when that store's text changes — only those
    (04-12-2026). Emptying them all on every save made the next load re-fingerprint all 126 MB. */
@@ -500,27 +718,26 @@ function forgetStaleFingerprints() {
 function writeToDisk() {
   storeRevision++;
   forgetStaleFingerprints();
-  if (writePending) { writeAgain = true; return; } // coalesce rapid back-to-back writes into one
-  writePending = true;
-  const tmpFile = DB_FILE + '.tmp';
-  /* The write is finished only once the new file has replaced the old: a
-     save arriving while the swap is still under way waits its turn, instead
-     of starting to rewrite the very file being swapped in (17-11-2026). */
-  writeStoreFile(tmpFile, (err) => {
-    if (err) {
-      console.error('Failed writing data.json:', err);
-      writePending = false;
-      writeAgain = false;
-      setTimeout(writeToDisk, 1000);   // a failed write is tried again, not left to the next save
-      return;
-    }
-    fs.rename(tmpFile, DB_FILE, (err2) => { // atomic-ish swap: never leaves a half-written data.json on disk
-      if (err2) console.error('Failed finalizing data.json:', err2);
-      writePending = false;
-      if (writeAgain) { writeAgain = false; writeToDisk(); }
-      if (Date.now() - lastBackupAt > 3600 * 1000) backupStore('');
-    });
-  });
+  if (!JOURNAL_ON || jFd === null) return compactStore();
+  try { journalChanges(); }
+  catch (e) { console.error('Failed writing the journal; writing data.json whole:', e.message); compactStore(); }
+}
+/* Saving from here on goes into a new journal: one continuing data.json as it is on disk when nothing was
+   replayed, else one continuing the replayed journals (they stay until data.json holds them). The start-up
+   repairs that changed the store after it was read are the first lines of it, as any save. */
+function journalStart(r) {
+  fileBytes = r.size;
+  Object.keys(bootDisk).forEach((k) => jState.set(k, bootDisk[k]));
+  if (JOURNAL_ON) {
+    try { journalOpen(r.next, r.replayed || r.refused ? JOURNAL_ZERO : r.hash); }
+    catch (e) { console.error('Could not start the journal; saves write data.json whole:', e.message); }
+  }
+  if (r.replayed || r.refused || !JOURNAL_ON && r.had) setImmediate(() => compactStore());
+  setInterval(() => { if (!compacting && (jBytes > 0 || jFd === null && JOURNAL_ON)) compactStore(); }, JOURNAL_COMPACT_MS).unref();
+}
+journalStart(journalBootInfo);
+function journalReport() {
+  return { on: JOURNAL_ON, journalMB: +(jBytes / 1e6).toFixed(2), fileMB: +(fileBytes / 1e6).toFixed(1), compacting, ...journalStats };
 }
 
 // ------------------------------------------------------- connections store --
@@ -886,6 +1103,51 @@ function httpsProbeJson(opts, cb) {
 
 const app = express();
 app.set('trust proxy', 1); // nginx terminates TLS; needed for secure-cookie detection
+/* WHEN THE SERVER STOPS ANSWERING, WHAT IT WAS DOING (15-12-2026). Reported: "it is getting stuck on different
+   steps every time and taking more than expected time". From outside, boss.finowise.com did not answer even
+   /api/health for 10–13 s every 15–20 s; at the live size (195 MB in 5,200 stores) a synthetic copy here never
+   stalled more than 0.1 s, so the cause is something only the live server sees. This records it, for
+   /api/load-stats (no data — paths without their query, so no link tokens):
+   - every stall of the event loop over STALL_MS: when, how long, and the requests in flight across it, with
+     how long each took (the one that blocked is the one whose time covers the stall);
+   - garbage-collection pauses over GC_MS (a heap near its limit stops everything while it is swept);
+   - the slowest requests of the last while, and memory now. */
+const STALL_MS = 700, GC_MS = 300;
+const serverWatch = { stalls: [], gcs: [], slow: [], inflight: new Map(), seq: 0, startedAt: new Date().toISOString() };
+const watchPush = (list, row, max) => { list.push(row); if (list.length > max) list.splice(0, list.length - max); };
+/* the route only: no query (link tokens), and no id past the route's name, except a store's key (already public above) */
+const watchPath = (req) => String(req.originalUrl || req.url || '').split('?')[0].split('/')
+  .map((seg, i, all) => (i < 3 || (i === 3 && (/^storage(-tail)?$/.test(all[2] || '') || /^[a-z-]+$/.test(seg))) ? seg : ':x')).join('/').slice(0, 120);
+app.use((req, res, next) => {
+  const id = ++serverWatch.seq, t0 = Date.now();
+  serverWatch.inflight.set(id, { path: req.method + ' ' + watchPath(req), t0 });
+  res.on('close', () => {
+    const r = serverWatch.inflight.get(id); serverWatch.inflight.delete(id);
+    const ms = Date.now() - t0;
+    if (r && ms >= 1000) watchPush(serverWatch.slow, { at: new Date(t0).toISOString(), path: r.path, ms, status: res.statusCode }, 60);
+  });
+  next();
+});
+{
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now(), lag = now - last - 250;
+    last = now;
+    if (lag < STALL_MS) return;
+    const from = now - lag;
+    watchPush(serverWatch.stalls, { at: new Date(from).toISOString(), ms: lag,
+      inflight: Array.from(serverWatch.inflight.values()).filter((r) => r.t0 <= from + 50).map((r) => ({ path: r.path, sinceMs: now - r.t0 })).slice(0, 12),
+      heapMB: Math.round(process.memoryUsage().heapUsed / 1e6) }, 60);
+    console.warn('[stall] the server did not answer for ' + lag + ' ms');
+  }, 250).unref();
+  try {
+    const { PerformanceObserver, performance } = require('perf_hooks');
+    new PerformanceObserver((list) => list.getEntries().forEach((e) => {
+      if (e.duration >= GC_MS) watchPush(serverWatch.gcs, { at: new Date(performance.timeOrigin + e.startTime).toISOString(), ms: Math.round(e.duration),
+        kind: (e.detail && e.detail.kind) || e.kind }, 60);
+    })).observe({ entryTypes: ['gc'] });
+  } catch (e) { /* no GC timings on this Node */ }
+}
 app.use(express.json({ limit: '25mb',
   // A provider webhook is signed over the bytes it sent (webinars.js), so those bytes are kept for it.
   verify: (req, res, buf) => { if (req.url.startsWith('/api/integrations/')) req.rawBody = Buffer.from(buf); } }));
@@ -1204,8 +1466,9 @@ function loginPage({ error = null, next = '/', email = '', platform = 'combined'
     </form>
     <div class="foot">Authorised access only</div>
   </div>
-  <script>/* Signed out: the data BOSS kept in this browser to open quickly goes too. */
-    try { indexedDB.deleteDatabase('boss-cache'); localStorage.removeItem('boss-cache-who'); } catch (e) {}</script>
+  <!-- The data BOSS kept in this browser to open quickly is wiped by Sign out (signOut in the page), and
+       by another person signing in here. An expired session (7 days) no longer wipes it (09-12-2026):
+       that made everybody download everything again once a week. -->
 </body>
 </html>`;
 }
@@ -1309,7 +1572,7 @@ app.post('/api/users/:memberId/reset', checkApiKey, requireApiAdmin, (req, res) 
   const link = originOf(req) + '/reset-password?token=' + encodeURIComponent(token);
   const firm = branding().name;
   sendMail({
-    to: user.email,
+    to: user.email, channel: 'internal',
     subject: 'Set a new password for ' + firm,
     body: 'Hello,\n\nAn administrator has asked for you to set a new password for your ' + firm + ' account (' + user.email + ').\n\n'
       + 'Choose it here — the link works once, within 24 hours:\n\n    ' + link
@@ -1467,7 +1730,7 @@ function sendOtp(ch, cb) {
     : ch.purpose === 'enable' ? 'turn on two-step sign-in for' : 'turn off two-step sign-in for';
   const firm = branding().name;
   sendMail({
-    to: ch.email,
+    to: ch.email, channel: 'internal',
     subject: code + ' is your ' + firm + ' verification code',
     body: 'Your verification code to ' + what + ' your ' + firm + ' account is:\n\n    ' + code
       + '\n\nIt expires in 5 minutes. Nobody from the firm will ever ask you for it.\n\n'
@@ -1778,42 +2041,284 @@ app.get('/api/me/access', checkApiKey, (req, res) => {
      (Node's own zlib: no new dependency, nothing compiled at install). */
 const zlib = require('zlib');
 function acceptsGzip(req) { return /\bgzip\b/.test(req.get('Accept-Encoding') || ''); }
+/* Brotli (09-12-2026): Node's own, like gzip — no dependency. A fifth to a quarter smaller than gzip on
+   BOSS's JSON and pages; compressed off the main thread (zlib's thread pool), so nobody waits on it. */
+function acceptsBrotli(req) { return /\bbr\b/.test(req.get('Accept-Encoding') || ''); }
+function brotliOpts(quality, size) {
+  return { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: size || 0,
+    [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT } };
+}
 function sendJsonFast(req, res, obj, status) {
   const body = Buffer.from(JSON.stringify(obj));
   res.status(status || 200);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Vary', 'Accept-Encoding');
+  if (body.length >= 2048 && acceptsBrotli(req)) {
+    return zlib.brotliCompress(body, brotliOpts(4, body.length), (err, br) => {
+      if (err) { res.setHeader('Content-Length', body.length); return res.end(body); }
+      res.setHeader('Content-Encoding', 'br'); res.setHeader('Content-Length', br.length); res.end(br);
+    });
+  }
   if (body.length < 2048 || !acceptsGzip(req)) { res.setHeader('Content-Length', body.length); return res.end(body); }
   zlib.gzip(body, { level: 1 }, (err, gz) => {
     if (err) { res.setHeader('Content-Length', body.length); return res.end(body); }
     res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Content-Length', gz.length); res.end(gz);
   });
 }
+/* SOP GUIDES — READ-ONLY VISUAL PDFs (27-11-2026)
 
-app.get('/api/audit/writes', checkApiKey, (req, res) => {
-  const u = signedInUser(req);
-  if (!u || u.role !== 'admin') return res.status(403).json({ error: 'Only an admin can read the write log.' });
-  fs.readFile(AUDIT_FILE, 'utf8', (err, text) => {
-    const lines = err ? [] : String(text).trim().split('\n').filter(Boolean);
-    const key = String(req.query.key || ''), id = String(req.query.id || ''), by = String(req.query.by || '').toLowerCase();
-    const rows = [];
-    for (let i = lines.length - 1; i >= 0 && rows.length < Math.min(Number(req.query.limit) || 200, 2000); i--) {
-      let r; try { r = JSON.parse(lines[i]); } catch (e) { continue; }
-      if (key && r.key !== key) continue;
-      if (by && String(r.by || '').toLowerCase() !== by) continue;
-      if (id && ![].concat(r.changed || [], r.added || [], r.removed || []).map(String).includes(id)) continue;
-      rows.push(r);
-    }
-    res.set('Cache-Control', 'no-store').json({ rows });
-  });
+   RIA AI answers an SOP question with its steps (sop-registry.json) and,
+   where the deck's PDF is on the server, a "View Visual SOP Guide
+   (Read-Only)" button. The PDF is drawn page by page onto a canvas in the
+   page (pdf.js) — no browser PDF toolbar, no download or print button.
+
+   The bytes are only ever served here, to a signed-in user (the gate above
+   refuses /api/ without a session) with the API key, and only for a file
+   the registry names: inline, never cached, never sniffed. They are read
+   from CRM_SOP_DIR, else <data dir>/sops-pdf (beside data.json, outside
+   git — deploys never touch it), else the repo's sops-pdf/. An admin adds
+   or replaces a registered guide's PDF from RIA AI (PUT, ≤ 20 MB, must
+   start %PDF-), into the data folder: decks that show client data never
+   need to go into git. */
+const SOP_REGISTRY_FILE = path.join(__dirname, 'sop-registry.json');
+const SOP_DIRS = [process.env.CRM_SOP_DIR || path.join(path.dirname(DB_FILE), 'sops-pdf'), path.join(__dirname, 'sops-pdf')];
+const SOP_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._()&+-]{0,150}\.pdf$/;
+function sopRegistry() {
+  try { const r = JSON.parse(fs.readFileSync(SOP_REGISTRY_FILE, 'utf8')); return Array.isArray(r.sops) ? r : { sops: [] }; }
+  catch (e) { return { sops: [] }; }
+}
+function sopPdfPath(file) {
+  if (!SOP_FILE_RE.test(file) || file.indexOf('..') >= 0) return null;
+  for (const d of SOP_DIRS) {
+    const base = path.resolve(d), p = path.resolve(base, file);
+    if (p.startsWith(base + path.sep) && fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+  }
+  return null;
+}
+const sopRegistered = file => sopRegistry().sops.some(s => s && s.pdfFile === file);
+app.get('/api/sops/registry', checkApiKey, (req, res) => {
+  const reg = sopRegistry();
+  res.set('Cache-Control', 'no-store').json({ sops: reg.sops.map(s => ({
+    id: s.id, title: s.title, category: s.category, docNo: s.docNo || '', date: s.date || '', owner: s.owner || '',
+    keywords: s.keywords || [], aliases: s.aliases || [], sopIds: s.sopIds || [], steps: s.steps || [],
+    requires: s.requires || [], excludes: s.excludes || [],
+    pages: s.slides ? Math.max(0, s.slides - (s.withholdSlides || []).length) : null,
+    pdfFile: s.pdfFile || '', available: !!(s.pdfFile && sopPdfPath(s.pdfFile)) })) });
 });
-/* Who the signed-in person is, as the server will treat them. */
-app.get('/api/me/access', checkApiKey, (req, res) => {
-  res.set('Cache-Control', 'no-store').json(accessSummary(signedInUser(req), req) || {});
+app.get('/api/sops/pdf/:file', checkApiKey, (req, res) => {
+  const file = String(req.params.file || '');
+  if (!SOP_FILE_RE.test(file) || !sopRegistered(file)) return res.status(404).json({ error: 'not a registered SOP guide' });
+  const p = sopPdfPath(file);
+  if (!p) return res.status(404).json({ error: 'this SOP guide has no PDF yet' });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="sop-guide.pdf"', 'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store, private, max-age=0', 'Pragma': 'no-cache', 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+  fs.createReadStream(p).on('error', () => { if (!res.headersSent) res.status(500).end(); else res.destroy(); }).pipe(res);
+});
+app.put('/api/sops/pdf/:file', checkApiKey, express.raw({ type: 'application/pdf', limit: '20mb' }), (req, res) => {
+  const user = signedInUser(req);
+  if (!user || user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can add an SOP guide.' });
+  const file = String(req.params.file || '');
+  if (!SOP_FILE_RE.test(file) || !sopRegistered(file)) return res.status(404).json({ error: 'not a registered SOP guide' });
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || buf.length < 100 || buf.slice(0, 5).toString('latin1') !== '%PDF-') return res.status(400).json({ error: 'That is not a PDF.' });
+  try {
+    const dir = path.resolve(SOP_DIRS[0]);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, '.' + file + '.' + process.pid + '.tmp');
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, path.join(dir, file));
+    res.json({ ok: true, file, bytes: buf.length });
+  } catch (e) { res.status(500).json({ error: 'The SOP guide could not be saved.' }); }
+});
+
+/* TRENDLYNE STOCK SCORES FOR RIA AI (30-11-2026)
+
+   RIA AI rates the stocks of an uploaded demat statement from the firm's
+   Trendlyne screener export: an administrator uploads it in Setup →
+   Trendlyne Stock Scores; the page reads the sheet (xlsx / csv) and sends
+   its rows here, normalised (ISIN, NSE code, name, sector, industry,
+   Durability / Valuation / Momentum scores, RoE, RoA, P/E, P/B, Piotroski,
+   debt / equity, margin, status). It is kept beside data.json (outside git;
+   deploys never touch it) and served to any signed-in user — stock data
+   only, nothing about a client. Nothing here calls Trendlyne. */
+const TL_FILE = path.join(path.dirname(DB_FILE), 'trendlyne-sheet.json');
+const TL_NUM = ['durability', 'valuation', 'momentum', 'roe', 'roa', 'pe', 'pb', 'piotroski', 'de', 'opm', 'price', 'mcap',
+  'roce', 'divYield', 'promoter', 'promoterChg', 'fii', 'fiiChg', 'dii', 'diiChg', 'pledge', 'revGrowth', 'patGrowth'];
+const TL_TXT = ['isin', 'nse', 'bse', 'name', 'sector', 'industry', 'status'];
+app.get('/api/ria/trendlyne', checkApiKey, (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(TL_FILE, 'utf8')); } catch (e) { j = null; }
+  res.set('Cache-Control', 'no-store').json(j && Array.isArray(j.rows) ? j : { rows: [], meta: null });
+});
+app.put('/api/ria/trendlyne', checkApiKey, (req, res) => {
+  const user = signedInUser(req);
+  if (!user || user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can replace the Trendlyne sheet.' });
+  const b = req.body || {};
+  if (!Array.isArray(b.rows) || b.rows.length > 20000) return res.status(400).json({ error: 'rows: a list of up to 20,000 stocks' });
+  const rows = [];
+  for (const r of b.rows) {
+    if (!r || typeof r !== 'object') continue;
+    const o = {};
+    TL_TXT.forEach(k => { if (r[k] != null && r[k] !== '') o[k] = String(r[k]).slice(0, k === 'name' ? 160 : 80); });
+    TL_NUM.forEach(k => { const v = Number(r[k]); if (r[k] !== null && r[k] !== '' && isFinite(v)) o[k] = v; });
+    if (o.isin) o.isin = o.isin.toUpperCase();
+    if (o.isin && !/^IN[A-Z0-9]{10}$/.test(o.isin)) delete o.isin;
+    if (o.isin || o.nse || o.name) rows.push(o);
+  }
+  const meta = rows.length ? { file: String(b.file || 'Trendlyne export').slice(0, 160), asOf: String(b.asOf || '').slice(0, 10), uploadedAt: new Date().toISOString(),
+    uploadedBy: user.name || user.email || '', rows: rows.length, columns: TL_NUM.filter(k => rows.some(r => r[k] != null)) } : null;
+  try {
+    fs.mkdirSync(path.dirname(TL_FILE), { recursive: true });
+    const tmp = TL_FILE + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ meta, rows }));
+    fs.renameSync(tmp, TL_FILE);
+  } catch (e) { return res.status(500).json({ error: 'The Trendlyne sheet could not be saved.' }); }
+  res.json({ ok: true, meta });
+});
+
+/* THE FIRM'S MARKET VALUATION & MACRO WORKBOOK (03-12-2026)
+
+   Setup → Market Valuation & Macro Data: an administrator uploads the firm's
+   workbook (Then & Now snapshots, the Market Valuation Monitor series, its
+   up-probability curve and valuation bands, gold relative valuation, the
+   index earnings matrix, US 10Y yield regimes). The page reads the .xlsx and
+   sends it here as JSON; it is kept beside data.json (outside git; deploys
+   never touch it) and given to RIA AI's engine for market-valuation answers.
+   Market data only — nothing about a client. */
+const MACRO_FILE = path.join(path.dirname(DB_FILE), 'macro-sheet.json');
+function macroRead() { try { const j = JSON.parse(fs.readFileSync(MACRO_FILE, 'utf8')); return j && typeof j === 'object' ? j : null; } catch (e) { return null; } }
+const macroNum = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/[,%\s]/g, '').replace(/−/g, '-')); return isFinite(n) ? n : null; };
+const macroDate = (v) => { const t = String(v || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) && !isNaN(Date.parse(t)) ? t : null; };
+const macroTxt = (v, n) => (v === null || v === undefined ? '' : String(v)).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n || 120);
+function macroSeries(rows, max) {
+  return (Array.isArray(rows) ? rows : []).slice(0, max).map(r => Array.isArray(r) ? [macroDate(r[0]), macroNum(r[1])] : null)
+    .filter(r => r && r[0] && r[1] !== null).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+function macroClean(b) {
+  const out = {
+    thenNow: (Array.isArray(b.thenNow) ? b.thenNow : []).slice(0, 40).map(r => r && typeof r === 'object' ? {
+      metric: macroTxt(r.metric, 80), thenDate: macroDate(r.thenDate), then: macroNum(r.then), nowDate: macroDate(r.nowDate), now: macroNum(r.now),
+      better: macroTxt(r.better, 12), tol: macroNum(r.tol) } : null).filter(r => r && r.metric),
+    mvm: macroSeries(b.mvm, 20000),
+    mvmProb: (Array.isArray(b.mvmProb) ? b.mvmProb : []).slice(0, 500).map(r => Array.isArray(r) ? [macroNum(r[0]), macroNum(r[1])] : null)
+      .filter(r => r && r[0] !== null && r[1] !== null && r[1] >= 0 && r[1] <= 100).sort((a, b) => a[0] - b[0]),
+    mvmBands: (Array.isArray(b.mvmBands) ? b.mvmBands : []).slice(0, 10).map(r => r && typeof r === 'object' ? { state: macroTxt(r.state, 40), from: macroNum(r.from), to: macroNum(r.to) } : null)
+      .filter(r => r && r.state && (r.from !== null || r.to !== null)),
+    gold: macroSeries(b.gold, 20000),
+    earnings: (Array.isArray(b.earnings) ? b.earnings : []).slice(0, 100).map(r => r && typeof r === 'object' ? {
+      index: macroTxt(r.index, 60), horizon: macroTxt(r.horizon, 30), period: macroTxt(r.period, 60), revenue: macroNum(r.revenue), op: macroNum(r.op), pat: macroNum(r.pat) } : null)
+      .filter(r => r && r.index && r.horizon),
+    regimes: (Array.isArray(b.regimes) ? b.regimes : []).slice(0, 20).map(r => r && typeof r === 'object' ? {
+      from: macroDate(r.from), to: macroDate(r.to), label: macroTxt(r.label, 40), spx: macroNum(r.spx), nifty500: macroNum(r.nifty500) } : null)
+      .filter(r => r && r.from && r.to && r.to > r.from),
+  };
+  return out;
+}
+app.get('/api/ria/macro', checkApiKey, (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  res.set('Cache-Control', 'no-store').json(macroRead() || { meta: null });
+});
+app.put('/api/ria/macro', checkApiKey, (req, res) => {
+  const user = signedInUser(req);
+  if (!user || user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can replace the market valuation & macro workbook.' });
+  const b = req.body || {};
+  const sheet = macroClean(b);
+  const counts = { thenNow: sheet.thenNow.length, mvm: sheet.mvm.length, mvmProb: sheet.mvmProb.length, mvmBands: sheet.mvmBands.length,
+    gold: sheet.gold.length, earnings: sheet.earnings.length, regimes: sheet.regimes.length };
+  if (!Object.values(counts).some(Boolean)) return res.status(400).json({ error: 'Nothing usable in the workbook: no sheet had rows in the expected columns.' });
+  sheet.meta = { file: macroTxt(b.file || 'macro workbook', 160), source: macroTxt(b.source, 120), asOf: macroDate(b.asOf), uploadedAt: new Date().toISOString(),
+    uploadedBy: user.name || user.email || '', counts };
+  try {
+    fs.mkdirSync(path.dirname(MACRO_FILE), { recursive: true });
+    const tmp = MACRO_FILE + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(sheet));
+    fs.renameSync(tmp, MACRO_FILE);
+  } catch (e) { return res.status(500).json({ error: 'The workbook could not be saved.' }); }
+  res.json({ ok: true, meta: sheet.meta });
+});
+
+/* THE FIRM'S VALUE MATRIX WORKBOOK (04-12-2026)
+
+   Setup → Value Matrix Data: an administrator uploads, once a month, the
+   scheme-level data a client's Value Matrix review is built from — each
+   scheme's asset split, market-cap split, sector and theme weights, net
+   equity, quartiles, framework score and trailing / calendar-year returns,
+   with the firm's valuation framework (equity % and market-cap mix per risk
+   profile, sector / theme stance). Kept beside data.json (outside git;
+   deploys never touch it). Fund data only — nothing about a client: the
+   client's holdings stay in BOSS and are matched to it in the browser. */
+const VM_FILE = path.join(path.dirname(DB_FILE), 'value-matrix.json');
+function vmRead() { try { const j = JSON.parse(fs.readFileSync(VM_FILE, 'utf8')); return j && typeof j === 'object' ? j : null; } catch (e) { return null; } }
+const vmIsin = (v) => { const t = String(v || '').trim().toUpperCase(); return /^IN[A-Z0-9]{10}$/.test(t) ? t : ''; };
+const vmQ = (v) => { const m = String(v || '').trim().toUpperCase().match(/^Q?([1-4])$/); return m ? 'Q' + m[1] : ''; };
+function vmMap(o) {
+  const out = {};
+  if (!o || typeof o !== 'object') return out;
+  Object.keys(o).slice(0, 40).forEach(k => { const key = macroTxt(k, 40), n = macroNum(o[k]); if (key && n !== null) out[key] = n; });
+  return out;
+}
+function vmClean(b) {
+  const pct = (v) => { const n = macroNum(v); return n === null ? null : Math.max(-100, Math.min(200, n)); };
+  return {
+    schemes: (Array.isArray(b.schemes) ? b.schemes : []).slice(0, 5000).map(r => r && typeof r === 'object' ? {
+      name: macroTxt(r.name, 140), isin: vmIsin(r.isin), amc: macroTxt(r.amc, 80), category: macroTxt(r.category, 80), type: macroTxt(r.type, 40),
+      eq: pct(r.eq), feq: pct(r.feq), gold: pct(r.gold), invit: pct(r.invit), debt: pct(r.debt), large: pct(r.large), mid: pct(r.mid), small: pct(r.small),
+      netEq: pct(r.netEq), netEq24: pct(r.netEq24), q1: vmQ(r.q1), q3: vmQ(r.q3), q5: vmQ(r.q5),
+      score: (() => { const n = macroNum(r.score); return n === null ? null : Math.max(0, Math.min(10, n)); })(),
+      remarks: macroTxt(r.remarks, 60), comment: macroTxt(r.comment, 200) } : null).filter(r => r && r.name),
+    sectors: (Array.isArray(b.sectors) ? b.sectors : []).slice(0, 5000).map(r => r && typeof r === 'object' ? { scheme: macroTxt(r.scheme, 140), isin: vmIsin(r.isin), v: vmMap(r.v) } : null)
+      .filter(r => r && r.scheme && Object.keys(r.v).length),
+    themes: (Array.isArray(b.themes) ? b.themes : []).slice(0, 5000).map(r => r && typeof r === 'object' ? { scheme: macroTxt(r.scheme, 140), isin: vmIsin(r.isin), v: vmMap(r.v) } : null)
+      .filter(r => r && r.scheme && Object.keys(r.v).length),
+    returns: (Array.isArray(b.returns) ? b.returns : []).slice(0, 25000).map(r => r && typeof r === 'object' ? { scheme: macroTxt(r.scheme, 140), isin: vmIsin(r.isin), row: macroTxt(r.row, 40), v: vmMap(r.v) } : null)
+      .filter(r => r && r.scheme && Object.keys(r.v).length),
+    framework: (Array.isArray(b.framework) ? b.framework : []).slice(0, 500).map(r => r && typeof r === 'object' ? {
+      section: macroTxt(r.section, 40), item: macroTxt(r.item, 60), profile: macroTxt(r.profile, 40), value: macroNum(r.value), text: macroTxt(r.text, 20),
+      upper: macroNum(r.upper), lower: macroNum(r.lower) } : null).filter(r => r && r.section && r.item),
+  };
+}
+app.get('/api/ria/value-matrix', checkApiKey, (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  res.set('Cache-Control', 'no-store').json(vmRead() || { meta: null });
+});
+app.put('/api/ria/value-matrix', checkApiKey, (req, res) => {
+  const user = signedInUser(req);
+  if (!user || user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can replace the Value Matrix workbook.' });
+  const b = req.body || {};
+  const sheet = vmClean(b);
+  const counts = { schemes: sheet.schemes.length, sectors: sheet.sectors.length, themes: sheet.themes.length, returns: sheet.returns.length, framework: sheet.framework.length };
+  if (!counts.schemes) return res.status(400).json({ error: 'The workbook has no Schemes sheet rows (Scheme Name with its asset / market-cap split). Nothing was replaced.' });
+  sheet.meta = { file: macroTxt(b.file || 'value matrix workbook', 160), source: macroTxt(b.source, 120), asOf: macroDate(b.asOf), uploadedAt: new Date().toISOString(),
+    uploadedBy: user.name || user.email || '', counts };
+  try {
+    fs.mkdirSync(path.dirname(VM_FILE), { recursive: true });
+    const tmp = VM_FILE + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(sheet));
+    fs.renameSync(tmp, VM_FILE);
+  } catch (e) { return res.status(500).json({ error: 'The workbook could not be saved.' }); }
+  res.json({ ok: true, meta: sheet.meta });
+});
+
+// GET /api/storage-tail/:key?since=<mt> -> { key, value, upTo } (the lines added after <mt>) | { key, reset, upTo }
+app.get('/api/storage-tail/:key', checkApiKey, (req, res) => {
+  const key = req.params.key, since = Number(req.query.since);
+  res.set('Cache-Control', 'no-store');
+  if (!TAIL_KEYS.has(key)) return res.status(404).json({ error: 'not a log' });
+  const upTo = mtLast || nextMt();    // every row stamped up to here is in the store now
+  const t = storeTail.get(key);
+  if (!t || store[key] !== t.at) {
+    storeTail.set(key, { since: upTo, rows: [], at: store[key] });
+    return res.json({ key, reset: true, upTo });
+  }
+  if (!(since >= t.since)) return res.json({ key, reset: true, upTo });
+  const rows = t.rows.filter((r) => r._mt > since);
+  sendJsonFast(req, res, { key, value: rows.length ? access.filterRead(signedInUser(req), key, JSON.stringify(rows)) : '[]', upTo });
 });
 // GET /api/storage/:key -> { key, value } | 404
 app.get('/api/storage/:key', checkApiKey, (req, res) => {
+  if (callerGone(req)) return;                       // nginx gave up on it: nobody will read the answer
   const value = store[req.params.key];
   if (value === undefined) return res.status(404).json({ error: 'not found' });
   const u = signedInUser(req), ps = partnerSideOf(u);
@@ -1865,6 +2370,246 @@ function appendedTail(text, heldHash, heldLen) {
   const h = crypto.createHash('sha1').update(text.slice(0, L - 1)).update(']').digest('base64').slice(0, 27);
   return h === heldHash ? text.slice(L - 1) : null;
 }
+/* ONLY THE ROWS THAT CHANGED (09-12-2026). The tail above covers rows added at the end; anything else —
+   one task edited, one notification read, one client's phone changed — sent the whole list again to
+   everybody who opened BOSS afterwards. On the live server that was up to 16 MB per open (tasks, clients,
+   communications, notifications), 8-15 s on a 4G line: most of the "30 seconds to open".
+
+   The server keeps the last few versions of each large list as it was sent (per access view: one view
+   for everybody who sees a list whole, one per person otherwise), within a memory budget. A browser that
+   holds one of them is sent only the rows that differ — each with its place in the list — and the ids
+   that left. The browser rebuilds the list, and keeps it only if its fingerprint matches the server's
+   (the same check the tail has); otherwise it reads that store whole, as before. Nothing about who may
+   see what changes: both versions are what this person's access filter produced. */
+const DELTA_MIN_CHARS = 64 * 1024;
+const DELTA_BUDGET = Math.max(0, Number(process.env.CRM_DELTA_CACHE_MB || 96)) * 1e6;
+const deltaKept = new Map();   // view|store -> [{h, text}] newest first
+let deltaBytes = 0;
+/* One view for everybody who reads a list whole, one per person otherwise — by person, not by access
+   stamp, so it means the same after a restart (a stamp's counters start again). Either version is only
+   ever what this person was sent; the rows sent are always from what they may see now. */
+function deltaView(user, k, st) {
+  return (st === 'full' || st === 'plain') && k !== 'sdcCourses' ? '*' : 'u:' + (user ? String(user.id) : '-');
+}
+/* KEPT ACROSS A RESTART (09-12-2026): written when the server is stopped (a deploy restarts it) and read
+   back when it starts, so the first open after a deploy is sent only what changed, like any other. It is
+   kept beside the media (outside the data folder, so never copied into the deploy backups), readable by
+   the server's account only. A missing or damaged file is simply not used. */
+function deltaFile() {
+  try { return process.env.CRM_DELTA_CACHE_FILE || path.join(MEDIA_ROOT, '.delta-cache.json'); } catch (e) { return ''; }
+}
+function deltaSave() {
+  const f = deltaFile();
+  if (!f || !deltaKept.size) return;
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    const rows = [];
+    deltaKept.forEach((list, vk) => rows.push([vk, list.map((e) => [e.h, e.text])]));
+    fs.writeFileSync(f + '.tmp', JSON.stringify({ v: 1, rows }), { mode: 0o600 });
+    fs.renameSync(f + '.tmp', f);
+  } catch (e) { console.error('Keeping the list versions for after the restart failed:', e && e.message); }
+}
+function deltaLoad() {
+  const f = deltaFile();
+  if (!f || !fs.existsSync(f)) return;
+  fs.readFile(f, 'utf8', (err, text) => {
+    if (err) return;
+    try {
+      const j = JSON.parse(text);
+      if (!j || j.v !== 1 || !Array.isArray(j.rows)) return;
+      j.rows.forEach(([vk, list]) => {
+        if (typeof vk !== 'string' || !Array.isArray(list) || deltaKept.has(vk)) return;
+        const kept = list.filter((e) => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string').slice(0, 3).map(([h, t]) => ({ h, text: t }));
+        if (!kept.length || deltaBytes + kept.reduce((n, e) => n + e.text.length, 0) > DELTA_BUDGET) return;
+        kept.forEach((e) => { deltaBytes += e.text.length; });
+        deltaKept.set(vk, kept);
+      });
+    } catch (e) { console.error('The kept list versions could not be read; starting without them:', e && e.message); }
+  });
+}
+function deltaRemember(view, k, h, text) {
+  if (!DELTA_BUDGET || typeof text !== 'string' || text.length < DELTA_MIN_CHARS || text.charCodeAt(0) !== 91) return;
+  const vk = view + '|' + k;
+  const list = deltaKept.get(vk) || [];
+  if (list.length && list[0].h === h) return;
+  const was = list.findIndex((e) => e.h === h);
+  if (was >= 0) { const [e] = list.splice(was, 1); list.unshift(e); }
+  else { list.unshift({ h, text }); deltaBytes += text.length; }
+  while (list.length > 3) deltaBytes -= list.pop().text.length;
+  deltaKept.delete(vk); deltaKept.set(vk, list);              // most recently used last
+  for (const [key, l] of deltaKept) {                         // oldest views go first when over budget
+    if (deltaBytes <= DELTA_BUDGET) break;
+    if (key === vk) continue;
+    l.forEach((e) => { deltaBytes -= e.text.length; });
+    deltaKept.delete(key);
+  }
+}
+function deltaHeld(view, k, h) {
+  const list = h && deltaKept.get(view + '|' + k);
+  const e = list && list.find((x) => x.h === h);
+  return e ? e.text : null;
+}
+/* The same two versions give the same delta: worked out once for everybody opening BOSS after a change. */
+const deltaMemo = new Map();
+function deltaFor(view, k, oldH, newH, oldText, newText) {
+  const mk = view + '|' + k + '|' + oldH + '|' + newH;
+  if (deltaMemo.has(mk)) return deltaMemo.get(mk);
+  const d = rowsDelta(oldText, newText);
+  deltaMemo.set(mk, d);
+  if (deltaMemo.size > 60) deltaMemo.delete(deltaMemo.keys().next().value);
+  return d;
+}
+/* ONLY THE ROWS CHANGED SINCE THE BROWSER'S COPY (20-12-2026). The versions kept above serve a browser
+   whose copy is one of the last three of that list. A busy list — communications, notifications, tasks,
+   clients — has moved on many versions by the next morning, so its whole text (up to 15 MB each) was sent
+   again: on the live server 10-50 MB on an ordinary open, and 45-85 s on a slow line.
+
+   Every row carries a stamp (_mt) set whenever it is written. A browser says the newest stamp in its copy
+   (haveMt); the server sends the ids of the list in order and only the rows stamped after it. The browser
+   rebuilds the list from its own rows plus those, and keeps it ONLY if its fingerprint is exactly the
+   server's — a row changed without a new stamp, a row that came into this person's view, anything at all
+   that differs, and the list is read whole instead, as before. So it can only ever save bytes; it cannot
+   make a list wrong.
+
+   The rows are found by scanning the text (no parse, nothing kept but ids, stamps and places), once per
+   version; a few versions are remembered within a row budget. */
+const STAMP_MIN_CHARS = 64 * 1024;
+const stampIdx = new Map();      // view|store|hash -> {ids, mts, s, e} (most recently used last)
+let stampIdxRows = 0;
+const STAMP_ROW_BUDGET = 400000;
+/* Top-level rows of a JSON array of objects as JSON.stringify writes it (no spaces): each row's id, _mt,
+   and where it starts and ends in the text. null when the text is not such a list, or an id is missing
+   or repeated. */
+function stampScan(text) {
+  if (typeof text !== 'string' || text.charCodeAt(0) !== 91) return null;
+  const ids = [], mts = [], s = [], e = [], seen = new Set();
+  const n = text.length;
+  let i = 1;
+  if (text === '[]') return { ids, mts, s, e };
+  while (i < n) {
+    if (text.charCodeAt(i) !== 123) return null;              // {
+    const start = i;
+    let depth = 0, expectKey = false, key = null, valFrom = -1, id, mt = 0;
+    for (; i < n; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 34) {                                          // a string
+        const from = i;
+        for (i++; i < n; i++) { const d = text.charCodeAt(i); if (d === 92) { i++; continue; } if (d === 34) break; }
+        if (depth === 1 && expectKey) { key = text.slice(from + 1, i); expectKey = false; valFrom = i + 2; }
+        continue;
+      }
+      if (c === 123 || c === 91) { depth++; if (depth === 1) expectKey = true; continue; }
+      if (depth === 1 && (c === 44 || c === 125)) {             // , or } ends a value at the row's level
+        if (key === 'id' || key === '_mt') {
+          const raw = text.slice(valFrom, i);
+          let v; try { v = JSON.parse(raw); } catch (x) { return null; }
+          if (key === 'id') id = v; else mt = Number(v) || 0;
+        }
+        key = null;
+        if (c === 44) { expectKey = true; continue; }
+      }
+      if (c === 125 || c === 93) { depth--; if (depth === 0) { i++; break; } }
+    }
+    if (id === undefined || id === null || typeof id === 'object') return null;
+    const sid = String(id);
+    if (seen.has(sid)) return null;
+    seen.add(sid); ids.push(sid); mts.push(mt); s.push(start); e.push(i);
+    const c = text.charCodeAt(i);
+    if (c === 44) { i++; continue; }
+    if (c === 93 && i === n - 1) return { ids, mts, s, e };
+    return null;
+  }
+  return null;
+}
+function stampIndexOf(view, k, h, text) {
+  const mk = view + '|' + k + '|' + h;
+  let x = stampIdx.get(mk);
+  if (x) { stampIdx.delete(mk); stampIdx.set(mk, x); return x; }
+  x = stampScan(text);
+  if (!x) return null;
+  stampIdx.set(mk, x); stampIdxRows += x.ids.length;
+  for (const [key, v] of stampIdx) { if (stampIdxRows <= STAMP_ROW_BUDGET || key === mk) break; stampIdxRows -= v.ids.length; stampIdx.delete(key); }
+  return x;
+}
+/* {ids, put: [[index, row]...]} for a browser whose copy's newest stamp is since; null when not worth it. */
+function stampDelta(view, k, h, text, since) {
+  since = Number(since);
+  if (!(since > 0) || typeof text !== 'string' || text.length < STAMP_MIN_CHARS) return null;
+  const x = stampIndexOf(view, k, h, text);
+  if (!x) return null;
+  const put = [];
+  let bytes = 0;
+  for (let i = 0; i < x.ids.length; i++) {
+    if (!(x.mts[i] > since)) continue;
+    bytes += x.e[i] - x.s[i] + 8;
+    if (bytes > text.length / 3) return null;                  // most of it changed: sent whole
+    put.push([i, JSON.parse(text.slice(x.s[i], x.e[i]))]);
+  }
+  return { ids: x.ids, put };
+}
+/* {put: [[index, row]...], removed: [id...]} turning the list in oldText into the one in newText, or null
+   when that cannot be said safely (rows without a unique id, rows that kept their content but moved, or a
+   change so large that sending the list whole is about as small). */
+function rowsDelta(oldText, newText) {
+  let a, b;
+  try { a = JSON.parse(oldText); b = JSON.parse(newText); } catch (e) { return null; }
+  if (!Array.isArray(a) || !Array.isArray(b)) return null;
+  const old = new Map();
+  for (const r of a) {
+    if (!r || typeof r !== 'object' || r.id === undefined || r.id === null) return null;
+    const id = String(r.id);
+    if (old.has(id)) return null;
+    old.set(id, JSON.stringify(r));
+  }
+  const seen = new Set(), put = [], kept = [];
+  let bytes = 0;
+  for (let i = 0; i < b.length; i++) {
+    const r = b[i];
+    if (!r || typeof r !== 'object' || r.id === undefined || r.id === null) return null;
+    const id = String(r.id);
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const sj = JSON.stringify(r);
+    if (old.get(id) === sj) kept.push(id);
+    else { put.push([i, r]); bytes += sj.length + 8; if (bytes > newText.length / 3) return null; }
+  }
+  let j = 0;
+  for (const id of old.keys()) if (j < kept.length && kept[j] === id) j++;
+  if (j !== kept.length) return null;                        // unchanged rows moved: not a delta
+  const removed = [];
+  for (const id of old.keys()) if (!seen.has(id)) removed.push(id);
+  return { put, removed };
+}
+/* OPENING BOSS CANNOT TAKE THE SERVER DOWN (15-12-2026). The site went down and stayed down (504 for
+   everyone, through restarts, on old code and new alike). Opening BOSS asks in one request for every store
+   the person may see — 1,780 of them, about 50 MB — and the server worked each such request out in one go,
+   answering nobody else meanwhile; after a restart, with nothing cached, everybody's tabs asked at once,
+   each taking seconds. Past 60 s nginx gave up and showed 504, but the server went on working out the
+   answers nobody would read, and each page, its request failed, then read all 1,780 stores one by one —
+   so the queue grew faster than it was served and never emptied (the log: "did not answer" for 40-108 s,
+   back to back). Now:
+     · a request whose caller has gone (nginx gave up, the tab closed) is not worked on;
+     · these requests are worked on two at a time (CRM_BATCH_CONCURRENCY), in slices of 25 ms, with
+       everybody else's requests — saves, a single read, the health check — answered in between;
+     · the page, when the request fails, asks again after a pause instead of reading every store alone. */
+function callerGone(req) { return !!(req.socket && (req.socket.destroyed || req.socket.readyState === 'closed')) || req.aborted === true; }
+const batchGate = { running: 0, queue: [], max: Math.max(1, Number(process.env.CRM_BATCH_CONCURRENCY || 2)), skipped: 0, waitedMax: 0 };
+function batchEnter(req, run) {
+  const job = { req, run, at: Date.now() };
+  if (batchGate.running < batchGate.max) { batchGate.running++; return run(); }
+  batchGate.queue.push(job);
+}
+function batchLeave() {
+  batchGate.running--;
+  while (batchGate.queue.length) {
+    const job = batchGate.queue.shift();
+    if (callerGone(job.req)) { batchGate.skipped++; continue; }
+    batchGate.running++;
+    batchGate.waitedMax = Math.max(batchGate.waitedMax, Date.now() - job.at);
+    setImmediate(job.run);
+    return;
+  }
+}
 app.post('/api/storage-batch', checkApiKey, (req, res) => {
   const t0 = Date.now();
   /* every store the page asks for (1,170 on the live server): the limit was 1,000, and the rest were
@@ -1873,12 +2618,14 @@ app.post('/api/storage-batch', checkApiKey, (req, res) => {
   if (!keys) return res.status(400).json({ error: 'keys must be a list' });
   const have = req.body && req.body.have && typeof req.body.have === 'object' ? req.body.have : {};
   const haveLen = req.body && req.body.haveLen && typeof req.body.haveLen === 'object' ? req.body.haveLen : {};
-  const user = signedInUser(req), values = {}, hashes = {}, same = [], tails = {};
+  const canDelta = !!(req.body && req.body.deltas);
+  const haveMt = req.body && req.body.haveMt && typeof req.body.haveMt === 'object' ? req.body.haveMt : {};
+  const user = signedInUser(req), values = {}, hashes = {}, same = [], tails = {}, deltas = {};
   /* Whose copy this is, as an opaque tag: a browser that finds a different
      person's tag on its cache wipes it. */
   const who = user ? crypto.createHash('sha1').update('boss-cache:' + user.id).digest('hex').slice(0, 16) : '';
   const uk = user ? String(user.id) : '-';
-  keys.forEach((k) => {
+  const one = (k) => {
     const v = store[k];
     if (v === undefined) { values[k] = null; return; }
     const ps = partnerSideOf(user);
@@ -1891,12 +2638,32 @@ app.post('/api/storage-batch', checkApiKey, (req, res) => {
     const text = sdcRead(k, read, user);
     const h = textHash(k, text);
     if (st !== 'full' && st !== 'plain') readCache.set(ck, { key: k, src: v, st, h });
+    const view = deltaView(user, k, st);
+    deltaRemember(view, k, h, text);
     if (have[k] && have[k] === h) { same.push(k); return; }
     hashes[k] = h;
     const tail = appendedTail(text, have[k], haveLen[k]);
-    if (tail !== null) tails[k] = tail; else values[k] = text;
+    if (tail !== null) { tails[k] = tail; return; }
+    const held = canDelta ? deltaHeld(view, k, have[k]) : null;
+    let d = held ? deltaFor(view, k, have[k], h, held, text) : null;
+    /* not one of the versions kept: only the rows stamped after the browser's copy (stampDelta) */
+    if (!d && canDelta && haveMt[k]) { try { d = stampDelta(view, k, h, text, haveMt[k]); } catch (e) { d = null; } }
+    if (d) deltas[k] = d; else values[k] = text;
+  };
+  if (callerGone(req)) { batchGate.skipped++; return; }
+  batchEnter(req, () => {
+    let i = 0;
+    const step = () => {
+      if (callerGone(req)) { batchGate.skipped++; return batchLeave(); }
+      const t = Date.now();
+      try { while (i < keys.length && Date.now() - t < 25) one(keys[i++]); }
+      catch (e) { batchLeave(); console.error('storage-batch:', e && e.message); if (!res.headersSent) res.status(500).json({ error: 'read failed' }); return; }
+      if (i < keys.length) return setImmediate(step);
+      batchLeave();
+      sendJsonFast(req, res, { values, hashes, same, tails, deltas, who, ms: Date.now() - t0 });
+    };
+    step();
   });
-  sendJsonFast(req, res, { values, hashes, same, tails, who, ms: Date.now() - t0 });
 });
 
 /* HOW LONG OPENING TOOK, AS IT HAPPENED (18-11-2026). Each browser reports
@@ -1910,7 +2677,7 @@ app.post('/api/load-report', checkApiKey, (req, res) => {
   const num = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x) : null);
   const r = { at: new Date().toISOString(), total: num(b.total), html: num(b.html), script: num(b.script), data: num(b.data),
     drawn: num(b.drawn), boot: num(b.boot), batchMs: num(b.batchMs), serverMs: num(b.serverMs), bytesDown: num(b.bytesDown),
-    stores: num(b.stores), fromCache: num(b.fromCache), sent: num(b.sent), writes: num(b.writes), conn: String(b.conn || '').slice(0, 20),
+    stores: num(b.stores), fromCache: num(b.fromCache), sent: num(b.sent), deltas: num(b.deltas), writes: num(b.writes), conn: String(b.conn || '').slice(0, 20),
     biggest: Array.isArray(b.biggest) ? b.biggest.slice(0, 15).map((x) => [String(x[0]).slice(0, 60), num(x[1])]) : [],
     slowSteps: Array.isArray(b.slowSteps) ? b.slowSteps.slice(0, 15).map((x) => [String(x[0]).slice(0, 60), num(x[1])]) : [] };
   loadReports.push(r); if (loadReports.length > 40) loadReports.shift();
@@ -1933,8 +2700,16 @@ app.get('/api/load-stats', (req, res) => {
     .reduce((m, [k, n]) => { m[k] = (m[k] || 0) + n; return m; }, {});
   res.set('Cache-Control', 'no-store').json({ storeMB: +(bytes / 1e6).toFixed(1), stores: Object.keys(store).length,
     largestMB: Object.entries(big).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, n]) => [k, +(n / 1e6).toFixed(2)]),
-    loads: loadReports.slice().reverse() });
+    loads: loadReports.slice().reverse(), server: serverWatchReport(), disk: journalReport(),
+    batch: { running: batchGate.running, waiting: batchGate.queue.length, skippedGone: batchGate.skipped, longestWaitMs: batchGate.waitedMax } });
 });
+function serverWatchReport() {
+  const m = process.memoryUsage();
+  let limitMB = null; try { limitMB = Math.round(require('v8').getHeapStatistics().heap_size_limit / 1e6); } catch (e) { /* unknown */ }
+  return { since: serverWatch.startedAt, node: process.version,
+    memoryMB: { rss: Math.round(m.rss / 1e6), heapUsed: Math.round(m.heapUsed / 1e6), heapTotal: Math.round(m.heapTotal / 1e6), heapLimit: limitMB, external: Math.round(m.external / 1e6) },
+    stalls: serverWatch.stalls.slice().reverse(), gcPauses: serverWatch.gcs.slice().reverse(), slowRequests: serverWatch.slow.slice().reverse() };
+}
 
 // GET /api/storage/:key -> { key, value } | 404
 app.get('/api/storage/:key', checkApiKey, (req, res) => {
@@ -2007,10 +2782,55 @@ const LEARNING_FIXED = ['userId', 'date', 'at', 'employeeId'];
    entries as the person writes — Learning (mandatory, at least one; `remark` is its first entry, so every
    older reader keeps working), Breakthrough and Breakdown (optional). */
 const LEARNING_LISTS = ['learnings', 'breakthroughs', 'breakdowns'];
-const LEARNING_NEED_ONE = 'Please add at least one entry in Learning, Breakthrough, or Breakdown to proceed with Punch-Out.';
-const LEARNING_EDITABLE = ['source', 'impact', 'remark'].concat(LEARNING_LISTS);
+const LEARNING_NEED_ONE = 'Please add at least one entry — Learning, Break Through or Break Down — to proceed with Punch-Out.';
+const LEARNING_EDITABLE = ['source', 'impact', 'remark'].concat(LEARNING_LISTS, ['entries']);
 const LEARNING_MAX_ENTRIES = 20;
+/* ONE KIND OF ENTRY AT A TIME (08-12-2026). A share written since then carries `entries`, each with its kind:
+     learning      source, impact 1–5, text
+     breakthrough  impact 1–5, remarks, why                       — all mandatory
+     breakdown     impact 1–5, remarks, why, learning, action     — all mandatory
+   and the older fields are worked out from them (learnings / breakthroughs / breakdowns, remark, source,
+   impact). The share's impact — the self-rating its appreciation points are worked from — is the rounded
+   average of the Learning and Break Through impacts only: a Break Down never earns points, and a share of
+   Break Downs only has impact 0 and earns 0 (learningEarns). */
+const LEARNING_ENTRY_FIELDS = { learning: ['text'], breakthrough: ['remarks', 'why'], breakdown: ['remarks', 'why', 'learning', 'action'] };
+/* 09-12-2026: every written field of an entry needs at least 10 characters (ends trimmed) — the page's HR_LG_MIN. */
+const LEARNING_MIN_CHARS = 10;
+const learningLen = (v) => [...String(v || '').trim()].length;
+function learningEarns(r) {
+  if (Array.isArray(r.entries)) return r.entries.some((e) => e && e.type && e.type !== 'breakdown');
+  if (LEARNING_LISTS.some((k) => Array.isArray(r[k]))) return !!((r.learnings || []).length || (r.breakthroughs || []).length);
+  return true;
+}
+function learningEntriesOk(r) {
+  const list = r.entries;
+  if (!Array.isArray(list) || !list.length) return LEARNING_NEED_ONE;
+  if (list.length > LEARNING_MAX_ENTRIES * 3) return 'Too many entries on one day.';
+  for (const e of list) {
+    if (!e || typeof e !== 'object' || !LEARNING_ENTRY_FIELDS[e.type]) return 'Each entry is a Learning, a Break Through or a Break Down.';
+    if (!(Number.isInteger(e.impact) && e.impact >= 1 && e.impact <= 5)) return 'Rate the growth impact of every entry from 1 to 5 stars.';
+    if (e.type === 'learning' && LEARNING_SOURCES.indexOf(e.source) < 0) return 'Pick where each learning came from: ' + LEARNING_SOURCES.join(', ') + '.';
+    for (const k of LEARNING_ENTRY_FIELDS[e.type]) {
+      if (typeof e[k] !== 'string' || !e[k].trim() || e[k].length > 2000) return 'Every field of a ' + (e.type === 'breakthrough' ? 'Break Through' : e.type === 'breakdown' ? 'Break Down' : 'Learning') + ' entry is required (up to 2000 characters).';
+      if (learningLen(e[k]) < LEARNING_MIN_CHARS) return 'Every field of a ' + (e.type === 'breakthrough' ? 'Break Through' : e.type === 'breakdown' ? 'Break Down' : 'Learning') + ' entry needs at least ' + LEARNING_MIN_CHARS + ' characters.';
+    }
+  }
+  const main = (e) => (e.type === 'learning' ? e.text : e.remarks).trim();
+  const of = (t) => list.filter((e) => e.type === t).map(main);
+  const lists = { learnings: of('learning'), breakthroughs: of('breakthrough'), breakdowns: of('breakdown') };
+  if (LEARNING_LISTS.some((k) => lists[k].length > LEARNING_MAX_ENTRIES)) return 'Each kind takes up to ' + LEARNING_MAX_ENTRIES + ' entries.';
+  if (LEARNING_LISTS.some((k) => JSON.stringify(r[k]) !== JSON.stringify(lists[k]))) return 'The share\'s lists are its entries.';
+  const earn = list.filter((e) => e.type !== 'breakdown');
+  const impact = earn.length ? Math.round(earn.reduce((n, e) => n + e.impact, 0) / earn.length) : 0;
+  if (r.impact !== impact) return 'The share\'s growth impact is the average of its Learning and Break Through entries (a Break Down carries 0 points).';
+  const firstL = list.find((e) => e.type === 'learning');
+  if ((r.source || '') !== (firstL ? firstL.source : '')) return 'The share\'s source is its first learning\'s.';
+  const remark = lists.learnings[0] || lists.breakthroughs[0] || lists.breakdowns[0];
+  if (r.remark !== remark) return 'The share\'s remark is its first entry.';
+  return null;
+}
 function learningValuesOk(r) {
+  if (r.entries !== undefined && r.entries !== null) return learningEntriesOk(r);
   if (LEARNING_SOURCES.indexOf(r.source) < 0) return 'Pick where the learning came from: ' + LEARNING_SOURCES.join(', ') + '.';
   if (!(Number.isInteger(r.impact) && r.impact >= 1 && r.impact <= 5)) return 'Rate the growth impact from 1 to 5 stars.';
   if (r.remark !== undefined && r.remark !== null && (typeof r.remark !== 'string' || r.remark.length > 2000))
@@ -2025,6 +2845,7 @@ function learningValuesOk(r) {
     if (v === undefined || v === null) continue;
     if (!Array.isArray(v) || v.length > LEARNING_MAX_ENTRIES) return 'Each category takes up to ' + LEARNING_MAX_ENTRIES + ' entries.';
     if (v.some((x) => typeof x !== 'string' || !x.trim() || x.length > 2000)) return 'Each entry is written out, up to 2000 characters — remove an empty one.';
+    if (v.some((x) => learningLen(x) < LEARNING_MIN_CHARS)) return 'Each entry needs at least ' + LEARNING_MIN_CHARS + ' characters.';
   }
   if (hasLists) {
     const first = LEARNING_LISTS.map((k) => (Array.isArray(r[k]) ? r[k] : [])).find((v) => v.length);
@@ -2072,7 +2893,7 @@ function learningReviewGuard(was, r, member) {
   if (v.note !== undefined && v.note !== null && (typeof v.note !== 'string' || v.note.length > 1000)) return 'The rating note can be up to 1000 characters.';
   if (Number(v.selfRating) !== Number(r.impact)) return 'a rating records the self-rating it was weighed with';
   const w = appreciationConfig();
-  const a = appreciationOf(r.impact, v.rating, w);
+  const a = learningEarns(r) ? appreciationOf(r.impact, v.rating, w) : { score: 0, points: 0 };   // a share of Break Downs only earns 0
   if (Number(v.selfWeight) !== w.selfWeight || Number(v.mgmtWeight) !== w.mgmtWeight || Number(v.pointsPerStar) !== w.pointsPerStar
     || Number(v.score) !== a.score || Number(v.points) !== a.points)
     return 'The appreciation points are worked out from the firm\'s factors (' + w.selfWeight + ' self : ' + w.mgmtWeight + ' management, ' + w.pointsPerStar + ' points a star) — reload and rate again.';
@@ -2160,6 +2981,9 @@ function attendanceGuard(before, after) {
     seen.add(row.id);
     const was = byId.get(row.id);
     if (!was) {                                        // a new day
+      // 08-12-2026: HR Setup can switch Punch In / Punch Out off for chosen people — no new day is punched for them
+      if (row.userId && (hrConfigNow().punchExempt || []).indexOf(row.userId) >= 0)
+        return 'Punch In / Punch Out is switched off for this person (HR Setup).';
       if (Array.isArray(row.sessions) && row.sessions.length > 1)
         return 'attendance ' + row.id + ' tried to start a day with more than one punch-in';
       continue;
@@ -2256,6 +3080,51 @@ function clientsGuard(before, after, strict) {
   }
   return problems.length ? { problems } : { value: strict ? after : JSON.stringify(next) };
 }
+/* THE SAME RULES FOR A PATCH, ON THE ROWS (15-12-2026). Reported: a CIF took a long time to submit and to
+   come back. Every client save — a CIF, a stage move, one field — parsed the whole client list (6 MB live)
+   twice here and turned it into text again, and because that text was new the save then parsed it twice
+   more to stamp it: about 1–1.7 s a save on the live server, each one holding everybody else up. A patch
+   changes only its touched rows, and every other row is the row on file, which these rules already let
+   through; so the form's rules are checked on the touched rows (against what they were), the UCC count on
+   the whole list as it is, and a full Aadhaar number is cut on any row — a row that is not touched gets a
+   copy, never a change to the shared row, and is stamped and recorded like a touched one, as before.
+   list: the patched list (changed in place); oldRows: each touched row as it was; touched: their ids. */
+function clientsGuardPatch(list, oldRows, touched, strict) {
+  const problems = [];
+  if (strict) {
+    const uccSeen = new Map();
+    list.forEach((r) => {
+      if (r && !r.deletedAt && r.uccNo) { const k = String(r.uccNo).trim().toUpperCase(); uccSeen.set(k, (uccSeen.get(k) || 0) + 1); }
+    });
+    list.forEach((row) => {
+      const k = rowKey(row);
+      if (k === null || !touched.has(k) || typeof row !== 'object' || row.deletedAt) return;
+      const was = oldRows.get(k) || {};
+      for (const [f, rule] of Object.entries(CLIENT_RULES)) {
+        const v = row[f];
+        if (v === undefined || v === null || String(v).trim() === '') continue;
+        if (String(v) === String(was[f] === undefined || was[f] === null ? '' : was[f])) continue;
+        const sv = String(v).trim();
+        const ok = rule.kind ? checkValue(rule.kind, sv).ok : rule.test(sv);
+        if (!ok) problems.push((row.cmsName || row.id) + ' — ' + rule.message);
+        if (f === 'uccNo' && ok && uccSeen.get(sv.toUpperCase()) > 1)
+          problems.push((row.cmsName || row.id) + ' — UCC ' + sv + ' is already on another client.');
+      }
+    });
+    return problems.length ? { problems } : {};
+  }
+  for (let i = 0; i < list.length; i++) {
+    const row = list[i];
+    if (!row || typeof row !== 'object' || row.deletedAt || row.aadhaar == null) continue;
+    const a = String(row.aadhaar).replace(/\s/g, '');
+    if (!/^[0-9]{12}$/.test(a)) continue;
+    const k = rowKey(row);
+    if (k !== null && touched.has(k)) { row.aadhaar = a.slice(-4); continue; }
+    list[i] = Object.assign({}, row, { aadhaar: a.slice(-4) });
+    if (k !== null) { touched.add(k); if (!oldRows.has(k)) oldRows.set(k, row); }
+  }
+  return {};
+}
 
 /* WHEN A PUNCH IS ALLOWED, decided here and not only by a greyed-out button.
    A new punch in has to land inside the punch clock's hours on the firm's
@@ -2320,6 +3189,91 @@ function tasksGuard(before, after, member, fromForm, formRecord) {
         + (t.id ? ' (' + t.id + (t.taskType ? ', ' + t.taskType : '') + ')' : '');
   }
   return null;
+}
+
+/* ---------------------------------------------------------------------
+   DBT → DST ON THE EXECUTION DATE (08-12-2026).
+
+   A DBT entry showed in the DJT only on the day it was logged. Each open
+   entry with an execution date now has a DST of its own ("Execute DBT")
+   with one sub-task on the execution date, given to whoever logged it, so
+   the work is on their DJT the day it has to be done. Kept in step here,
+   on the server, after every write of the business entries, whichever
+   screen or import wrote them:
+   - the execution date changes → the open sub-task (and the DST's due date) move with it;
+   - the entry is completed → both are marked Completed;
+   - the entry is declined or deleted → both are Cancelled.
+   Fixed ids (DST-DBT-<entry id>, …-EX) mean two writes at once can never
+   make two. Entries executed before DBT_EXEC_TASKS_FROM are left alone, so
+   old business does not flood anybody's list. Setup › Automations
+   "Execute DBT" switches it off; tasks already made are kept.
+   --------------------------------------------------------------------- */
+const DBT_EXEC_TASKS_FROM = '2026-12-08';
+function businessStatusLabels() {
+  const rec = (storeValue('settings', {}) || {})['business.statuses'];
+  const list = rec && Array.isArray(rec.value) ? rec.value.filter((i) => i && i.label && i.isActive !== false && !i.isArchived).map((i) => i.label) : [];
+  return list.length ? list : ['Pending from Client Consent', 'Not Started', 'In Process', 'Completed', 'Declined'];
+}
+function businessDoneLabel() {
+  const list = businessStatusLabels();
+  if (list.includes('Completed')) return 'Completed';
+  const live = list.filter((x) => !/declin|reject|refus|cancel/i.test(String(x)));
+  return live[live.length - 1] || list[list.length - 1] || 'Completed';
+}
+function dbtExecTaskIds(entryId) { return { parent: 'DST-DBT-' + entryId, sub: 'DST-DBT-' + entryId + '-EX' }; }
+function dbtExecDescription(e) {
+  const amt = Number(String(e.amount == null ? '' : e.amount).replace(/[^0-9.\-]/g, '')) || 0;
+  return 'Execute DBT ' + e.id + ': ' + [e.productCategory || 'Business', e.transactionType, amt ? '₹' + amt.toLocaleString('en-IN') : '']
+    .filter(Boolean).join(' · ');
+}
+function dbtExecutionSync(entries) {
+  if (!automationTaskOn('dbtExecution')) return 0;
+  const list = Array.isArray(entries) ? entries : storeList('businessEntries');
+  const tasks = storeList('tasks');
+  const byId = new Map(tasks.filter((t) => t && t.id).map((t) => [t.id, t]));
+  const done = businessDoneLabel();
+  const now = new Date().toISOString();
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
+  const closed = (t) => t && (t.overallStatus === 'Completed' || t.overallStatus === 'Cancelled');
+  let changed = 0;
+  const set = (t, k, v) => { if (t[k] !== v) { t[k] = v; t.updatedAt = now; changed++; } };
+  for (const e of list) {
+    if (!e || !e.id || e.dbtRollup || (e.deletedAt && e.deleteHiddenAt && !byId.has(dbtExecTaskIds(e.id).parent))) continue;
+    const ids = dbtExecTaskIds(e.id);
+    const parent = byId.get(ids.parent), sub = byId.get(ids.sub);
+    const exec = day(e.executionDate);
+    const gone = (!!e.deletedAt && !e.deleteHiddenAt) || /declin|reject|refus/i.test(String(e.status || ''));   // a delete still waiting for approval is not gone yet
+    const isDone = !gone && e.status === done;
+    if (!parent && !sub) {
+      if (gone || isDone || !exec || exec < DBT_EXEC_TASKS_FROM || !e.createdBy) continue;
+      const logged = day(e.loggedDate) || day(e.createdAt) || exec;
+      const start = logged <= exec ? logged : exec;
+      const base = { taskType: 'Execute DBT', clientId: e.clientId || '', leadId: e.leadId || '', assignTo: e.createdBy,
+        urgencyLevel: 'High', overallStatus: 'Not Started', dbtEntryId: e.id, createdBy: e.createdBy, createdAt: now, autoCreated: 'dbtExecution' };
+      const p = Object.assign({}, base, { id: ids.parent, assignedDate: start, dueDate: exec, description: dbtExecDescription(e) });
+      const s2 = Object.assign({}, base, { id: ids.sub, parentTaskId: ids.parent, assignedDate: exec, dueDate: exec, dbtExecDate: exec,
+        description: 'Execute on ' + exec + ' — ' + dbtExecDescription(e).replace(/^Execute /, '') });
+      tasks.push(p, s2); byId.set(p.id, p); byId.set(s2.id, s2); changed += 2;
+      continue;
+    }
+    for (const t of [parent, sub]) {
+      if (!t || t.deletedAt || closed(t)) continue;
+      if (gone) { set(t, 'overallStatus', 'Cancelled'); set(t, 'statusRemarks', 'The DBT entry ' + e.id + ' was ' + (e.deletedAt ? 'deleted' : 'declined') + '.'); continue; }
+      if (isDone) { set(t, 'overallStatus', 'Completed'); if (!t.completedAt) set(t, 'completedAt', now); if (!t.completedBy) set(t, 'completedBy', t.assignTo || ''); continue; }
+    }
+    /* The execution date moved: the open sub-task goes to the new day (a day it was carried to by hand
+       stays, until the execution date itself changes again). */
+    if (!gone && !isDone && exec && sub && !sub.deletedAt && !closed(sub) && sub.dbtExecDate !== exec) {
+      set(sub, 'assignedDate', exec); set(sub, 'dueDate', exec); set(sub, 'dbtExecDate', exec);
+      set(sub, 'description', 'Execute on ' + exec + ' — ' + dbtExecDescription(e).replace(/^Execute /, ''));
+      if (parent && !parent.deletedAt && !closed(parent)) {
+        if (day(parent.assignedDate) > exec) set(parent, 'assignedDate', exec);
+        set(parent, 'dueDate', exec);
+      }
+    }
+  }
+  if (changed) { putList('tasks', tasks); writeToDisk(); }
+  return changed;
 }
 
 // Leave: one active request per person per date. A new or changed request
@@ -2471,7 +3425,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -2598,9 +3552,14 @@ const SAVE_GUARDED_TEXT = new Set(['hrAttendance', 'hrLearning', 'hrLeave', 'hrC
 function appendOnlySave(key, before, patch) {
   /* team: its own guards (teamGuard, selfReportGuard) read the whole list on every save. */
   if (SAVE_GUARDED_TEXT.has(key) || key === 'reviews' || key === 'docLinks' || key === 'config' || key === 'team' || STAGE_FIELD[key]) return null;
+  /* read after the write (08-12-2026): a new DBT entry makes its execution task, a slot blocked on a colleague's DWT is announced */
+  if (key === 'businessEntries' || key === 'workActivities') return null;
   if (!patch || patch.kind !== 'rows' || patch.force) return null;
   if ((Array.isArray(patch.changes) && patch.changes.length) || (Array.isArray(patch.removed) && patch.removed.length)) return null;
   const adds = Array.isArray(patch.adds) ? patch.adds : [];
+  /* each new id is looked for in the stored text: right for a few lines, not for a batch of thousands
+     (a bulk import's audit lines) against a 45 MB log, which goes the ordinary way and reads the list once */
+  if (adds.length > 50) return null;
   if (!adds.length || typeof before !== 'string' || before.length < 2 || before.charCodeAt(0) !== 91 || before.charCodeAt(before.length - 1) !== 93) return null;
   const ids = new Set();
   for (const r of adds) {
@@ -2615,9 +3574,34 @@ function appendOnlySave(key, before, patch) {
   const body = rows.map((r) => JSON.stringify(r)).join(',');
   return { text: before.length === 2 ? '[' + body + ']' : before.slice(0, -1) + ',' + body + ']', rows, ids };
 }
+/* THE LINES JUST ADDED TO A LOG, KEPT SO A TAB CAN BE SENT ONLY THOSE (11-12-2026).
+
+   Every save writes an audit line, and every other open tab used to read
+   the whole audit log back for it (45 MB on a firm-sized log), so the
+   server spent its day sending the same log to everybody. The lines an
+   append adds are kept here, up to TAIL_MAX of them, together with the
+   store text they were added to. GET /api/storage-tail/:key?since=<mt>
+   answers with the lines stamped after <mt>. If it cannot (the log was
+   written some other way since, the server restarted, or <mt> is older
+   than what is kept), it answers "reset" and the tab reads the whole log
+   as before. */
+const TAIL_KEYS = new Set(['auditLog']);
+const TAIL_MAX = 5000;
+const storeTail = new Map();      // key -> { since, rows, at }: every row stamped after `since` is in `rows`, while store[key] === at
+function tailAppend(key, before, fast) {
+  if (!TAIL_KEYS.has(key) || !fast || !fast.rows.length) return;
+  let t = storeTail.get(key);
+  if (!t || t.at !== before) t = { since: fast.rows[0]._mt - 1, rows: [], at: before };
+  fast.rows.forEach((r) => t.rows.push(r));
+  if (t.rows.length > TAIL_MAX) { const cut = t.rows.splice(0, t.rows.length - TAIL_MAX); t.since = cut[cut.length - 1]._mt; }
+  t.at = fast.text;
+  storeTail.set(key, t);
+}
 /* Apply a browser's patch to the store as the server holds it now. */
-function applyStorePatch(storedText, patch) {
-  let cur = storedText === undefined ? null : parseOr(storedText, undefined);
+/* parsed: the stored text already parsed (shared — this copies the list and every row it changes, and
+   never changes a row in it), or undefined to parse storedText here */
+function applyStorePatch(storedText, patch, parsed) {
+  let cur = storedText === undefined ? null : (parsed !== undefined && parsed !== null ? parsed : parseOr(storedText, undefined));
   if (cur === undefined) return { error: 'the stored value could not be read' };
   if (patch.kind === 'rows') {
     if (cur === null) cur = [];
@@ -2639,17 +3623,26 @@ function applyStorePatch(storedText, patch) {
       /* A field somebody else changed after this browser read it, and that
          this save changes too: the save goes through, and the browser is
          told what the other person had, to review. */
-      if (c.base && typeof c.base === 'object') {
-        const has = new Set(Array.isArray(c.baseHas) ? c.baseHas : Object.keys(c.base));
+      /* a save that does not say what it last knew still has its history lists merged, never replaced */
+      const hasBase = !!(c.base && typeof c.base === 'object');
+      {
+        const has = new Set(hasBase ? (Array.isArray(c.baseHas) ? c.baseHas : Object.keys(c.base)) : []);
         const fields = Object.keys(c.set && typeof c.set === 'object' ? c.set : {}).concat(Array.isArray(c.unset) ? c.unset : []);
         fields.forEach((f) => {
           if (f === 'id' || f === '_mt' || HISTORY_QUIET_FIELDS.has(f) || /^(modifiedAt|modifiedBy|lastModified.*|lastActivity.*|lastSeen.*)$/.test(f)) return;
           const was = has.has(f) ? c.base[f] : undefined, now = cur[i][f];
+          if (!hasBase && !/(^history$|History$)/.test(f)) return;
           const mine = c.set && Object.prototype.hasOwnProperty.call(c.set, f) ? c.set[f] : undefined;
           /* A history list both people added to is both of theirs: merged, never a clash. */
           if (/(^history$|History$|^notes$|^skipDates$)/.test(f) && Array.isArray(now) && Array.isArray(mine)) {
             const seen = new Set(mine.map((x) => JSON.stringify(x)));
-            const extra = now.filter((x) => !seen.has(JSON.stringify(x)) && !(Array.isArray(was) && was.some((w) => JSON.stringify(w) === JSON.stringify(x))));
+            /* A history (stage history, assignment history …) is only ever added to: no screen takes an entry out.
+               So an entry on file that the save lacks is kept even when the page had seen it — a page that kept
+               its own older copy over a colleague's newer one (an unsaved move of its own) is not taking it out,
+               and dropping it lost a colleague's Converted to RMS from the client's history (14-12-2026). Notes
+               and skip dates can be taken out on purpose, so for them what the page had seen still counts. */
+            const appendOnly = /(^history$|History$)/.test(f);
+            const extra = now.filter((x) => !seen.has(JSON.stringify(x)) && (appendOnly || !(Array.isArray(was) && was.some((w) => JSON.stringify(w) === JSON.stringify(x)))));
             if (extra.length) { c.set[f] = mine.concat(extra); if (f !== 'notes' && f !== 'skipDates') c.set[f].sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || ''))); }
             return;
           }
@@ -2737,6 +3730,21 @@ function lastHistoryAt(row) {
   const h = row && Array.isArray(row.blueprintHistory) ? row.blueprintHistory : [];
   return h.reduce((m, e) => (e && e.at && String(e.at) > m ? String(e.at) : m), '');
 }
+/* BACK FROM CONVERTED TO RMS (15-12-2026). Asked: "when I click on Back it goes to Converted; I want Back to go
+   to the step before". A converted client is not reopened by a save (26-11-2026), so the Back button on the
+   last step moved the page and the server put the client straight back. A save may now take a client back
+   off the final stage when it is that Back: the page's stage history holds every entry on file, and its
+   newest entry is a Back move ("back": true) to the stage the save asks for, made after everything on file.
+   A page that never saw the conversion still cannot undo it. */
+function backFromFinal(now, set, sf) {
+  const h = Array.isArray(set.blueprintHistory) ? set.blueprintHistory : null;
+  if (!h || !h.length) return false;
+  const hk = (e) => JSON.stringify([e && e.state, e && e.at, e && e.by]);
+  const theirs = new Set(h.map(hk));
+  if ((Array.isArray(now.blueprintHistory) ? now.blueprintHistory : []).some((e) => !theirs.has(hk(e)))) return false;
+  const last = h.reduce((m, e) => (e && e.at && (!m || String(e.at) > String(m.at)) ? e : m), null);
+  return !!(last && last.back === true && last.state === set[sf] && String(last.at) > lastHistoryAt(now));
+}
 /* A whole-list write (old code): a row's stage stands only if its own history
    ends in that stage, newer than anything the server holds. */
 const FINAL_STAGE = { clients: 'convertedToRMS' };
@@ -2747,16 +3755,88 @@ function holdStages(key, storedText, incomingText) {
   if (!Array.isArray(old) || !Array.isArray(next)) return null;
   const was = new Map(); old.forEach((r) => { const k = rowKey(r); if (k !== null) was.set(k, r); });
   const held = [];
+  /* a stage held keeps the history on file with it (14-12-2026), and a history is only ever added to */
+  const keepHist = (r, s0) => {
+    const mine = Array.isArray(s0.blueprintHistory) ? s0.blueprintHistory : null;
+    if (!mine) return;
+    if (!Array.isArray(r.blueprintHistory)) { r.blueprintHistory = mine; return; }
+    const seen = new Set(r.blueprintHistory.map((x) => JSON.stringify(x)));
+    const lost = mine.filter((x) => !seen.has(JSON.stringify(x)));
+    if (lost.length) r.blueprintHistory = r.blueprintHistory.concat(lost).sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
+  };
+  let kept = 0;
   next.forEach((r) => {
     const k = rowKey(r), s0 = k === null ? null : was.get(k);
-    if (!s0 || !r || r[f] === s0[f] || s0[f] === undefined) return;
-    if (FINAL_STAGE[key] && s0[f] === FINAL_STAGE[key]) { r[f] = s0[f]; held.push(k); return; }
+    if (!s0 || !r) return;
+    if (r[f] === s0[f] || s0[f] === undefined) {
+      const n0 = Array.isArray(r.blueprintHistory) ? r.blueprintHistory.length : -1;
+      keepHist(r, s0);
+      if ((Array.isArray(r.blueprintHistory) ? r.blueprintHistory.length : -1) !== n0) kept++;
+      return;
+    }
+    if (FINAL_STAGE[key] && s0[f] === FINAL_STAGE[key] && !backFromFinal(s0, r, f)) { r[f] = s0[f]; r.blueprintHistory = s0.blueprintHistory; held.push(k); return; }
     const h = Array.isArray(r.blueprintHistory) ? r.blueprintHistory : [];
     const last = h.reduce((m, e) => (e && e.at && (!m || String(e.at) > String(m.at)) ? e : m), null);
-    if (last && last.state === r[f] && String(last.at) > lastHistoryAt(s0)) return;
-    r[f] = s0[f]; held.push(k);
+    if (last && last.state === r[f] && String(last.at) > lastHistoryAt(s0)) { keepHist(r, s0); return; }
+    r[f] = s0[f]; r.blueprintHistory = s0.blueprintHistory; held.push(k);
   });
+  if (!held.length && kept) return { value: JSON.stringify(next), held };
   return held.length ? { value: JSON.stringify(next), held } : null;
+}
+/* A RECORD SENT AS NEW THAT IS ALREADY ON FILE DOES NOT TAKE ITS STAGE BACK (15-12-2026). Reported: "it
+   is automatic return back previous stage — I want it to go back only when I click Back". A client sent to
+   Awaiting for CIF was found at Client Created, with nothing on its timeline saying so. A save carries a
+   record as an "add" when the page has no last-known copy of it (a save kept in the browser and sent again
+   after a failed save or a reload, or a page whose copy of the list lost it), and an add was laid over the
+   record on file whole: its stage, and its stage history, replaced by the page's old copy, with none of the
+   checks a change goes through. Now an add whose id is already on file:
+   - from a copy older than the one on file (its stamp, _mt, is older), and different: not taken at all;
+     the page is told and shows the record as it is (the same rule as a whole-list write, keepNewerRows);
+   - otherwise its other fields are taken, but its stage only when its own stage history holds every entry
+     on file and ends in that stage, later than anything on file (the rule a whole-list write keeps,
+     holdStages). A Back made on that page passes this; an old copy does not;
+   - and a stage history (any …History list) is only added to, never replaced. */
+function guardStageAdds(key, storedText, patch) {
+  const f = STAGE_FIELD[key];
+  const held = [];
+  if (!f || !Array.isArray(patch.adds) || !patch.adds.length) return held;
+  /* the stored rows from the shared parse when it is the stored text (15-12-2026); only read below */
+  const onFile = storedText !== undefined && storedText === store[key]
+    ? { get: (id) => storeRowById(key, id), size: storeRows(key).length }
+    : new Map(parseOr(storedText || '[]', []).filter((x) => x && x.id !== undefined && x.id !== null).map((x) => [String(x.id), x]));
+  if (!onFile.size) return held;
+  const hk = (e) => JSON.stringify([e && e.state, e && e.at, e && e.by]);
+  patch.adds = patch.adds.filter((r) => {
+    const s0 = r && r.id !== undefined && r.id !== null ? onFile.get(String(r.id)) : null;
+    if (!s0) return true;
+    if (r._mt !== undefined && r._mt !== null && Number(s0._mt || 0) > Number(r._mt) && !sameRow(s0, r)) {
+      held.push({ id: r.id, why: 'an older copy of a record on file is not saved over it', stage: s0[f] });
+      return false;
+    }
+    Object.keys(r).forEach((k) => {
+      if (!/(^history$|History$)/.test(k) || !Array.isArray(r[k]) || !Array.isArray(s0[k])) return;
+      const seen = new Set(r[k].map((x) => JSON.stringify(x)));
+      const lost = s0[k].filter((x) => !seen.has(JSON.stringify(x)));
+      if (lost.length) r[k] = r[k].concat(lost).sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
+    });
+    if (!Array.isArray(r.blueprintHistory) && Array.isArray(s0.blueprintHistory)) r.blueprintHistory = s0.blueprintHistory.slice();
+    if (s0[f] === undefined || r[f] === s0[f]) return true;
+    const mine = Array.isArray(r.blueprintHistory) ? r.blueprintHistory : [];
+    const theirs = new Set(mine.map(hk));
+    const hasAll = (Array.isArray(s0.blueprintHistory) ? s0.blueprintHistory : []).every((e) => theirs.has(hk(e)));
+    const last = mine.reduce((m, e) => (e && e.at && (!m || String(e.at) > String(m.at)) ? e : m), null);
+    const fin = FINAL_STAGE[key];
+    const moves = hasAll && last && last.state === r[f] && String(last.at) > lastHistoryAt(s0)
+      && !(fin && s0[f] === fin && !backFromFinal(s0, r, f));
+    if (!moves) {
+      r[f] = s0[f];
+      /* entries for the move that was not taken are not added either */
+      r.blueprintHistory = (Array.isArray(s0.blueprintHistory) ? s0.blueprintHistory : []).slice();
+      held.push({ id: r.id, why: 'the stage had already moved on to ' + s0[f], stage: s0[f] });
+    }
+    return true;
+  });
+  return held;
 }
 /* ONE REVIEW PER CLIENT, REVIEW TYPE AND MEETING DATE (19-11-2026).
 
@@ -2768,7 +3848,7 @@ function holdStages(key, storedText, incomingText) {
    whatever named a copy (a task, a meeting, a link) names the one that stays.
    From then on a review identical to one on file is not added again, from any
    screen or route. */
-const REVIEW_REF_STORES = ['tasks', 'meetings', 'communications', 'docLinks', 'docSubmissions', 'moms', 'callEntries', 'queries', 'reviewEdits', 'reviewReports', 'recommendations'];
+const REVIEW_REF_STORES = ['tasks', 'meetings', 'communications', 'docLinks', 'docSubmissions', 'moms', 'callEntries', 'queries', 'reviewEdits', 'reviewReports', 'reviewHistory', 'recommendations'];
 function reviewKey(r) {
   if (!r || typeof r !== 'object' || r.deletedAt || !r.clientId || !r.meetingDate) return null;
   return r.clientId + '|' + String(r.reviewType || 'Portfolio Review').trim().toLowerCase() + '|' + String(r.meetingDate).slice(0, 10);
@@ -2819,6 +3899,51 @@ function restoreDwtRemoved() {
   publishChange(['workActivities'], 'dwt-restore');
   console.log('DWT: ' + n + ' item(s) removed by "Remove the extra" restored, ' + back.length + ' removed outright put back.');
   return n + back.length;
+}
+/* CONVERTED TO RMS, WITH NOTHING SAYING WHEN (14-12-2026). Reported: a client converted today (the
+   timeline says so: "Converted to RMS" by Akash Seth, 12:47) was at Converted to RMS in CMS and had a review in
+   RMS, but was not in the CMS → RMS conversions report, which dates a conversion by the client's stage history.
+   A colleague's save from a page that had not seen the conversion replaced the stage history: the server kept
+   the stage (a finished journey is never reopened) but took that page's history, which had no conversion in it.
+   That is fixed in the save itself; this puts the entry back for clients it already happened to, from the
+   client's own activity log (Stage Change to Converted to RMS, or the Converted to RMS line), marked restored.
+   A client with no such line is left as it is. Runs at start; a client it has put right is not looked at again. */
+function restoreConversionHistory() {
+  const list = storeList('clients');
+  const lack = new Map();
+  list.forEach((c) => {
+    if (!c || c.deletedAt || c.cmsStage !== 'convertedToRMS') return;
+    const h = Array.isArray(c.blueprintHistory) ? c.blueprintHistory : [];
+    if (h.some((e) => e && e.state === 'convertedToRMS')) return;
+    lack.set(String(c.id), c);
+  });
+  if (!lack.size) return 0;
+  const found = new Map();
+  storeList('auditLog').forEach((a) => {
+    if (!a || a.module !== 'CMS' || !a.at || !lack.has(String(a.recordId))) return;
+    const stage = Array.isArray(a.details) && a.details.some((d) => d && d.field === 'stage' && /converted to rms/i.test(String(d.newValue || '')));
+    if (!stage && !/^Converted to RMS/i.test(String(a.action || ''))) return;
+    const k = String(a.recordId), was = found.get(k);
+    /* the latest Stage Change to it (the moment of the move); the Converted to RMS line, written just after, if there is none */
+    if (!was || (stage && !was.stage) || (stage === was.stage && String(a.at) > String(was.at))) found.set(k, { at: String(a.at), by: a.by || '', action: a.action || '', stage });
+  });
+  if (!found.size) return 0;
+  const before = store.clients, ids = new Set(), olds = [];
+  const next = list.map((c) => {
+    const f = c && found.get(String(c.id));
+    if (!f) return c;
+    olds.push(c); ids.add(String(c.id));
+    const h = (Array.isArray(c.blueprintHistory) ? c.blueprintHistory : []).concat([{ state: 'convertedToRMS', at: f.at, by: f.by,
+      via: 'Convert to RMS (restored from the activity log: ' + f.action + ')', restored: true }]);
+    h.sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
+    return Object.assign({}, c, { blueprintHistory: h });
+  });
+  const stamped = stampRows(olds, next, ids);
+  store.clients = JSON.stringify(stamped);
+  writeHistory('clients', before, stamped, 'server / conversion history restored from the activity log', ids, olds);
+  publishChange(['clients'], 'conversion-history');
+  console.log('CMS: Converted to RMS put back on the stage history of ' + ids.size + ' client(s), from their activity log.');
+  return ids.size;
 }
 function mergeDuplicateReviews() {
   const list = storeList('reviews');
@@ -2943,6 +4068,26 @@ function mergeRecordList(before, after, removed) {
   if (!keep.length) return null;
   return { value: JSON.stringify(next.concat(keep)), kept: keep.length };
 }
+/* ONE PAGE DOES AN AUTOMATIC STEP (14-12-2026). Several people working the same clients each have the
+   page open, and an automatic step (a CIF that came back moves the client to Documents Verification) must
+   happen once, straight away, from whichever of those pages sees it first — not only from the client's
+   RM's page, with the rest waiting fifteen minutes. The first page to ask for a job gets it; any other
+   page asking within the next two minutes is told no. In memory only: a restart forgets the claims, and
+   the page still reads the client fresh before it moves, so the worst a restart does is let a second
+   page check again. */
+const autoClaims = new Map();
+const AUTO_CLAIM_MS = 2 * 60000;
+app.post('/api/claim', checkApiKey, (req, res) => {
+  const name = String((req.body || {}).name || '').slice(0, 200);
+  if (!/^[a-z]+:[A-Za-z0-9_-]+$/.test(name)) return res.status(400).json({ error: 'bad claim name' });
+  const now = Date.now();
+  for (const [k, v] of autoClaims) if (now - v.at > AUTO_CLAIM_MS) autoClaims.delete(k);
+  const who = ((signedInUser(req) || {}).email || '') + '|' + String((req.body || {}).tab || '');
+  const held = autoClaims.get(name);
+  if (held && held.who !== who) return res.json({ granted: false });
+  autoClaims.set(name, { who, at: now });
+  res.json({ granted: true });
+});
 app.get('/api/build', checkApiKey, (req, res) => { res.set('Cache-Control', 'no-store').json({ build: BUILD_ID }); });
 app.put('/api/storage/:key', checkApiKey, (req, res) => {
   const stale = buildRefusal(req);
@@ -2984,6 +4129,18 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     if (u && !(u.role === 'admin' || (pr && pr.member && (pr.member.role === 'Admin' || (pr.member.adminFlags || {}).managePermissions))))
       return res.status(403).json({ error: 'Only an administrator or somebody with Manage Permissions keeps the configuration history.', refused: true });
   }
+  // The course library is written by admins and course managers only (skill-center-server.js).
+  if (req.params.key === 'sdcCourses' && !sdcServer.mayManage(signedInUser(req)))
+    return res.status(403).json({ error: 'Only an admin or a course manager can change the course library.', refused: true });
+  /* Audit Mode (12-12-2026, public/cms-audit.js): one setting that narrows what every user sees to the
+     platforms under audit. Only an administrator turns it on, changes or resets it. */
+  if (req.params.key === 'auditMode' && !access.isAdminUser(signedInUser(req))) {
+    console.warn('refused: ' + ((signedInUser(req) || {}).email || '?') + ' wrote auditMode');
+    return res.status(403).json({ error: 'Only an administrator can change Audit Mode.', refused: true });
+  }
+  // Client documents (08-12-2026) are stored in OneDrive by the server; their notes are written only there.
+  if (/^cifFile\./.test(req.params.key))
+    return res.status(403).json({ error: 'Documents are uploaded through the client\'s Documents (they are stored in OneDrive).', refused: true });
   let { value } = req.body || {};
   let patch = (req.body || {}).patch;
   /* every save keeps to one name per branch */
@@ -3048,6 +4205,10 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     }
     if (typeof value === 'string' && value.indexOf('"branch"') >= 0) { const inc = parseOr(value, null); if (Array.isArray(inc) && canonRowBranches(inc)) value = JSON.stringify(inc); }
   }
+  if (req.params.key === 'importHistory') {
+    if (typeof value === 'string') { const inc = parseOr(value, null); if (Array.isArray(inc) && importHistoryIds(inc)) value = JSON.stringify(inc); }
+    if (patch && typeof patch === 'object' && Array.isArray(patch.adds)) importHistoryIds(patch.adds);
+  }
   if (req.params.key === 'docLinks') {
     if (typeof value === 'string') { const inc = parseOr(value, null); if (Array.isArray(inc) && linkIds(inc)) value = JSON.stringify(inc); }
     if (patch && typeof patch === 'object' && Array.isArray(patch.adds)) linkIds(patch.adds);
@@ -3104,8 +4265,16 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       }
     }
     const sf = STAGE_FIELD[req.params.key];
+    if (sf && Array.isArray(patch.adds) && patch.adds.length) {
+      const held = guardStageAdds(req.params.key, before, patch);
+      held.forEach((h) => denied.push(Object.assign({ quiet: true }, h)));
+    }
     if (sf && Array.isArray(patch.changes)) {
-      const nowRows = new Map(parseOr(before || '[]', []).filter((x) => x && x.id !== undefined).map((x) => [String(x.id), x]));
+      /* the rows on file, from the shared parse (15-12-2026: parsing the 6 MB client list here was part of every
+         client save's second on the live server); only read */
+      const nowRows = before !== undefined && before === store[req.params.key]
+        ? { get: (id) => storeRowById(req.params.key, id) }
+        : new Map(parseOr(before || '[]', []).filter((x) => x && x.id !== undefined).map((x) => [String(x.id), x]));
       patch.changes.forEach((c) => {
         /* A stage is moved, never blanked: a record without one reads as the
            first step of the journey (19-11-2026). */
@@ -3121,17 +4290,58 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
         const now = nowRows.get(String(c.id));
         /* A finished journey is not reopened by a save (26-11-2026): a client converted to RMS stays converted. */
         const fin = FINAL_STAGE[req.params.key];
-        if (fin && now && now[sf] === fin && c.set[sf] !== fin) {
-          delete c.set[sf]; if (c.base) delete c.base[sf];
+        if (fin && now && now[sf] === fin && c.set[sf] !== fin && !backFromFinal(now, c.set, sf)) {
+          /* and not its stage history either (14-12-2026): that page never saw the conversion, so its history
+             has no entry for it, and taking it left the client at Converted to RMS with nothing saying when —
+             missing from the conversions report. The history on file stays as it is. */
+          delete c.set[sf]; delete c.set.blueprintHistory;
+          if (c.base) { delete c.base[sf]; delete c.base.blueprintHistory; }
           denied.push({ id: c.id, why: 'the client is already converted to RMS', quiet: true });
           return;
         }
         if (!now || now[sf] === undefined || now[sf] === c.set[sf]) return;
+        /* A STAGE MOVES ONLY ON TOP OF THE HISTORY ON FILE (09-12-2026). Reported again and again: a client
+           moved on (skipped to Unit Allotted) went back by itself to an earlier step, with nothing on its
+           timeline saying so. A page held an older stage move it had never saved; when a colleague's change
+           was read in, that unsaved move was kept and the page's "last known" copy moved to the server's —
+           so the next save of the client list, made for any client, sent the old stage with a base that
+           matched, and the check below took it for a real move. Whatever "last known" copy a page sends, a
+           stage change now stands only when the page's stage history holds every entry the server's does:
+           a page that never saw the later moves cannot undo them. */
+        const hist = now.blueprintHistory;
+        if (Array.isArray(hist) && hist.length && Array.isArray(c.set.blueprintHistory)) {
+          const hk = (e) => JSON.stringify([e && e.state, e && e.at, e && e.by]);
+          const theirs = new Set(c.set.blueprintHistory.map(hk));
+          if (hist.some((e) => !theirs.has(hk(e)))) {
+            delete c.set[sf]; delete c.set.blueprintHistory;
+            if (c.base) { delete c.base[sf]; delete c.base.blueprintHistory; }
+            denied.push({ id: c.id, why: 'the stage had already moved on to ' + now[sf], quiet: true, stage: now[sf] });
+            return;
+          }
+        }
         const knew = c.base && (Array.isArray(c.baseHas) ? c.baseHas.indexOf(sf) >= 0 : Object.prototype.hasOwnProperty.call(c.base, sf)) ? c.base[sf] : undefined;
         if (knew === now[sf]) return;                          // moved from the stage it is at: a real move
-        delete c.set[sf];
-        if (c.base) delete c.base[sf];
-        denied.push({ id: c.id, why: 'the stage had already moved on to ' + now[sf], quiet: true });
+        /* A MOVE NEWER THAN EVERYTHING ON FILE STANDS (21-12-2026). Asked: "if at the merging time one is converted
+           CMS to RMS, then after merging it is also converted". A merge keeps the stage furthest along and writes it
+           with every record's stage history, ending in an entry for the stage kept. Made from a page whose last-known
+           copy of the client was a step behind the server's, it was refused here — the client stayed at the
+           duplicate's step although the other record had been converted. The rule a whole-list write keeps
+           (holdStages) holds here too: a page whose stage history has every entry on file (checked above) and ends
+           in the stage it asks for, later than anything on file, made that move after every move the server knows. */
+        {
+          const mine = Array.isArray(c.set.blueprintHistory) ? c.set.blueprintHistory : null;
+          const last = mine && mine.reduce((m, e) => (e && e.at && (!m || String(e.at) > String(m.at)) ? e : m), null);
+          if (last && last.state === c.set[sf] && String(last.at) > lastHistoryAt(now)) return;
+        }
+        /* AND NOT THE MOVE'S HISTORY EITHER (20-12-2026). Reported: "the process is again go back in previous
+           step". A client's timeline said Converted to RMS (15 Dec) while the client stood at an earlier step,
+           and was worked on from there. A stage move refused here because the page's last-known stage was not the
+           one on file kept the page's stage history all the same — with the entry for the move that was not
+           made. The timeline then claimed a stage the client never reached, and the stage looked to have gone
+           back by itself. The history on file stays as it is, as every other refusal above already does. */
+        delete c.set[sf]; delete c.set.blueprintHistory;
+        if (c.base) { delete c.base[sf]; delete c.base.blueprintHistory; }
+        denied.push({ id: c.id, why: 'the stage had already moved on to ' + now[sf], quiet: true, stage: now[sf] });
       });
     }
     /* A save that only adds new rows at the end — every audit line, notification, communication —
@@ -3139,6 +4349,7 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     const fast = appendOnlySave(req.params.key, before, patch);
     if (fast) {
       store[req.params.key] = fast.text;
+      tailAppend(req.params.key, before, fast);
       writeToDisk();
       writeHistory(req.params.key, before, fast.rows, (signedInUser(req) || {}).email || 'browser', fast.ids, []);
       writeAudit(req, who, req.params.key, auditDiff(before, fast.text, patch));   // ids only, read off the patch
@@ -3146,7 +4357,7 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       return res.json({ key: req.params.key, ok: true, rows: fast.rows, gone: [], kept: [], merged: 0, conflicts: [], denied });
     }
     /* Only what the browser changed, applied to the store as it is now. */
-    const r = applyStorePatch(before, patch);
+    const r = applyStorePatch(before, patch, before !== undefined && before === store[req.params.key] ? access.parsed(req.params.key) : undefined);
     if (r.error) return res.status(409).json({ error: r.error });
     /* Somebody else changed a field this save changes too: nothing is written
        until the person saving has seen both and chosen. */
@@ -3156,7 +4367,8 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       return res.status(409).json({ error: 'conflict', conflicts: r.conflicts, rows: current });
     }
     /* turned into text once, at the end — unless a guard below reads the text (04-12-2026: it was done twice) */
-    value = SAVE_GUARDED_TEXT.has(req.params.key) ? JSON.stringify(r.value) : r.value;
+    /* clients: its guard reads the rows themselves (clientsGuardPatch), so the list is not turned into text here */
+    value = SAVE_GUARDED_TEXT.has(req.params.key) && req.params.key !== 'clients' ? JSON.stringify(r.value) : r.value;
     patchedList = r.value; patchedText = value; patchedOld = r.oldRows || null;
     touched = r.touched || null; gone = r.gone || []; conflicts = r.conflicts || [];
   } else {
@@ -3234,11 +4446,15 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     const wrong = tasksGuard(store.tasks, value, memberOfUser(signedInUser(req)), form === 'dst' || form.startsWith('dst:'), form.startsWith('dst:') ? form.slice(4) : '');
     if (wrong) return res.status(422).json({ error: wrong });
   }
-  if (req.params.key === 'clients' && typeof value === 'string') {
+  if (req.params.key === 'clients' && Array.isArray(patchedList) && touched && patchedOld && value === patchedList) {
+    /* a client mapped to a partner belongs to the partner (ownClientsByPartner), on the list as patched */
+    ownClientRowsByPartner(patchedList, patchedOld, touched);
+    const checked = clientsGuardPatch(patchedList, patchedOld, touched, req.get('X-CRM-Form') === 'client');
+    if (checked.problems) return res.status(422).json({ error: 'Not saved: ' + checked.problems.slice(0, 5).join(' '), problems: checked.problems });
+  } else if (req.params.key === 'clients') {
+    if (typeof value !== 'string') { value = JSON.stringify(value); patchedText = value; }
     const owned = ownClientsByPartner(value);
     if (owned) value = owned.value;
-  }
-  if (req.params.key === 'clients') {
     const checked = clientsGuard(store.clients, value, req.get('X-CRM-Form') === 'client');
     if (checked && checked.problems) {
       const wrong = checked.problems;
@@ -3257,6 +4473,24 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
       let hit = 0;
       tl.forEach((t) => { if (t && t.overallStatus === 'Completed' && !t.completedBy && !t.deletedAt) { t.completedBy = t.assignTo || who; if (!t.completedMarkedBy) t.completedMarkedBy = who; if (!t.completedAt) t.completedAt = new Date().toISOString(); hit++; } });
       if (hit) value = JSON.stringify(tl);
+    }
+  }
+  /* A slot blocked on a colleague's DWT names who blocked it from the account that saved it, never
+     from what the page says (08-12-2026). */
+  let dwtBlockedNew = [];
+  if (req.params.key === 'workActivities') {
+    const asText = typeof value === 'string';
+    const wl = asText ? parseOr(value, null) : value;
+    if (Array.isArray(wl)) {
+      const had = new Set(parseOr(before || '[]', []).filter((r) => r && r.id).map((r) => r.id));
+      const who = (memberOfUser(signedInUser(req)) || {}).id || '';
+      let hit = 0;
+      wl.forEach((a) => {
+        if (!a || !a.id || had.has(a.id) || a.sourceType !== 'blocked') return;
+        if (who && a.blockedBy !== who) { a.blockedBy = who; hit++; }
+        if (!a.deletedAt && a.userId && a.userId !== a.blockedBy) dwtBlockedNew.push(a);
+      });
+      if (hit && asText) value = JSON.stringify(wl);
     }
   }
   const untouchedSincePatch = patchedList && value === patchedText;
@@ -3284,6 +4518,8 @@ app.put('/api/storage/:key', checkApiKey, (req, res) => {
     });
     publishChange([req.params.key], (merged || keptStale.length) ? '' : (req.get('X-Client-Id') || ''));
     writeAudit(req, who, req.params.key, auditDiff(before, value, patch));
+    if (dwtBlockedNew.length) dwtBlockedNotify(dwtBlockedNew);
+    if (req.params.key === 'businessEntries') { try { dbtExecutionSync(); } catch (e) { console.error('DBT execution tasks', e.message); } }
     return res.json({ key: req.params.key, ok: true, rows, gone, kept: keptStale, merged, conflicts, denied });
   }
   if (typeof value !== 'string') value = JSON.stringify(value);    // a record patched (see SAVE_GUARDED_TEXT)
@@ -3309,6 +4545,8 @@ app.delete('/api/storage/:key', checkApiKey, (req, res) => {
   if (stale) return res.status(409).json(stale);
   if (req.params.key === 'sdcResults' && !((signedInUser(req) || {}).role === 'admin'))
     return res.status(403).json({ error: 'Only an admin can remove assignment results.' });
+  if (/^cifFile\./.test(req.params.key))
+    return res.status(403).json({ error: 'A client document is deleted from the client\'s Documents.' });
   if (req.params.key === 'lmsVideos' && !((signedInUser(req) || {}).role === 'admin'))
     return res.status(403).json({ error: 'Only an admin can remove the video library.' });
   if (!access.mayDeleteStore(signedInUser(req), req.params.key)) return res.status(403).json({ error: 'forbidden', message: 'Only an administrator can remove that whole list.' });
@@ -3593,7 +4831,7 @@ function safeFilename(name) {
   return clean || 'attachment';
 }
 const ATTACH_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,60}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,60}$/;
-function buildMessage({ fromEmail, fromName, to, cc, replyTo, subject, body, html, attachments }) {
+function buildMessage({ fromEmail, fromName, to, cc, replyTo, subject, body, html, attachments, textAlt, inline }) {
   const boundaryDate = new Date().toUTCString();
   const id = '<' + crypto.randomBytes(12).toString('hex') + '@finowise-crm>';
   // base64 keeps UTF-8 intact and sidesteps line-length limits entirely.
@@ -3614,6 +4852,30 @@ function buildMessage({ fromEmail, fromName, to, cc, replyTo, subject, body, htm
   headers.push('Date: ' + boundaryDate);
   headers.push('Message-ID: ' + id);
   headers.push('MIME-Version: 1.0');
+  /* (09-12-2026) An HTML letter the server draws itself (the DJT letters) carries its plain-text copy
+     and its logo with it: multipart/alternative of the text and a multipart/related of the HTML and the
+     images it names by cid:. Clients that show no HTML read the text. */
+  const pics = Array.isArray(inline) ? inline.filter((p) => p && p.cid && p.content) : [];
+  if (!files.length && html && (textAlt || pics.length)) {
+    const alt = '=_finowise_alt_' + crypto.randomBytes(12).toString('hex');
+    const rel = '=_finowise_rel_' + crypto.randomBytes(12).toString('hex');
+    headers.push('Content-Type: multipart/alternative; boundary="' + alt + '"');
+    const htmlPart = ['Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', encoded];
+    const parts = ['--' + alt, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
+      b64lines(Buffer.from(String(textAlt || ''), 'utf8')), '--' + alt];
+    if (pics.length) {
+      parts.push('Content-Type: multipart/related; boundary="' + rel + '"', '', '--' + rel, ...htmlPart);
+      pics.forEach((p) => {
+        const type = /^image\/(png|jpeg|gif)$/.test(String(p.contentType || '')) ? p.contentType : 'image/png';
+        parts.push('--' + rel, 'Content-Type: ' + type, 'Content-Transfer-Encoding: base64',
+          'Content-ID: <' + String(p.cid).replace(/[^A-Za-z0-9.@_-]/g, '') + '>', 'Content-Disposition: inline', '',
+          b64lines(Buffer.from(String(p.content), 'base64')));
+      });
+      parts.push('--' + rel + '--');
+    } else parts.push(...htmlPart);
+    parts.push('--' + alt + '--', '');
+    return { text: headers.join('\r\n') + '\r\n\r\n' + parts.join('\r\n'), messageId: id };
+  }
   if (!files.length) {
     headers.push('Content-Type: text/' + (html ? 'html' : 'plain') + '; charset=UTF-8');
     headers.push('Content-Transfer-Encoding: base64');
@@ -4019,14 +5281,37 @@ async function navList() {
       return navCache;
     }
     const rows = [];
+    /* AMFI's columns are read from its header line: the file once had 6 (… Scheme Name;Net Asset Value;Date) and now
+       has 8 (… Scheme Name;Plan;Option;Net Asset Value;Date). The plan and option, when given, say direct / growth. */
+    let col = { nav: 4, date: 5, plan: -1, option: -1 };
+    /* The file's own headings: "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)" opens a SEBI category, and a
+       line with no ';' under it names the fund house of the rows that follow (04-12-2026, for Value Matrix). */
+    let amc = '', cat = '';
     String(await res.text()).split(/\r?\n/).forEach((line) => {
       const f = line.split(';');
+      if (f.length === 1) {
+        const t = line.trim();
+        if (!t) return;
+        const m = /schemes?\s*\((.+)\)\s*$/i.exec(t);
+        if (m) { cat = m[1].trim(); amc = ''; } else if (t.length <= 120) amc = t;
+        return;
+      }
+      if (/^\s*scheme code\s*;/i.test(line)) {
+        const h = f.map((x) => x.trim().toLowerCase());
+        const at = (re) => h.findIndex((x) => re.test(x));
+        col = { nav: at(/net asset value/), date: at(/^date$/), plan: at(/^plan$/), option: at(/^option$/) };
+        if (col.nav < 0) col.nav = 4;
+        if (col.date < 0) col.date = col.nav + 1;
+        return;
+      }
       if (f.length < 6 || !/^\d+$/.test(f[0].trim())) return;
-      const nav = parseFloat(f[4]);
+      const nav = parseFloat(f[col.nav]);
       if (!isFinite(nav)) return;
       const name = f[3].trim();
-      rows.push({ code: f[0].trim(), isin: [f[1].trim(), f[2].trim()].filter((x) => x && x !== '-'), name, nav, date: f[5].trim(),
-        toks: new Set(navTokens(name)), direct: /\bdirect\b/i.test(name), growth: /growth/i.test(name) && !/idcw|dividend|bonus/i.test(name) });
+      const plan = col.plan >= 0 ? String(f[col.plan] || '') : '', option = col.option >= 0 ? String(f[col.option] || '') : '';
+      rows.push({ code: f[0].trim(), isin: [f[1].trim(), f[2].trim()].filter((x) => x && x !== '-'), name, nav, date: String(f[col.date] || '').trim(), amc, cat,
+        toks: new Set(navTokens(name)), direct: /\bdirect\b/i.test(name + ' ' + plan),
+        growth: /growth/i.test(name + ' ' + option) && !/idcw|dividend|bonus/i.test(name + ' ' + option) });
     });
     if (!rows.length) throw new Error('the NAV file had no schemes in it');
     navCache = { at: Date.now(), fetchedAt: new Date().toISOString(), rows };
@@ -4250,14 +5535,14 @@ function marketTechnicals(C, H, L, V, price, rsi, sma50, sma200) {
   const ups = checks.filter((c) => c.up).length;
   if (checks.length >= 4) {
     const share = ups / checks.length;
-    t.checklist = { positive: ups, of: checks.length, bias: share >= 0.75 ? 'bullish' : share <= 0.25 ? 'bearish' : share >= 0.55 ? 'leaning bullish' : share <= 0.45 ? 'leaning bearish' : 'neutral',
+    t.checklist = { positive: ups, of: checks.length, bias: share >= 0.75 ? 'bullish' : share <= 0.25 ? 'bearish' : share >= 0.55 ? 'mildly bullish' : share <= 0.45 ? 'mildly bearish' : 'neutral',
       againstTheLean: checks.filter((c) => c.up !== (share >= 0.5)).map((c) => c.label) };
   }
   if (rsi != null) t.rsiReading = rsi >= 70 ? 'overbought: stretched, prone to a pause' : rsi <= 30 ? 'oversold: stretched down, prone to a bounce' : rsi >= 55 ? 'firm' : rsi <= 45 ? 'weak' : 'neutral';
   return t;
 }
 /* One listing's year of daily prices, read down to what an advisor uses. */
-async function marketQuote(symbol) {
+async function marketQuote(symbol, opts) {
   const json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=1y&interval=1d', marketTtl(60 * 1000));
   const r = json && json.chart && json.chart.result && json.chart.result[0];
   if (!r || !r.meta) return null;
@@ -4299,7 +5584,22 @@ async function marketQuote(symbol) {
     closes: bars.slice(-60).map((b, i, a) => [istDay(b.t), marketRound(i === a.length - 1 && istDay(b.t) === istDay(time) ? price : b.c)]),
     // The whole year, for the large chart a click on the card opens. Not sent to the model.
     history: history,
+    // Research only: the year's daily open / high / low / close / volume, for pivots, ATR and swing levels.
+    ...(opts && opts.ohlc ? { ohlc: (r.timestamp || []).map((t, i) => [istDay(t * 1000), marketRound((q.open || [])[i]), marketRound((q.high || [])[i]),
+      marketRound((q.low || [])[i]), marketRound((q.close || [])[i]), (q.volume || [])[i] || 0]).filter((b) => [1, 2, 3, 4].every((k) => b[k] != null && isFinite(b[k]))) } : {}),
   };
+}
+/* Research only: the last five sessions in 15-minute candles, for VWAP, intraday ATR and the day's range. Kept a
+   minute. [time ISO, open, high, low, close, volume]; an empty list when the feed has none (the engine then works
+   from daily candles and says so). */
+async function marketIntraday(symbol) {
+  const json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=5d&interval=15m', marketTtl(60 * 1000));
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!r) return { interval: '15m', bars: [] };
+  const q = ((r.indicators || {}).quote || [])[0] || {};
+  const bars = (r.timestamp || []).map((t, i) => [new Date(t * 1000).toISOString(), marketRound((q.open || [])[i]), marketRound((q.high || [])[i]),
+    marketRound((q.low || [])[i]), marketRound((q.close || [])[i]), (q.volume || [])[i] || 0]).filter((b) => [1, 2, 3, 4].every((k) => b[k] != null && isFinite(b[k])));
+  return { interval: '15m', range: '5d', bars: bars.slice(-400) };
 }
 const MARKET_SYMBOL_RE = /^[\^A-Za-z0-9.&_-]{1,30}$/;
 // GET /api/market/quote?q=<company, index or symbol>, or ?symbol=<the feed's own symbol> to refresh one listing without searching
@@ -4489,6 +5789,116 @@ async function marketSnapshot(force) {
   marketSnapCache = { at: Date.now(), value };
   return value;
 }
+/* =====================================================================
+   MARKET DATA BOARD (08-12-2026)
+
+   Asked: market data like the Market Intelligence page in the screenshot —
+   Indian indices, global markets, gold and commodities, currency and yields —
+   "the difference is that commodities and currency is separated". So the
+   board has five sections: Indian Indices, Global Markets, Commodities,
+   Currency, Bond Yields. Each card: last price, the day's change, a line of
+   the latest session, and how fresh the price is — "live" (under 2 minutes
+   old), "delayed N min" (under 30), otherwise "last price · <when>" (the
+   market is shut). Read from the built-in feed (Yahoo Finance, free,
+   unofficial, may be delayed), named on the page; one minute's cache.
+   ===================================================================== */
+const MARKET_BOARD = [
+  { id: 'indian', title: 'Indian Indices', items: [
+    ['^NSEI', 'NIFTY 50'], ['^BSESN', 'SENSEX'], ['^NSEBANK', 'NIFTY Bank'], ['^CNXIT', 'NIFTY IT'], ['^INDIAVIX', 'India VIX']] },
+  { id: 'global', title: 'Global Markets', items: [
+    ['^GSPC', 'S&P 500'], ['^IXIC', 'Nasdaq'], ['^DJI', 'Dow Jones'], ['^FTSE', 'FTSE 100'], ['^N225', 'Nikkei 225'], ['^HSI', 'Hang Seng']] },
+  { id: 'commodities', title: 'Commodities', items: [
+    ['GOLDBEES.NS', 'Gold (Nippon Gold ETF, ₹)'], ['GC=F', 'Gold (USD/oz)'], ['SI=F', 'Silver (USD/oz)'], ['CL=F', 'Crude oil (USD/bbl)'], ['NG=F', 'Natural gas (USD/MMBtu)'], ['HG=F', 'Copper (USD/lb)']] },
+  { id: 'currency', title: 'Currency', items: [
+    ['INR=X', 'USD / INR'], ['EURINR=X', 'EUR / INR'], ['GBPINR=X', 'GBP / INR'], ['JPYINR=X', 'JPY / INR'], ['DX-Y.NYB', 'US Dollar Index']] },
+  { id: 'yields', title: 'Bond Yields', items: [['^TNX', 'US 10-year yield'], ['^FVX', 'US 5-year yield']] },
+];
+async function marketBoardItem(symbol, label) {
+  const base = { symbol, label };
+  try {
+    let json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=1d&interval=5m', marketTtl(60 * 1000));
+    let r = json && json.chart && json.chart.result && json.chart.result[0];
+    const pts = (x) => { const q = (((x || {}).indicators || {}).quote || [])[0] || {};
+      return (x && x.timestamp || []).map((t, i) => [t * 1000, (q.close || [])[i]]).filter((p) => p[1] != null && isFinite(p[1])); };
+    if (!r || pts(r).length < 2) {   // a quiet day: the last five days instead
+      json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=5d&interval=30m', marketTtl(60 * 1000));
+      r = (json && json.chart && json.chart.result && json.chart.result[0]) || r;
+    }
+    if (!r || !r.meta) return Object.assign(base, { error: 'No price from the feed.' });
+    const m = r.meta, p = pts(r);
+    const price = m.regularMarketPrice != null ? m.regularMarketPrice : (p.length ? p[p.length - 1][1] : null);
+    if (price == null) return Object.assign(base, { error: 'No price from the feed.' });
+    const time = m.regularMarketTime ? m.regularMarketTime * 1000 : (p.length ? p[p.length - 1][0] : Date.now());
+    let prev = m.previousClose != null ? m.previousClose : (m.chartPreviousClose != null ? m.chartPreviousClose : null);
+    if (prev == null && p.length > 1) prev = p[p.length - 2][1];
+    const step = Math.max(1, Math.ceil(p.length / 48));
+    const spark = p.filter((x, i) => i % step === 0 || i === p.length - 1).map((x) => marketRound(x[1]));
+    const age = Math.max(0, Math.round((Date.now() - time) / 60000));
+    return Object.assign(base, { price: marketRound(price), prevClose: marketRound(prev), change: prev ? marketRound(price - prev) : null,
+      changePct: prev ? marketRound((price / prev - 1) * 100) : null, currency: m.currency || '', time: new Date(time).toISOString(),
+      freshness: age < 2 ? 'live' : age < 30 ? 'delayed' : 'last', delayMin: age, spark });
+  } catch (e) { return Object.assign(base, { error: 'The feed could not be read: ' + (e && e.message || e) }); }
+}
+/* GOLD, SILVER AND CRUDE IN RUPEES (09-12-2026, b2c_changes_09-12 §4). Asked for in ₹, from MCX. MCX prices
+   come only through a licensed feed (a broker's API such as Kite / Upstox / Angel, or a data vendor); the
+   built-in feed has none. So:
+   - when the Market Data connector is set up (Setup › Integrations & API › Connections › Market Data) with
+     symbols for Gold, Silver and Crude Oil, these three cards are that API's MCX prices, named as such;
+   - until then they are the international futures converted at the day's USD/INR — gold per 10 g, silver
+     per kg, crude per barrel — and every card says plainly that it is not the MCX price (MCX trades higher
+     by the import duty and taxes). */
+const TROY_OZ_G = 31.1034768;
+const MARKET_INR = [
+  { key: 'gold', cfg: 'symGold', label: 'Gold (₹ / 10 g)', from: 'GC=F', per: 10 / TROY_OZ_G, mcxUnit: '₹ / 10 g' },
+  { key: 'silver', cfg: 'symSilver', label: 'Silver (₹ / kg)', from: 'SI=F', per: 1000 / TROY_OZ_G, mcxUnit: '₹ / kg' },
+  { key: 'crude', cfg: 'symCrude', label: 'Crude oil (₹ / bbl)', from: 'CL=F', per: 1, mcxUnit: '₹ / bbl' },
+];
+async function marketInrItems(bySymbol) {
+  const c = connections.marketdata || {};
+  const cfg = c.config || {};
+  if (marketCustomOn(c) && MARKET_INR.some((m) => String(cfg[m.cfg] || '').trim())) {
+    const band = Math.max(0, Number(cfg.trendBand) || 0.25);
+    return Promise.all(MARKET_INR.map(async (m) => {
+      const inst = MARKET_INSTRUMENTS.find((i) => i.key === m.key);
+      const r = await marketCustomItem(inst, cfg, c.secrets || {}, band);
+      const unit = r.unit || m.mcxUnit;
+      return Object.assign({}, r, { symbol: r.symbol || m.key, label: m.label.replace(/\(.*\)/, '(MCX' + (unit ? ', ' + unit : '') + ')'),
+        note: 'MCX · ' + (cfg.provider || 'your market data API'), freshness: r.time ? undefined : 'last' });
+    }));
+  }
+  const fx = bySymbol['INR=X'];
+  return MARKET_INR.map((m) => {
+    const q = bySymbol[m.from];
+    const base = { symbol: m.from + '×INR', label: m.label };
+    if (!fx || fx.price == null) return Object.assign(base, { error: 'No USD/INR rate to convert with.' });
+    if (!q || q.price == null) return Object.assign(base, { error: (q && q.error) || 'No international price to convert.' });
+    const k = fx.price * m.per, conv = (v) => (v == null ? null : marketRound(v * k));
+    return Object.assign(base, { price: conv(q.price), prevClose: conv(q.prevClose), change: conv(q.change), changePct: q.changePct,
+      currency: 'INR', time: q.time, freshness: q.freshness, delayMin: q.delayMin, spark: (q.spark || []).map(conv),
+      note: '≈ international price × USD/INR — not the MCX price', approx: true });
+  });
+}
+let marketBoardCache = null;
+async function marketBoard(force) {
+  if (!force && marketBoardCache && Date.now() - marketBoardCache.at < marketTtl(60 * 1000)) return marketBoardCache.value;
+  const sections = await Promise.all(MARKET_BOARD.map(async (sec) => ({ id: sec.id, title: sec.title,
+    items: await Promise.all(sec.items.map(([sym, label]) => marketBoardItem(sym, label))) })));
+  try {
+    const bySymbol = {};
+    sections.forEach((sec) => sec.items.forEach((i) => { bySymbol[i.symbol] = i; }));
+    const com = sections.find((sec) => sec.id === 'commodities');
+    if (com) com.items = (await marketInrItems(bySymbol)).concat(com.items);
+  } catch (e) { console.error('market INR commodities', e && e.message); }
+  const value = { ok: true, source: MARKET_BUILTIN_SOURCE, fetchedAt: new Date().toISOString(), sections };
+  marketBoardCache = { at: Date.now(), value };
+  return value;
+}
+// GET /api/market/board[?refresh=1] — anybody signed in.
+app.get('/api/market/board', checkApiKey, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try { res.json(await marketBoard(req.query.refresh === '1')); }
+  catch (e) { res.json({ ok: false, message: 'The market data could not be read: ' + (e && e.message || e) }); }
+});
 // GET /api/market/snapshot[?refresh=1] — anybody signed in.
 app.get('/api/market/snapshot', checkApiKey, async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -4540,9 +5950,22 @@ function mailLogAdd(row) {
 function internalAddresses() {
   const set = new Set();
   const add = (a) => { if (a && ADDRESS_RE.test(String(a).trim())) set.add(String(a).trim().toLowerCase()); };
-  storeList('team').forEach((m) => { if (m && !m.deletedAt) ['email', 'officialEmail', 'personalEmail', 'workEmail'].forEach((k) => add(m[k])); });
+  storeRows('team').forEach((m) => { if (m && !m.deletedAt) ['email', 'officialEmail', 'personalEmail', 'workEmail'].forEach((k) => add(m[k])); });
   try { listUsers.all().forEach((u) => { if (u.active !== 0) add(u.email); }); } catch (e) { /* no accounts table */ }
   ['email', 'emailInternal'].forEach((id) => { const c = (connections[id] || {}).config || {}; add(c.fromEmail || c.username); });
+  return set;
+}
+/* Every address on a client's or a lead's record. A letter to one of these is client-facing, even when the
+   same address is also on a team member (somebody testing with their own address, an employee who is also a
+   client): routed by the address alone it went by the Internal channel, and so reached the client while the
+   External channel was switched off (fixed 09-12-2026). Only a letter the server itself names "internal" —
+   a sign-in code, a password link, a notice to a team member — may go internally to such an address. */
+function clientAddresses() {
+  const set = new Set();
+  const add = (a) => { if (a && ADDRESS_RE.test(String(a).trim())) set.add(String(a).trim().toLowerCase()); };
+  ['clients', 'leads'].forEach((k) => storeList(k).forEach((r) => {
+    if (r && !r.deletedAt) ['email', 'contactEmail', 'alternateEmail', 'secondaryEmail'].forEach((f) => add(r[f]));
+  }));
   return set;
 }
 function mailChannelSetUp(id) { const c = connections[id]; return !!(c && c.config && c.config.host); }
@@ -4553,13 +5976,16 @@ function mailRoute(to, cc, asked) {
   const want = asked === 'internal' || asked === 'external' ? asked : '';
   if (want === 'internal' && outside.length)
     return { error: 'This is an internal message, and ' + outside[0] + ' is not one of the firm\'s people. Internal mail goes only to the firm\'s own addresses.' };
-  const channel = want || (outside.length ? 'external' : 'internal');
+  const clients = want ? null : clientAddresses();
+  const clientFacing = clients ? to.concat(cc).some((a) => clients.has(a.toLowerCase())) : false;
+  const channel = want || (outside.length || clientFacing ? 'external' : 'internal');
   if (channel === 'internal' && !mailChannelSetUp('emailInternal'))
     return { channel, id: 'email', single: true };          // not set up yet: the one connector the firm has
   return { channel, id: channel === 'internal' ? 'emailInternal' : 'email', single: false };
 }
 const MAIL_CHANNEL_NAME = { internal: 'Internal', external: 'External' };
-function sendMail(body, allowed, done) {
+/* extra (server letters only, never from a request): { textAlt, inline } — see buildMessage. */
+function sendMail(body, allowed, done, extra) {
   const to = cleanAddresses(body.to), cc = cleanAddresses(body.cc);
   if (!to.length) return done(400, { ok: false, message: 'No recipient.' });
   const bad = to.concat(cc).find(a => !ADDRESS_RE.test(a));
@@ -4611,6 +6037,7 @@ function sendMail(body, allowed, done) {
     body: body.body || '',
     html: !!body.html,
     attachments,
+    textAlt: extra && extra.textAlt, inline: extra && extra.inline,
   });
   smtpSession({
     host: config.host,
@@ -5160,7 +6587,28 @@ function aiPrivacyHeaders(id) {
 }
 /* Tests only: point the public providers at a local stand-in. Never set on a server. */
 const AI_TEST_BASE = String(process.env.CRM_AI_PROVIDER_TEST_BASE || '').replace(/\/+$/, '');
-function aiProviderCall({ id, kind, config, secrets, system, messages, maxTokens, temperature, timeoutMs, model: modelOverride }, cb) {
+/* Client PII never reaches an AI provider, whatever path built the prompt — the
+   records sent with a question, the chat history (which holds answers such as the
+   Personal & KYC profile card), a planner or report round. PAN and Aadhaar keep
+   their last 4, an email its first letter and domain, a mobile number its last 4.
+   Mobile and Aadhaar are masked only where a label says what they are, so an
+   amount is never taken for a phone number. */
+function aiScrubPii(text) {
+  if (typeof text !== 'string' || !text) return text;
+  return text
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, (m) => '******' + m.slice(-4))
+    .replace(/\b([A-Za-z0-9])[A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b/g, '$1***@$2')
+    .replace(/((?:mobile|phone|whats\s?app|contact|cell|mob)[^:\n"]{0,24}(?:\\?")?\s*[:=]\s*(?:\*\*)?\s*(?:\\?")?\s*)(?:\+?91[\s-]?)?[6-9]\d{5}(\d{4})(?!\d)/gi, '$1******$2')
+    .replace(/(aadha+r[^:\n"]{0,24}(?:\\?")?\s*[:=]\s*(?:\*\*)?\s*(?:\\?")?\s*)\d{4}[\s-]?\d{4}[\s-]?(\d{4})(?!\d)/gi, '$1********$2');
+}
+function aiProviderCall(params, cb) {
+  const scrubbed = Object.assign({}, params, {
+    system: aiScrubPii(params.system),
+    messages: (params.messages || []).map((m) => (m && typeof m.content === 'string' ? Object.assign({}, m, { content: aiScrubPii(m.content) }) : m)),
+  });
+  return aiProviderCallRaw(scrubbed, cb);
+}
+function aiProviderCallRaw({ id, kind, config, secrets, system, messages, maxTokens, temperature, timeoutMs, model: modelOverride }, cb) {
   const cap = Math.min(Number(maxTokens) || 1500, 4000);
   const temp = temperature === undefined ? 0.2 : Math.max(0, Math.min(1, Number(temperature) || 0));
   const fam = aiFamily(id);
@@ -5338,6 +6786,573 @@ function aiAumForFallback(req, question) {
       source: 'Dashboard Live AUM logic (platform reports first, otherwise completed BOSS transactions with redemptions deducted).' };
   } catch (e) { return null; }
 }
+
+/* =====================================================================
+   RIA AI'S PYTHON ENGINE (28-11-2026)
+
+   A separate Python service (ria_engine/, python3 -m ria_engine.server) on
+   127.0.0.1:RIA_ENGINE_PORT does RIA AI's own analysis — a client's
+   portfolio with Hold / Reduce / Switch / Review, model portfolios from the
+   fund basket, rebalancing plans, the book report — and keeps its own SQLite
+   database of what it built and said (ria-engine.sqlite beside data.json).
+
+   The browser never talks to it. It asks /api/ria/engine/*, signed in; this
+   server works out which clients that person may see (the same scope as the
+   Dashboard's Live AUM: own / team / branch / firm), passes only those clients
+   and their holdings, SIPs and transactions, and relays the answer. The
+   engine never opens data.json. When the engine is not running (not
+   installed yet, restarting), these routes say so with 503 and RIA AI keeps
+   answering the way it always has.
+
+   RIA_ENGINE_URL (default http://127.0.0.1:8765) and RIA_ENGINE_TOKEN (shared
+   with the engine; put it in the server's env file, never in git).
+   ===================================================================== */
+const RIA_ENGINE_URL = process.env.RIA_ENGINE_URL || 'http://127.0.0.1:' + (process.env.RIA_ENGINE_PORT || 8765);
+const RIA_ENGINE_TOKEN = process.env.RIA_ENGINE_TOKEN || '';
+const RIA_ENGINE_DEFAULT_STORES = ['clients', 'platformHoldings', 'platformSips', 'transactions', 'schemes', 'amcs', 'config', 'clientGoals'];
+let riaEngineStoreKeys = null;
+function riaEngineCall(method, pathname, body, timeoutMs) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(pathname, RIA_ENGINE_URL); } catch (e) { return resolve({ status: 503, body: { error: 'engine address is not valid' } }); }
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method,
+      headers: Object.assign({ 'X-Ria-Engine-Token': RIA_ENGINE_TOKEN }, data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) }, (r) => {
+      const chunks = [];
+      r.on('data', (c) => chunks.push(c));
+      r.on('end', () => {
+        let j = null;
+        try { j = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { j = { error: 'the engine answered with something that is not JSON' }; }
+        resolve({ status: r.statusCode, body: j });
+      });
+    });
+    req.setTimeout(timeoutMs || 60000, () => req.destroy(new Error('timeout')));
+    req.on('error', () => resolve({ status: 503, body: { error: 'RIA AI\'s Python engine is not running.' } }));
+    if (data) req.write(data);
+    req.end();
+  });
+}
+async function riaEngineKeys() {
+  if (riaEngineStoreKeys) return riaEngineStoreKeys;
+  const h = await riaEngineCall('GET', '/health', null, 5000);
+  if (h.status === 200 && h.body && Array.isArray(h.body.stores)) riaEngineStoreKeys = h.body.stores;
+  return riaEngineStoreKeys || RIA_ENGINE_DEFAULT_STORES;
+}
+/* The person's clients (aumScopeFor; an account whose scope is the whole firm sees the whole firm here, as it does in the CRM). */
+function riaEngineScope(user) {
+  const s = aumStores();
+  const sc = aumScopeFor(user, s);
+  if (!sc.refuse) return sc;
+  if (sc.refuse === 'firm_wide_admin_only') return { kind: 'firm', label: 'Firm-wide', clients: s.clients.filter(c => c && !c.deletedAt) };
+  return sc;
+}
+/* Only what the person may see: their clients, and the rows of every other store that point at one of them. */
+function riaEngineStores(keys, clients) {
+  const ids = new Set(clients.map(c => c.id));
+  const out = { clients };
+  const clientOf = (r) => (r && (r.clientId || (r._c && r._c.clientId) || r.client_id)) || null;
+  const want = keys.filter(k => k !== 'clients');
+  const expand = [];
+  /* a multi-asset upload keeps its scheme rows under assetRows.<upload id>; its rows name no client id (the engine
+     matches them to a client by PAN, as the page does), so they go as they are and only the person's clients are read from them */
+  if (want.includes('assetUploads') && !want.some(k => k.startsWith('assetRows'))) want.push('assetRows.*');
+  want.forEach(k => { if (k.endsWith('*')) Object.keys(store).filter(x => x.startsWith(k.slice(0, -1))).forEach(x => expand.push(x)); else expand.push(k); });
+  expand.forEach(k => {
+    if (store[k] === undefined) return;
+    let v; try { v = JSON.parse(store[k]); } catch (e) { return; }
+    if (Array.isArray(v)) v = v.filter(r => { const c = clientOf(r); return !c || ids.has(c); });
+    /* staff records: only who they are and their branch — never salary, ID or bank fields */
+    if (k === 'team' && Array.isArray(v)) v = v.map(t => ({ id: t && t.id, name: t && (t.name || t.fullName || ''), branch: t && (t.branch || '') }));
+    out[k] = v;
+  });
+  return out;
+}
+function riaEngineRoute(pathname, opts) {
+  opts = opts || {};
+  return async (req, res) => {
+    const user = signedInUser(req);
+    if (!user) return res.status(401).json({ error: 'not signed in' });
+    const scope = riaEngineScope(user);
+    if (scope.refuse) return res.status(403).json({ error: scope.message });
+    const body = Object.assign({}, req.body || {}, { user: { id: user.id, name: user.name || '', email: user.email || '', role: user.role || '' }, scope: scope.label });
+    delete body.stores;
+    if (opts.needsData !== false) body.stores = riaEngineStores(await riaEngineKeys(), scope.clients);
+    if (opts.clientIds) body.client_ids = scope.clients.map(c => c.id);
+    const r = await riaEngineCall('POST', pathname, body, opts.timeout);
+    res.set('Cache-Control', 'no-store').status(r.status).json(r.body);
+  };
+}
+app.get('/api/ria/engine/health', checkApiKey, async (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  const r = await riaEngineCall('GET', '/health', null, 4000);
+  /* not running is an answer, not an error: 200 {ok:false}, so a page that asks does not log a failure */
+  if (r.status !== 200) return res.set('Cache-Control', 'no-store').json({ ok: false, error: (r.body && r.body.error) || 'engine not running' });
+  res.set('Cache-Control', 'no-store').json({ ok: true, version: r.body.version, quartiles: r.body.quartiles, basket: r.body.basket });
+});
+app.post('/api/ria/engine/client/analyze', checkApiKey, riaEngineRoute('/client/analyze'));
+app.post('/api/ria/engine/portfolio/build', checkApiKey, riaEngineRoute('/portfolio/build'));
+app.post('/api/ria/engine/portfolio/rebalance', checkApiKey, riaEngineRoute('/portfolio/rebalance'));
+app.post('/api/ria/engine/book/report', checkApiKey, riaEngineRoute('/book/report', { timeout: 120000 }));
+/* a family's 14-section financial plan: the engine checks every client_id against the person's own clients (404 otherwise) */
+app.post('/api/ria/engine/financial-plan', checkApiKey, riaEngineRoute('/financial-plan', { timeout: 120000 }));
+/* RIA AI RESEARCH (01-12-2026): a stock deep-dive, a comparison, a screener — answered by the engine from the
+   firm's Trendlyne export, the quartile sheet and live quotes. The engine says which quotes it needs; this server
+   fetches them with the same quote code as /api/market/quote (Yahoo Finance, cached) and asks again. Only stock
+   symbols and stock / fund names ever go to the feed — never a client's name, PAN, mobile, e-mail or account; a
+   name that matches one of the person's clients is not searched. CRM records go only when a client is in focus. */
+const RIA_RES_QUOTE_KEYS = ['symbol', 'name', 'exchange', 'price', 'time', 'prevClose', 'change', 'changePct', 'dayHigh', 'dayLow', 'high52', 'low52', 'fromHigh52Pct',
+  'returnsPct', 'technical', 'rsi14', 'sma20', 'sma50', 'sma200', 'trend'];
+/* Phase 2 / 3 feeds. mfapi.in: a fund's NAV history (by its AMFI code), kept 12 hours. NSE: the day's FII / DII cash
+   flows, kept 3 hours (NSE publishes them once a day after the close). Each falls back to "not available" on its own;
+   the engine keeps the last good answer and labels it. The URLs move for the tests (CRM_MFAPI_URL, CRM_NSE_FIIDII_URL). */
+const MFAPI_URL = String(process.env.CRM_MFAPI_URL || 'https://api.mfapi.in').replace(/\/+$/, '');
+const NSE_FIIDII_URL = process.env.CRM_NSE_FIIDII_URL || 'https://www.nseindia.com/api/fiidiiTradeReact';
+const NSE_HOSTS = /^(www\.)?nseindia\.(com|in)$|^127\.0\.0\.1$|^localhost$/;
+const mfHistCache = new Map();
+let fiiDiiCache = null;
+const mfDateMs = (d) => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(d || '')); return m ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : NaN; };
+/* the whole history (newest first, as mfapi.in gives it) and the scheme's meta; kept 12 hours */
+async function mfHistoryFull(code) {
+  const hit = mfHistCache.get(code);
+  if (hit && Date.now() - hit.at < 12 * 3600 * 1000) return hit;
+  const r = await fetch(MFAPI_URL + '/mf/' + encodeURIComponent(code), { headers: { 'User-Agent': 'Finowise-CRM/1.0', Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('mfapi.in answered ' + r.status);
+  const j = await r.json();
+  const all = (Array.isArray(j && j.data) ? j.data : []).filter(x => x && isFinite(mfDateMs(x.date)) && isFinite(parseFloat(x.nav))).map(x => [x.date, x.nav]);
+  if (!all.length) throw new Error('mfapi.in had no NAV history for scheme ' + code);
+  const m = j && j.meta && typeof j.meta === 'object' ? j.meta : {};
+  const v = { at: Date.now(), all, meta: { fundHouse: String(m.fund_house || '').slice(0, 120), type: String(m.scheme_type || '').slice(0, 80), category: String(m.scheme_category || '').slice(0, 120) } };
+  mfHistCache.set(code, v);
+  return v;
+}
+async function mfHistory(code) {
+  const cut = Date.now() - 6 * 366 * 864e5;
+  const v = (await mfHistoryFull(code)).all.filter(x => mfDateMs(x[0]) >= cut);
+  if (!v.length) throw new Error('mfapi.in had no NAV history for scheme ' + code);
+  return v;
+}
+/* VALUE MATRIX AUTO-FILL (04-12-2026). What BOSS can source itself for a scheme, so the monthly workbook need not
+   carry it: the AMFI code, fund house and SEBI category (AMFI's NAV file), and trailing / calendar-year returns worked
+   out from the NAV history (mfapi.in). Up to a year the return is absolute, beyond it a CAGR; a period the history does
+   not reach is left out, never estimated. Benchmark, category average and rank are not in these feeds. Scheme names and
+   ISINs only go out — nothing about a client. */
+function vmSplitCat(c) {
+  const m = /^\s*([A-Za-z ]+?)\s+Schemes?\s*-\s*(.+?)\s*$/i.exec(String(c || ''));
+  if (!m) return { type: '', category: String(c || '').trim().slice(0, 80) };
+  const type = m[1].trim().replace(/\b\w/g, (x) => x.toUpperCase());
+  return { type: /^(Equity|Debt|Hybrid)$/i.test(type) ? type : type.replace(/ Oriented$/i, ''), category: m[2].replace(/\s+Fund$/i, '').trim().slice(0, 80) };
+}
+function vmReturns(all) {
+  const D = 864e5, pts = all.map((x) => [mfDateMs(x[0]), parseFloat(x[1])]).filter((p) => isFinite(p[0]) && p[1] > 0).sort((a, b) => a[0] - b[0]);
+  if (pts.length < 2) return null;
+  const first = pts[0], last = pts[pts.length - 1];
+  /* the last NAV on or before a day — only when the history reaches back to it (within 10 days) */
+  const at = (ms) => {
+    if (ms < first[0] - 10 * D) return null;
+    let lo = 0, hi = pts.length - 1, k = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (pts[mid][0] <= ms) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+    return k < 0 ? (first[0] - ms <= 10 * D ? first : null) : (ms - pts[k][0] <= 10 * D ? pts[k] : null);
+  };
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const ago = (months) => { const d = new Date(last[0]); d.setUTCMonth(d.getUTCMonth() - months); return d.getTime(); };
+  const out = {};
+  [['1M', 1], ['3M', 3], ['6M', 6], ['1Y', 12], ['3Y', 36], ['5Y', 60], ['7Y', 84], ['10Y', 120], ['15Y', 180]].forEach(([k, mo]) => {
+    const p = at(ago(mo)); if (!p) return;
+    const ratio = last[1] / p[1];
+    out[k] = r2(mo <= 12 ? (ratio - 1) * 100 : (Math.pow(ratio, 12 / mo) - 1) * 100);
+  });
+  const yrs = (last[0] - first[0]) / (365.25 * D);
+  if (yrs > 0.05) out['Since Inception'] = r2(yrs >= 1 ? (Math.pow(last[1] / first[1], 1 / yrs) - 1) * 100 : (last[1] / first[1] - 1) * 100);
+  const ly = new Date(last[0]).getUTCFullYear();
+  const ye = (y) => at(Date.UTC(y, 11, 31));
+  const p0 = ye(ly - 1); if (p0 && p0 !== last) out.CYTD = r2((last[1] / p0[1] - 1) * 100);
+  for (let y = ly - 1; y >= ly - 10; y--) { const a = ye(y - 1), b = ye(y); if (a && b && b[0] > a[0]) out['CY' + y] = r2((b[1] / a[1] - 1) * 100); }
+  return { v: out, asOf: new Date(last[0]).toISOString().slice(0, 10), from: new Date(first[0]).toISOString().slice(0, 10) };
+}
+app.post('/api/ria/value-matrix/auto', checkApiKey, async (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  const items = (Array.isArray((req.body || {}).items) ? req.body.items : []).slice(0, 60)
+    .map((q) => ({ name: macroTxt(q && q.name, 140), isin: vmIsin(q && q.isin) })).filter((q) => q.name || q.isin);
+  let list;
+  try { list = await navList(); } catch (e) {
+    return res.set('Cache-Control', 'no-store').json({ ok: false, message: e && e.name === 'TimeoutError' ? 'AMFI did not answer in time' : 'the AMFI NAV list could not be read' });
+  }
+  const results = await riaPool(items, 4, async (q) => {
+    const hit = navMatch(list, q);
+    if (!hit) return { name: q.name, isin: q.isin, missing: true };
+    const o = Object.assign({ name: q.name, isin: q.isin, code: hit.code, scheme: hit.name, amc: hit.amc || '' }, vmSplitCat(hit.cat), { nav: hit.nav, navDate: hit.date });
+    try {
+      const h = await mfHistoryFull(hit.code);
+      const r = vmReturns(h.all);
+      if (r) { o.returns = r.v; o.asOf = r.asOf; o.historyFrom = r.from; }
+      if (!o.amc && h.meta.fundHouse) o.amc = h.meta.fundHouse;
+      if (!o.category && h.meta.category) Object.assign(o, vmSplitCat(h.meta.category));
+    } catch (e) { o.returnsError = 'NAV history could not be read (' + String(e && e.message || 'mfapi.in').slice(0, 80) + ')'; }
+    return o;
+  });
+  res.set('Cache-Control', 'no-store').json({ ok: true, source: 'AMFI NAVAll · mfapi.in', fetchedAt: list.fetchedAt, results });
+});
+/* VALUE MATRIX PEER QUARTILES (07-12-2026). A scheme's 1Y / 3Y / 5Y quartile within its SEBI category, worked out by
+   BOSS where the firm's workbook does not give one: the peers are every scheme AMFI's NAV file lists under the same
+   category heading, in the same plan (regular or direct) and the growth option; each one's trailing return comes from
+   its NAV history (mfapi.in, the same point-to-point / CAGR as the report's returns); ranked best first, Q1 the top
+   quarter … Q4 the bottom. A horizon with fewer than VM_Q_MIN peers that reach back that far is left out. Only each
+   peer's three returns are kept (in memory and in vm-peer-returns.json beside the data, 24 hours), never the history.
+   The first ask for a category reads its peers' histories; that is given VM_Q_BUDGET ms, and what is still being read
+   is answered as pending and carries on in the background, so the next ask finds it. Scheme names / ISINs only come
+   in — nothing about a client. */
+const VM_Q_TTL = 24 * 3600 * 1000, VM_Q_MIN = 8, VM_Q_MAX_PEERS = 250;
+const VM_Q_BUDGET = Number(process.env.CRM_VM_Q_BUDGET_MS || 25000);
+const VM_Q_FILE = path.join(path.dirname(DB_FILE), 'vm-peer-returns.json');
+const vmPeerRet = new Map(), vmPeerBusy = new Map();
+try { const j = JSON.parse(fs.readFileSync(VM_Q_FILE, 'utf8')); Object.entries(j || {}).forEach(([k, v]) => { if (v && Date.now() - v.at < VM_Q_TTL) vmPeerRet.set(k, v); }); } catch (e) { /* none yet */ }
+let vmPeerSaveT = null;
+function vmPeerSave() {
+  if (vmPeerSaveT) return;
+  vmPeerSaveT = setTimeout(() => { vmPeerSaveT = null;
+    const o = {}; vmPeerRet.forEach((v, k) => { if (Date.now() - v.at < VM_Q_TTL) o[k] = v; });
+    fs.writeFile(VM_Q_FILE, JSON.stringify(o), () => {}); }, 2000);
+  if (vmPeerSaveT.unref) vmPeerSaveT.unref();
+}
+function vmPeerReturns(code) {
+  const hit = vmPeerRet.get(code);
+  if (hit && Date.now() - hit.at < VM_Q_TTL) return Promise.resolve(hit);
+  if (vmPeerBusy.has(code)) return vmPeerBusy.get(code);
+  const p = (async () => {
+    let v;
+    try {
+      const h = mfHistCache.get(code);
+      let all = h && Date.now() - h.at < 12 * 3600 * 1000 ? h.all : null;
+      if (!all) {
+        const r = await fetch(MFAPI_URL + '/mf/' + encodeURIComponent(code), { headers: { 'User-Agent': 'Finowise-CRM/1.0', Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+        if (!r.ok) throw new Error('mfapi.in answered ' + r.status);
+        const j = await r.json();
+        all = (Array.isArray(j && j.data) ? j.data : []).filter((x) => x && isFinite(mfDateMs(x.date)) && isFinite(parseFloat(x.nav))).map((x) => [x.date, x.nav]);
+      }
+      const rr = vmReturns(all || []);
+      v = { at: Date.now(), r: rr ? { '1Y': rr.v['1Y'], '3Y': rr.v['3Y'], '5Y': rr.v['5Y'] } : {}, asOf: rr ? rr.asOf : null };
+    } catch (e) {
+      v = { at: Date.now() - VM_Q_TTL + 30 * 60000, r: {}, err: String(e && e.message || e).slice(0, 80) };   // a failed read is tried again after 30 minutes
+    }
+    vmPeerRet.set(code, v); vmPeerSave();
+    return v;
+  })();
+  vmPeerBusy.set(code, p);
+  p.finally(() => vmPeerBusy.delete(code));
+  return p;
+}
+/* the peers of an AMFI row: same category heading, same plan, growth option, one row per code */
+function vmPeersOf(list, hit) {
+  const seen = new Set();
+  return list.rows.filter((r) => r.cat === hit.cat && r.direct === hit.direct && (r.growth || r.code === hit.code) && !seen.has(r.code) && seen.add(r.code));
+}
+/* rank best first; ties share the better rank; Q = the quarter the rank falls in */
+function vmQuartile(mine, others) {
+  if (mine == null || !isFinite(mine) || others.length < VM_Q_MIN) return null;
+  const rank = 1 + others.filter((x) => x > mine).length, of = others.length;
+  return { q: 'Q' + Math.min(4, Math.floor((rank - 1) * 4 / of) + 1), rank, of };
+}
+app.post('/api/ria/value-matrix/quartiles', checkApiKey, async (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  const items = (Array.isArray((req.body || {}).items) ? req.body.items : []).slice(0, 60)
+    .map((q) => ({ name: macroTxt(q && q.name, 140), isin: vmIsin(q && q.isin) })).filter((q) => q.name || q.isin);
+  let list;
+  try { list = await navList(); } catch (e) {
+    return res.set('Cache-Control', 'no-store').json({ ok: false, message: e && e.name === 'TimeoutError' ? 'AMFI did not answer in time' : 'the AMFI NAV list could not be read' });
+  }
+  const plan = items.map((q) => {
+    const hit = navMatch(list, q);
+    if (!hit) return { q, missing: true };
+    const peers = vmPeersOf(list, hit);
+    return { q, hit, peers, tooMany: peers.length > VM_Q_MAX_PEERS };
+  });
+  const codes = [...new Set(plan.filter((x) => x.hit && !x.tooMany).flatMap((x) => x.peers.map((r) => r.code)))];
+  const work = riaPool(codes, 6, (c) => vmPeerReturns(c));
+  let timer;
+  await Promise.race([work, new Promise((z) => { timer = setTimeout(z, VM_Q_BUDGET); })]);
+  clearTimeout(timer);
+  const ready = (c) => { const v = vmPeerRet.get(c); return v && Date.now() - v.at < VM_Q_TTL ? v : null; };
+  const results = plan.map((x) => {
+    if (x.missing) return { name: x.q.name, isin: x.q.isin, missing: true };
+    const o = { name: x.q.name, isin: x.q.isin, code: x.hit.code, scheme: x.hit.name, category: vmSplitCat(x.hit.cat).category, plan: x.hit.direct ? 'Direct' : 'Regular', peers: x.peers.length };
+    if (x.tooMany) { o.error = 'the category has more than ' + VM_Q_MAX_PEERS + ' schemes'; return o; }
+    const pending = x.peers.filter((r) => !ready(r.code)).length;
+    if (pending) o.pending = pending;
+    const mine = ready(x.hit.code);
+    o.quartiles = {};
+    ['1Y', '3Y', '5Y'].forEach((h) => {
+      const others = x.peers.filter((r) => r.code !== x.hit.code).map((r) => ready(r.code)).filter((v) => v && v.r[h] != null).map((v) => v.r[h]);
+      const my = mine && mine.r[h] != null ? mine.r[h] : null;
+      const qq = pending || my == null ? null : vmQuartile(my, others.concat([my]));
+      if (qq) o.quartiles[h] = Object.assign(qq, { ret: my });
+    });
+    o.asOf = mine && mine.asOf || null;
+    return o;
+  });
+  res.set('Cache-Control', 'no-store').json({ ok: true, source: 'Computed from AMFI NAV history (mfapi.in), ranked within the SEBI category (same plan, growth option)', fetchedAt: list.fetchedAt, minPeers: VM_Q_MIN, results });
+});
+/* VALUE MATRIX PERFORMANCE (05-12-2026): the Client Review's "Portfolio Returns" back-test and "Key Ratios", worked out
+   from AMFI NAV history and the Nifty 500 index (vm-perf.js). In: scheme names / ISINs with today's percentage weights —
+   never a rupee value or anything about the client. The risk-free rate is the firm's (Framework sheet) when the page
+   sends one, else the RBI policy repo rate read live, else Sharpe / Sortino / Treynor are left out. */
+const { vmPerformance } = require('./vm-perf');
+const VM_BENCH = { symbol: '^CRSLDX', label: 'Nifty 500 (price index)', source: MARKET_SOURCE + ' · monthly close' };
+app.post('/api/ria/value-matrix/perf', checkApiKey, async (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  const body = req.body || {};
+  const items = (Array.isArray(body.items) ? body.items : []).slice(0, 60)
+    .map((q) => ({ name: macroTxt(q && q.name, 140), isin: vmIsin(q && q.isin), weight: Math.max(0, Math.min(100, Number(q && q.weight) || 0)) })).filter((q) => (q.name || q.isin) && q.weight > 0);
+  if (!items.length) return res.status(400).json({ error: 'no scheme with a weight' });
+  let list;
+  try { list = await navList(); } catch (e) {
+    return res.set('Cache-Control', 'no-store').json({ ok: false, message: e && e.name === 'TimeoutError' ? 'AMFI did not answer in time' : 'the AMFI NAV list could not be read' });
+  }
+  const got = await riaPool(items, 4, async (q) => {
+    const hit = navMatch(list, q);
+    if (!hit) return { q, error: 'not found in AMFI’s NAV list' };
+    try { const h = await mfHistoryFull(hit.code); return { q, code: hit.code, nav: h.all.map((x) => [mfDateMs(x[0]), parseFloat(x[1])]) }; }
+    catch (e) { return { q, code: hit.code, error: 'NAV history could not be read' }; }
+  });
+  let bench = [], benchError = '';
+  try { bench = (await marketSeries(VM_BENCH.symbol)).map((p) => [Date.parse(p[0] + 'T00:00:00Z'), p[1]]).filter((p) => isFinite(p[0])); if (!bench.length) benchError = 'no history'; }
+  catch (e) { benchError = String(e && e.message || 'did not answer').slice(0, 80); }
+  let rf = Number(body.rf), rfSource = 'Framework sheet (Risk-free rate %)';
+  if (!(body.rf !== '' && body.rf != null && isFinite(rf) && rf >= 0 && rf < 20)) {
+    rf = null; rfSource = '';
+    try { const r = await rbiRepoRate(); rf = r.value.repo; rfSource = 'RBI policy repo rate (live, ' + r.value.date + ')'; } catch (e) { rfSource = 'not available (no Risk-free rate % in the Framework sheet and RBI could not be read)'; }
+  }
+  const ok = got.filter((g) => g.nav && g.nav.length);
+  const p = vmPerformance(ok.map((g) => ({ weight: g.q.weight, nav: g.nav })), bench, rf);
+  const byKey = new Map(ok.map((g, i) => [g, p.schemes[i]]));
+  res.set('Cache-Control', 'no-store').json({
+    ok: true, source: 'AMFI NAV history (mfapi.in) · ' + VM_BENCH.label + ', ' + VM_BENCH.source,
+    bench: Object.assign({ label: VM_BENCH.label, source: VM_BENCH.source }, benchError ? { error: benchError } : {}, p.bench || {}),
+    rf: { value: rf, source: rfSource }, ratioWindow: p.ratioWindow || null, portfolio: p.portfolio,
+    schemes: got.map((g) => ({ name: g.q.name, isin: g.q.isin, weight: g.q.weight, code: g.code || '', error: g.error || '', ratios: byKey.get(g) || null })),
+  });
+});
+async function riaFund(names) {
+  const list = await navList();
+  let hit = null;
+  for (const n of (Array.isArray(names) ? names : []).slice(0, 2)) { hit = navMatch(list, { name: String(n || '').slice(0, 120) }); if (hit) break; }
+  if (!hit) return { error: 'not found in AMFI’s NAV list' };
+  const out = { nav: { code: hit.code, scheme: hit.name, nav: hit.nav, date: hit.date }, source: 'AMFI · mfapi.in', fetchedAt: new Date().toISOString() };
+  try { out.history = await mfHistory(hit.code); } catch (e) { out.historyError = 'NAV history could not be fetched (' + (e && e.message || 'mfapi.in') + ')'; }
+  return out;
+}
+async function riaFiiDii() {
+  if (fiiDiiCache && Date.now() - fiiDiiCache.at < 3 * 3600 * 1000) return fiiDiiCache.v;
+  const r = await fetch(NSE_FIIDII_URL, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64)', Accept: 'application/json,text/plain,*/*', Referer: 'https://www.nseindia.com/' }, signal: AbortSignal.timeout(12000) });
+  let host = ''; try { host = new URL(r.url || NSE_FIIDII_URL).hostname; } catch (e) { host = ''; }
+  if (!NSE_HOSTS.test(host)) throw new Error('NSE redirected to an unexpected host');
+  if (!r.ok) throw new Error('NSE answered ' + r.status);
+  const j = await r.json();
+  const rows = (Array.isArray(j) ? j : []).filter(x => x && x.category).slice(0, 6)
+    .map(x => ({ category: String(x.category).slice(0, 20), date: String(x.date || '').slice(0, 20), buyValue: String(x.buyValue || ''), sellValue: String(x.sellValue || ''), netValue: String(x.netValue || '') }));
+  if (!rows.length) throw new Error('NSE gave no FII / DII rows');
+  const v = { rows, source: 'NSE', fetchedAt: new Date().toISOString() };
+  fiiDiiCache = { at: Date.now(), v };
+  return v;
+}
+async function riaPool(items, n, fn) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
+/* GET /api/ria/research/feeds (admin): can the server reach each feed right now? */
+app.get('/api/ria/research/feeds', checkApiKey, async (req, res) => {
+  const user = signedInUser(req);
+  if (!user || user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can check the market feeds.' });
+  const probe = async (feed, fn) => { const t0 = Date.now(); try { const detail = await fn(); return { feed, ok: true, ms: Date.now() - t0, detail }; } catch (e) { return { feed, ok: false, ms: Date.now() - t0, error: String(e && e.message || e) }; } };
+  const out = await Promise.all([
+    probe('Yahoo Finance (Nifty 50)', async () => { const q = await marketQuote('^NSEI'); if (!q) throw new Error('no quote'); return 'Nifty 50 ' + q.price + ' as of ' + q.time; }),
+    probe('AMFI NAVAll.txt', async () => { const l = await navList(); return l.rows.length + ' schemes'; }),
+    probe('mfapi.in (NAV history)', async () => { const l = await navList(); const any = l.rows.find(r => r.growth && !r.direct) || l.rows[0]; const h = await mfHistory(any.code); return h.length + ' NAVs for ' + any.name; }),
+    probe('NSE FII / DII', async () => { const v = await riaFiiDii(); return v.rows.map(r => r.category + ' ' + r.date).join(', '); }),
+  ]);
+  res.set('Cache-Control', 'no-store').json({ ok: out.every(x => x.ok), checkedAt: new Date().toISOString(), feeds: out });
+});
+function riaResUpload(u) {
+  if (!u || typeof u !== 'object' || !Array.isArray(u.holdings)) return null;
+  const n = v => (typeof v === 'number' && isFinite(v) ? v : null);
+  return { who: String(u.who || '').slice(0, 80), holdings: u.holdings.slice(0, 500).map(h => ({ name: String((h && h.name) || '').slice(0, 160),
+    isin: /^IN[A-Z0-9]{10}$/.test(String((h && h.isin) || '')) ? h.isin : '', value: n(h && h.value), pnl: n(h && h.pnl), pnl_pct: n(h && h.pnl_pct) })).filter(h => h.name && h.value > 0) };
+}
+app.post('/api/ria/engine/research', checkApiKey, async (req, res) => {
+  const user = signedInUser(req);
+  if (!user) return res.status(401).json({ error: 'not signed in' });
+  const scope = riaEngineScope(user);
+  if (scope.refuse) return res.status(403).json({ error: scope.message });
+  const b = req.body || {};
+  let tl = { rows: [], meta: null };
+  try { tl = JSON.parse(fs.readFileSync(TL_FILE, 'utf8')); } catch (e) { /* no sheet yet */ }
+  const body = { q: String(b.q || '').slice(0, 400), lang: b.lang === 'hi' || b.lang === 'en' ? b.lang : undefined, client_id: b.client_id ? String(b.client_id) : null,
+    upload: riaResUpload(b.upload), trendlyne: tl, user: { id: user.id, name: user.name || '', email: user.email || '', role: user.role || '' }, scope: scope.label,
+    stores: b.client_id ? riaEngineStores(await riaEngineKeys(), scope.clients) : {} };
+  let r = await riaEngineCall('POST', '/research', body, 60000);
+  const need = r.status === 200 && r.body && r.body.handled && Array.isArray(r.body.need) ? r.body.need.slice(0, 24) : [];
+  if (need.length) {
+    const nm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const clientNames = new Set(scope.clients.map(c => nm(c && (c.cmsName || c.name))).filter(x => x && x.split(' ').length >= 2));
+    const quotes = {};
+    await riaPool(need, 6, async (n) => {
+      const key = String((n && n.key) || '').slice(0, 120);
+      if (n && n.kind === 'fund') { try { quotes[key] = await riaFund(n.names); } catch (e) { quotes[key] = { error: 'AMFI could not be read (' + (e && e.message || e) + ')' }; } return; }
+      if (n && n.kind === 'fiidii') { try { quotes[key] = await riaFiiDii(); } catch (e) { quotes[key] = { error: String(e && e.message || 'NSE did not answer') }; } return; }
+      try {
+        let sym = n.symbol && MARKET_SYMBOL_RE.test(String(n.symbol)) ? String(n.symbol) : null;
+        const query = String(n.query || '').slice(0, 80);
+        if (!sym && query) {
+          if (clientNames.has(nm(query)) || [...clientNames].some(c => nm(query).includes(c))) { quotes[key] = { error: 'not searched: that is a client’s name' }; return; }
+          const found = await marketSearch(query);
+          sym = found.listings.length ? found.listings[0].symbol : null;
+        }
+        if (!sym) { quotes[key] = { error: 'not found on the live feed' }; return; }
+        const qt = await marketQuote(sym, { ohlc: !!(n && n.bars) });
+        if (!qt) { quotes[key] = { error: 'no price for ' + sym }; return; }
+        const slim = {}; RIA_RES_QUOTE_KEYS.forEach(k => { if (qt[k] !== undefined) slim[k] = qt[k]; });
+        quotes[key] = { quote: slim, source: MARKET_SOURCE, fetchedAt: new Date().toISOString() };
+        // A single stock's deep-dive asks for candles too: the year's daily ones, and 15-minute ones when the feed has them.
+        if (n && n.bars) {
+          quotes[key].ohlc = (qt.ohlc || []).slice(-260);
+          try { quotes[key].intraday = await marketIntraday(qt.symbol || sym); } catch (e) { quotes[key].intraday = { interval: '15m', bars: [], error: 'intraday candles could not be read' }; }
+        }
+      } catch (e) { quotes[key] = { error: 'the live feed did not answer' }; }
+    });
+    r = await riaEngineCall('POST', '/research', Object.assign(body, { quotes }), 60000);
+  }
+  res.set('Cache-Control', 'no-store').status(r.status).json(r.body);
+});
+/* A month-by-month history (the feed's whole range), for the macro charts: US 10Y yield, S&P 500, Nifty 500, USD/INR,
+   a gold ETF and the Nifty 50. Kept 12 hours. [[YYYY-MM-DD, close], …] */
+async function marketSeries(symbol) {
+  const json = await marketGet('/v8/finance/chart/' + encodeURIComponent(symbol) + '?range=max&interval=1mo', marketTtl(12 * 3600 * 1000));
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!r) return [];
+  const q = ((r.indicators || {}).quote || [])[0] || {};
+  const adj = (((r.indicators || {}).adjclose || [])[0] || {}).adjclose;
+  return (r.timestamp || []).map((t, i) => [new Date(t * 1000 + 330 * 60000).toISOString().slice(0, 10), marketRound((q.close || [])[i] != null ? q.close[i] : (adj || [])[i], 4)])
+    .filter(p => p[1] != null && isFinite(p[1]) && p[1] > 0);
+}
+/* Macro auto-fill (04-12-2026): the two Then & Now figures Yahoo does not carry. NSE's index list gives the Nifty 50
+   P/E and P/B (kept 3 hours); RBI's home page states the policy repo rate (kept 12 hours). Each is read as published,
+   range-checked, and never estimated: a failed read is "not available" and the engine falls back to its last good one.
+   The URLs move for the tests (CRM_NSE_INDICES_URL, CRM_RBI_URL). Nothing about a client is sent. */
+const NSE_INDICES_URL = process.env.CRM_NSE_INDICES_URL || 'https://www.nseindia.com/api/allIndices';
+const RBI_URL = process.env.CRM_RBI_URL || 'https://www.rbi.org.in/';
+const RBI_HOSTS = /^([a-z0-9-]+\.)?rbi\.org\.in$|^127\.0\.0\.1$|^localhost$/;
+const macroAutoCache = {};
+const MONS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+function macroDay(t) {           // "04-Dec-2026 15:30" / "04-12-2026" / "2026-12-04" → 2026-12-04
+  const s = String(t || ''); let m = /(\d{1,2})[-\s/]([A-Za-z]{3})[a-z]*[-\s/](\d{4})/.exec(s);
+  if (m && MONS[m[2].toLowerCase()] !== undefined) return new Date(Date.UTC(+m[3], MONS[m[2].toLowerCase()], +m[1])).toISOString().slice(0, 10);
+  m = /(\d{4})-(\d{2})-(\d{2})/.exec(s); if (m) return m[0];
+  m = /(\d{2})[-/](\d{2})[-/](\d{4})/.exec(s); return m ? m[3] + '-' + m[2] + '-' + m[1] : null;
+}
+async function macroFetch(url, hosts, accept, cookie) {
+  const h = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64)', Accept: accept, 'Accept-Language': 'en-IN,en;q=0.9' };
+  if (cookie) h.Cookie = cookie;
+  if (hosts === NSE_HOSTS) h.Referer = 'https://www.nseindia.com/';
+  const r = await fetch(url, { headers: h, signal: AbortSignal.timeout(12000) });
+  let host = ''; try { host = new URL(r.url || url).hostname; } catch (e) { host = ''; }
+  if (!hosts.test(host)) throw new Error('redirected to an unexpected host');
+  return r;
+}
+async function nseNiftyValuation() {
+  const c = macroAutoCache.nse; if (c && Date.now() - c.at < 3 * 3600 * 1000) return c.v;
+  let r = await macroFetch(NSE_INDICES_URL, NSE_HOSTS, 'application/json,text/plain,*/*');
+  if ((r.status === 401 || r.status === 403) && /nseindia\./.test(NSE_INDICES_URL)) {
+    // NSE hands its API out only to a visitor who has opened the site once: take its cookies from the home page and ask again
+    const home = await macroFetch('https://www.nseindia.com/', NSE_HOSTS, 'text/html,*/*');
+    const ck = (typeof home.headers.getSetCookie === 'function' ? home.headers.getSetCookie() : []).map(x => String(x).split(';')[0]).join('; ');
+    r = await macroFetch(NSE_INDICES_URL, NSE_HOSTS, 'application/json,text/plain,*/*', ck);
+  }
+  if (!r.ok) throw new Error('NSE answered ' + r.status);
+  const j = await r.json();
+  const row = (Array.isArray(j && j.data) ? j.data : []).find(x => x && /^nifty\s*50$/i.test(String(x.index || x.indexSymbol || '').trim()));
+  if (!row) throw new Error('NSE gave no NIFTY 50 row');
+  const pe = macroNum(row.pe), pb = macroNum(row.pb);
+  if (pe === null || pb === null || pe < 5 || pe > 80 || pb < 0.5 || pb > 20) throw new Error('NSE gave no usable P/E and P/B');
+  const v = { value: { pe, pb, date: macroDay(j.timestamp) || new Date().toISOString().slice(0, 10) }, source: 'NSE', fetchedAt: new Date().toISOString() };
+  macroAutoCache.nse = { at: Date.now(), v };
+  return v;
+}
+async function rbiRepoRate() {
+  const c = macroAutoCache.rbi; if (c && Date.now() - c.at < 12 * 3600 * 1000) return c.v;
+  const r = await macroFetch(RBI_URL, RBI_HOSTS, 'text/html,*/*');
+  if (!r.ok) throw new Error('RBI answered ' + r.status);
+  const txt = String(await r.text()).slice(0, 2000000).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/\s+/g, ' ');
+  const m = /Policy\s+Repo\s+Rate\s*[:\-–]?\s*(\d{1,2}(?:\.\d{1,2})?)\s*%/i.exec(txt);
+  const repo = m ? Number(m[1]) : null;
+  if (repo === null || !(repo > 0 && repo < 20)) throw new Error('RBI’s page did not state the policy repo rate');
+  const v = { value: { repo, date: new Date().toISOString().slice(0, 10) }, source: 'RBI', fetchedAt: new Date().toISOString() };
+  macroAutoCache.rbi = { at: Date.now(), v };
+  return v;
+}
+const MACRO_VALUE = { 'MAC:NSEVAL': nseNiftyValuation, 'MAC:REPO': rbiRepoRate };
+/* Only these live symbols are read for the macro answer, whatever the engine asks. */
+const MACRO_LIVE = { 'MAC:NIFTY': ['quote', '^NSEI'], 'MAC:BRENT': ['quote', 'BZ=F'], 'MAC:TNX': ['series', '^TNX'], 'MAC:SPX': ['series', '^GSPC'],
+  'MAC:N500': ['series', '^CRSLDX'], 'MAC:USDINR': ['series', 'INR=X'], 'MAC:GOLDBEES': ['series', 'GOLDBEES.NS'], 'MAC:NIFTYM': ['series', '^NSEI'] };
+app.post('/api/ria/engine/macro', checkApiKey, async (req, res) => {
+  const user = signedInUser(req);
+  if (!user) return res.status(401).json({ error: 'not signed in' });
+  const b = req.body || {};
+  const body = { q: String(b.q || '').slice(0, 400), full: !!b.full, macro: macroRead() || {},
+    matrix: (Array.isArray(b.matrix) ? b.matrix : []).slice(0, 10).map(x => String(x || '').slice(0, 600)) };
+  // the one-line backdrop under an allocation answer reads the uploaded sheet only: no live fetch
+  if (b.backdrop) body.quotes = {};
+  let r = await riaEngineCall('POST', '/macro', body, 60000);
+  const need = r.status === 200 && r.body && r.body.handled && Array.isArray(r.body.need) ? r.body.need.slice(0, 12) : [];
+  if (need.length) {
+    const quotes = {};
+    await riaPool(need, 4, async (n) => {
+      const key = String((n && n.key) || ''), live = MACRO_LIVE[key];
+      if (MACRO_VALUE[key]) { try { quotes[key] = await MACRO_VALUE[key](); } catch (e) { quotes[key] = { error: String(e && e.message || 'did not answer').slice(0, 120) }; } return; }
+      if (!live) return;
+      try {
+        if (live[0] === 'series') {
+          const series = await marketSeries(live[1]);
+          quotes[key] = series.length ? { series, symbol: live[1], source: MARKET_SOURCE, fetchedAt: new Date().toISOString() } : { error: 'no history for ' + live[1] };
+        } else {
+          const qt = await marketQuote(live[1]);
+          quotes[key] = qt ? { quote: { symbol: qt.symbol, price: qt.price, time: qt.time, changePct: qt.changePct }, source: MARKET_SOURCE, fetchedAt: new Date().toISOString() }
+            : { error: 'no price for ' + live[1] };
+        }
+      } catch (e) { quotes[key] = { error: 'the live feed did not answer' }; }
+    });
+    r = await riaEngineCall('POST', '/macro', Object.assign(body, { quotes }), 60000);
+  }
+  res.set('Cache-Control', 'no-store').status(r.status).json(r.body);
+});
+/* GET /api/ria/macro/auto (signed in): what RIA AI can fill in Then & Now by itself right now, for the Setup tab. */
+app.get('/api/ria/macro/auto', checkApiKey, async (req, res) => {
+  if (!signedInUser(req)) return res.status(401).json({ error: 'not signed in' });
+  const now = () => new Date().toISOString();
+  const quote = async (sym) => { const q = await marketQuote(sym); if (!q || q.price == null) throw new Error('no price for ' + sym); return { value: q.price, date: macroDay(q.time), source: MARKET_SOURCE }; };
+  const one = async (fn) => { try { return await fn(); } catch (e) { return { error: String(e && e.message || 'did not answer').slice(0, 120) }; } };
+  const [nifty, brent, us10y, nse, rbi] = await Promise.all([
+    one(() => quote('^NSEI')), one(() => quote('BZ=F')),
+    one(async () => {
+      const s = await marketSeries('^TNX'); if (!s.length) throw new Error('no history for ^TNX');
+      const vals = s.map(p => p[1]).sort((a, b) => a - b), div = vals[Math.floor(vals.length / 2)] > 20 ? 10 : 1, last = s[s.length - 1];
+      return { value: marketRound(last[1] / div, 2), date: last[0], source: MARKET_SOURCE + ' · monthly close' };
+    }),
+    one(nseNiftyValuation), one(rbiRepoRate)]);
+  const v = (x, k) => x.error ? { error: x.error } : { value: x.value[k], date: x.value.date, source: x.source };
+  res.set('Cache-Control', 'no-store').json({ ok: true, checkedAt: now(),
+    rows: { nifty, pe: v(nse, 'pe'), pb: v(nse, 'pb'), brent, repo: v(rbi, 'repo'), us10y } });
+});
+app.post('/api/ria/engine/portfolios', checkApiKey, riaEngineRoute('/portfolios', { needsData: false, clientIds: true }));
+app.post('/api/ria/engine/client/history', checkApiKey, async (req, res) => {
+  const user = signedInUser(req);
+  if (!user) return res.status(401).json({ error: 'not signed in' });
+  const scope = riaEngineScope(user);
+  if (scope.refuse) return res.status(403).json({ error: scope.message });
+  const id = String((req.body || {}).client_id || '');
+  if (!scope.clients.some(c => c.id === id)) return res.status(404).json({ error: 'That client is not among the records you can see.' });
+  const r = await riaEngineCall('POST', '/client/history', { client_id: id }, 10000);
+  res.set('Cache-Control', 'no-store').status(r.status).json(r.body);
+});
 
 /* ---------------------------------------------------------------------
    THE AI MODEL GATEWAY
@@ -5799,6 +7814,9 @@ function aumScopeFor(user, s) {
   const cmsOpen = !Array.isArray(cmsRoles) || !cmsRoles.length || cmsRoles.includes(aumMemberRole(m, s.config));
   if (!cmsOpen || !(m.perms && m.perms.CMS && m.perms.CMS.view))
     return { refuse: 'no_cms_view', message: 'Your account cannot see client AUM (it needs CMS view), so no AUM total was calculated.' };
+  /* National branch (11-12-2026): every branch's clients, as the Dashboard shows a National person (access.js isNational). */
+  if (/^\s*national\s*$/i.test(String(m.branch || '')))
+    return { kind: 'national', label: 'National: the clients of every branch', clients: all };
   const hasTeam = parts.includes('team'), hasBranch = parts.includes('branch');
   if (hasTeam && hasBranch) {
     const ids = new Set([m.id].concat(aumDescendants(s.team, m.id).map(t => t.id)));
@@ -6247,8 +8265,19 @@ app.post('/api/history/undo', checkApiKey, requireApiAdmin, (req, res) => {
     } else if (e.op === 'update') {
       if (i < 0) return res.status(409).json({ ok: false, message: 'That record is not there any more — restore it first.' });
       const row = Object.assign({}, list[i]);
+      /* A STAGE IS PUT BACK ONLY WITH ITS HISTORY, AND NEVER OFF CONVERTED TO RMS (20-12-2026). "Undo this
+         change" put each field back on its own: a client's stage could go back while its stage history (changed
+         again since) stayed, so the timeline said one stage and the client stood at another; and a converted
+         client could be taken off Converted to RMS with nothing on its timeline saying so. The stage and its
+         history now go back together or not at all, and a finished journey is left finished. */
+      const sf = STAGE_FIELD[e.key], fin = FINAL_STAGE[e.key];
+      const differs = (f) => JSON.stringify(row[f] === undefined ? null : row[f]) !== JSON.stringify((e.after || {})[f] === undefined ? null : e.after[f]);
+      const stageHeld = sf && Object.prototype.hasOwnProperty.call(e.before || {}, sf) && (
+        (fin && row[sf] === fin && (e.before || {})[sf] !== fin)
+        || differs(sf)
+        || (Object.prototype.hasOwnProperty.call(e.before || {}, 'blueprintHistory') && differs('blueprintHistory')));
       Object.keys(e.before || {}).forEach((f) => {
-        if (JSON.stringify(row[f] === undefined ? null : row[f]) !== JSON.stringify((e.after || {})[f] === undefined ? null : e.after[f])) { kept.push(f); return; }
+        if (differs(f) || (stageHeld && (f === sf || f === 'blueprintHistory'))) { kept.push(f); return; }
         const v = e.before[f];
         if (v === null) delete row[f]; else row[f] = v;
         restored.push(f);
@@ -6352,6 +8381,22 @@ function storeValue(key, fallback) {
    their submissions join the stream. The origin says it came from a client
    link rather than from a CRM tab, which is exactly the case no open browser
    should ignore. */
+/* ONLY THE ROWS A CLIENT'S FORM TOUCHED (14-12-2026). putList stamps and diffs the whole store, which on
+   a full book is about a second for one CIF coming back — clients, docLinks and docSubmissions each read,
+   compared row by row and written — with the server answering nobody meanwhile. olds: id → the row as it
+   was before this change (null for a new row). Every other row is the stored row itself. */
+function putRows(key, list, olds) {
+  if (!olds || !olds.size) return putList(key, list);
+  const before = store[key];
+  const ids = new Set(Array.from(olds.keys(), String));
+  const beforeList = Array.from(olds.values()).filter(Boolean);
+  const next = stampRows(beforeList, list, ids);
+  store[key] = JSON.stringify(next);
+  writeHistory(key, before, next, 'server / client link', ids, beforeList);
+  publishChange([key], 'client-link');
+  if (key === 'businessEntries') { try { dbtExecutionSync(next); } catch (e) { console.error('DBT execution tasks', e.message); } }
+}
+const rowCopy = (r) => (r ? JSON.parse(JSON.stringify(r)) : null);
 function putList(key, list) {
   const before = store[key];
   const next = stampRows(storeList(key), list);
@@ -6359,6 +8404,7 @@ function putList(key, list) {
   writeHistory(key, before, next, 'server / client link');
   storeRevision++;
   publishChange([key], 'client-link');
+  if (key === 'businessEntries') { try { dbtExecutionSync(next); } catch (e) { console.error('DBT execution tasks', e.message); } }
 }
 
 /* ---------------------------------------------------------------------
@@ -6423,10 +8469,31 @@ function validationKindOfKey(key) {
 /* Walk anything a client posted and report what breaks a rule. Values are
    corrected in place where correcting is right (a PAN in lower case is
    the same PAN); anything else is reported and nothing is stored. */
+/* A list of nominees splits the holding between them (08-12-2026: a Share % of 1020 was accepted). Each
+   share is 0 to 100, and together they come to exactly 100% once any is given. Mirrors formShareProblems
+   in the page. */
+function shareProblems(rows, path) {
+  if (!/nominee/i.test(path) || !rows.some((r) => r && typeof r === 'object' && Object.keys(r).some((k) => /^share/i.test(k)))) return [];
+  const out = [];
+  let total = 0, any = false;
+  rows.forEach((r, i) => {
+    if (!r || typeof r !== 'object') return;
+    const k = Object.keys(r).find((x) => /^share/i.test(x));
+    const raw = k ? r[k] : undefined;
+    if (raw === undefined || raw === null || String(raw).trim() === '') return;
+    const n = Number(String(raw).replace(/[,%\s]/g, ''));
+    if (!isFinite(n) || n < 0 || n > 100) { out.push({ field: path + '[' + i + '].' + k, message: 'Nominee ' + (i + 1) + ': a share is between 0 and 100%.' }); return; }
+    total += n; any = true;
+  });
+  total = Math.round(total * 100) / 100;
+  if (any && !out.length && total !== 100) out.push({ field: path, message: 'The nominees\' shares add up to ' + total + '% — they must add up to 100%.' });
+  return out;
+}
 function validateSubmitted(value, path, out) {
   out = out || [];
   path = path || '';
   if (Array.isArray(value)) {
+    shareProblems(value, path).forEach((w) => out.push(w));
     value.forEach((v, i) => validateSubmitted(v, path + '[' + i + ']', out));
     return out;
   }
@@ -6480,17 +8547,34 @@ function planOwnerFor(leadId) {
    17-11-2026, item 5): the client's own page may not change their record,
    so it used to stay on "Waiting for the client's CIF" though the form was
    in. The staff page moves the stage on (cifHealStage in index.html). */
+/* A CIF IS KNOWN BY ITS CATEGORY, NOT ITS NAME (12-12-2026). Reported: a client's CIF was submitted
+   and the client still showed "Waiting for the client's CIF — On hold". This only knew a CIF by "CIF"
+   in the form's type, so a CIF the firm built itself in Setup › Forms (type CUSTOM:<id>, category CIF)
+   was never marked received here; and a CIF link sent while the client was still a lead names the lead,
+   not the client. Both are recognised now. */
+function isCifFormType(type) {
+  const t = String(type || '');
+  if (/CIF/i.test(t)) return true;
+  if (!t.startsWith('CUSTOM:')) return false;
+  const f = ((storeObj('config').customForms) || []).find((x) => x && 'CUSTOM:' + x.id === t);
+  return !!(f && String(f.category || '') === 'CIF');
+}
 function applyCifSubmissionToOwner(link, sub) {
   if (!link || !sub) return false;
-  if (!/CIF/i.test(String(link.type || '')) && !/CIF/i.test(String(sub.type || ''))) return false;
-  if (link.recordModule !== 'CMS' || !link.recordId) return false;
-  const list = storeList('clients');
-  const rec = list.find((c) => c && c.id === link.recordId);
-  if (!rec || rec.cifSubmittedAt) return false;
+  if (!isCifFormType(link.type) && !isCifFormType(sub.type)) return false;
+  /* the shared parse, and a copy of the one row changed (15-12-2026: not a parse of the whole list) */
+  const list = storeRows('clients').slice();
+  const at = (link.recordModule === 'CMS' && link.recordId)
+    ? list.findIndex((c) => c && c.id === link.recordId)
+    : list.findIndex((c) => c && !c.deletedAt && ((link.token && c.cifDocToken === link.token)
+        || (link.leadId && c.convertedFromLeadId === link.leadId)));
+  if (at < 0 || list[at].cifSubmittedAt) return false;
+  const old = list[at];
+  const rec = list[at] = Object.assign({}, old);
   rec.cifSubmittedAt = sub.submittedAt || new Date().toISOString();
   rec.cifReceivedDate = String(rec.cifSubmittedAt).slice(0, 10);
   rec.cifSubmissionId = sub.id || '';
-  putList('clients', list);
+  putRows('clients', list, new Map([[rec.id, old]]));
   return true;
 }
 function applyIseqSubmissionToOwner(link, sub) {
@@ -6614,14 +8698,25 @@ function applyPlanSubmissionToOwner(link, sub) {
 }
 
 // What a token is allowed to see and touch. Returns null when it means nothing.
+/* A CIF TAKING LONG TO SUBMIT AND COME BACK (15-12-2026). Every request from a client's link — opening the
+   form, each file, the submit — parsed six whole stores here (the 6 MB client list among them) to find one
+   link and its records. They are looked up in the shared parse of each store now (storeRows, read only),
+   and what is handed on is a copy of each record found, as a fresh parse used to give. */
 function publicScope(token) {
   if (!token || typeof token !== 'string') return null;
-  const links = storeList('docLinks');
-  const clients = storeList('clients');
-  const leads = storeList('leads');
-  const reviews = storeList('reviews');
-  const recs = storeList('recommendations');
-  const team = storeList('team');
+  const s = publicScopeShared(token);
+  if (!s) return null;
+  const r = s.records;
+  return Object.assign({}, s, { link: rowCopy(s.link),
+    records: Object.fromEntries(Object.keys(r).map((k) => [k, rowCopy(r[k])])), owner: rowCopy(s.owner) });
+}
+function publicScopeShared(token) {
+  const links = storeRows('docLinks');
+  const clients = storeRows('clients');
+  const leads = storeRows('leads');
+  const reviews = storeRows('reviews');
+  const recs = storeRows('recommendations');
+  const team = storeRows('team');
 
   const link = links.find((l) => l && l.token === token);
   /* A copy deleted in the Forms module no longer opens (19-11-2026). */
@@ -6653,7 +8748,7 @@ function publicScope(token) {
   if (client) {
     // Their own tickets are theirs to add to — writing back on one they raised
     // last week is the ordinary case, not an escape from the link.
-    const mine = storeList('queries').filter((q) => q && q.clientId === client.id).map((q) => q.id);
+    const mine = storeRows('queries').filter((q) => q && q.clientId === client.id).map((q) => q.id);
     return {
       kind: 'support', token, link: null,
       ids: new Set([client.id].concat(mine)),
@@ -6745,7 +8840,7 @@ function mergeFromClient(stored, incoming) {
 }
 
 function publicBundle(scope) {
-  const only = (key, keep) => storeList(key).filter(keep);
+  const only = (key, keep) => storeRows(key).filter(keep);      // the shared parse: only read and sent (15-12-2026)
   const r = scope.records || {};
   const ids = scope.ids;
   const mine = (x) => x && ids.has(x.id);
@@ -6890,16 +8985,16 @@ app.get('/api/public/bundle', (req, res) => {
 function ownerOfLinkRecord(link) {
   if (!link) return null;
   if (link.leadId) {
-    const lead = storeList('leads').find((l) => l && l.id === link.leadId);
+    const lead = storeRowById('leads', link.leadId);
     return lead ? { userId: lead.assignedTo, name: ((lead.firstName || '') + ' ' + (lead.lastName || '')).trim(), view: 'lms', arg: lead.id } : null;
   }
   if (link.recordModule === 'CMS' && link.recordId) {
-    const c = storeList('clients').find((x) => x && x.id === link.recordId);
+    const c = storeRowById('clients', link.recordId);
     return c ? { userId: c.rmName, name: c.cmsName || '', view: 'cms', arg: c.id } : null;
   }
   if (link.recordModule === 'RMS' && link.recordId) {
-    const r = storeList('reviews').find((x) => x && x.id === link.recordId);
-    const c = r ? storeList('clients').find((x) => x && x.id === r.clientId) : null;
+    const r = storeRowById('reviews', link.recordId);
+    const c = r ? storeRowById('clients', r.clientId) : null;
     return r ? { userId: (c && c.rmName) || r.assignedTo, name: (c && c.cmsName) || '', view: 'rms', arg: r.id } : null;
   }
   return null;
@@ -6911,15 +9006,15 @@ function notifyOwnerOfSubmission(link, row) {
   // back to its type, tidied rather than printed raw.
   const what = (link.formName || String(link.type || 'form').replace(/_/g, ' ')).toString()
     .replace(/Goal Based Planning/g, 'Goal Based Investment'); // renamed; older links carry the old name
-  const list = storeList('notifications');
-  list.push({
+  /* added to the end of the store like the reminders' (notifyInApp), not by reading and rewriting all of it
+     with every row compared — that was half of a CIF submit's time (15-12-2026) */
+  notifyInApp(owner.userId, {
     id: 'NTF-' + Math.random().toString(36).slice(2, 7).toUpperCase() + Date.now().toString().slice(-4),
     at: new Date().toISOString(), userId: owner.userId,
     title: what + ' submitted' + (owner.name ? ' by ' + owner.name : ''),
     body: 'It came back at ' + new Date().toLocaleString('en-IN') + ' and is on the record now.',
-    view: owner.view, arg: owner.arg, kind: 'submission', by: 'Client',
+    view: owner.view, arg: owner.arg, kind: 'submission', by: 'Client', _mt: nextMt(),
   });
-  putList('notifications', list);
 }
 app.post('/api/public/patch', (req, res) => {
   const scope = publicScope(String(req.query.token || ''));
@@ -6987,25 +9082,33 @@ app.post('/api/public/patch', (req, res) => {
     const bad = rows.map((row) => row && typeof row === 'object' ? appendProblem(key, row, scope, fresh) : '')
       .filter(Boolean);
     if (bad.length) { refused.push('add to ' + key + ' (' + bad[0] + ')'); appends[key] = []; continue; }
-    const list = storeList(key);
+    const list = storeRows(key).slice();         // shared rows: only added to here (15-12-2026)
     const have = new Set(list.map((x) => x && x.id));
+    const added = new Map();
     rows.forEach((row) => {
       if (!row || typeof row !== 'object' || !row.id || have.has(row.id)) return;
       list.push(row);
       have.add(row.id);
+      added.set(row.id, null);
       // A row this page just created belongs to it, so it may amend it again.
       scope.ids.add(row.id);
     });
-    putList(key, list);
+    if (added.size) putRows(key, list, added);
     // A form coming back is the link's own history — recorded here because the
     // page cannot patch a link row (it has a token, not an id).
     if (key === 'docSubmissions') {
-      const links = storeList('docLinks');
+      /* the shared rows, each link changed here replaced by a copy first (15-12-2026) */
+      const links = storeRows('docLinks').slice();
+      const ownLinks = new Set();
       let touched = false;
+      const linkOlds = new Map();
       rows.forEach((row) => {
         if (!row || !row.token) return;
-        const link = links.find((l) => l && l.token === row.token);
-        if (!link) return;
+        const li = links.findIndex((l) => l && l.token === row.token);
+        if (li < 0) return;
+        if (!ownLinks.has(links[li])) { links[li] = rowCopy(links[li]); ownLinks.add(links[li]); }
+        const link = links[li];
+        if (link.id && !linkOlds.has(link.id)) linkOlds.set(link.id, rowCopy(link));
         const again = !!link.submittedAt;
         // An FQ link goes out before the client has said which age bracket
         // they are in, so what came back names the assessment they actually
@@ -7019,7 +9122,16 @@ app.post('/api/public/patch', (req, res) => {
           what: again ? 'Re-submitted' : 'Submitted', note: row.submittedVia || '' }]);
         touched = true;
       });
-      if (touched) putList('docLinks', links);
+      if (touched) { if (linkOlds.size && Array.from(linkOlds.keys()).every(Boolean)) putRows('docLinks', links, linkOlds); else putList('docLinks', links); }
+      // …and whoever owns that record is told, so a submission that lands
+      // while nobody is looking at the right screen is still waiting for
+      // them when they come back to it. (Before the record is marked below, 15-12-2026: the owner is the
+      // same either way, and it is then found in the client list as already parsed, not parsed again.)
+      rows.forEach((row) => {
+        if (!row || !row.token) return;
+        const link = links.find((l) => l && l.token === row.token);
+        if (link) notifyOwnerOfSubmission(link, row);
+      });
       // An input sheet is the one submission that has to change the record it
       // came from, so it is applied here rather than left to the page.
       rows.forEach((row) => {
@@ -7033,24 +9145,18 @@ app.post('/api/public/patch', (req, res) => {
         else if (row.leadId && scope.ids.has(row.leadId)) applyIseqSubmissionToOwner({ leadId: row.leadId }, row);
         applyFqSubmissionToLead(link || { leadId: row.leadId }, row);
       });
-      // …and whoever owns that record is told, so a submission that lands
-      // while nobody is looking at the right screen is still waiting for
-      // them when they come back to it.
-      rows.forEach((row) => {
-        if (!row || !row.token) return;
-        const link = links.find((l) => l && l.token === row.token);
-        if (link) notifyOwnerOfSubmission(link, row);
-      });
     }
   }
   for (const [key, byId] of Object.entries(updates)) {
     if (!PUBLIC_UPDATE_KEYS.includes(key)) { refused.push('change ' + key); continue; }
-    const list = storeList(key);
+    const list = storeRows(key).slice();         // shared rows: each one changed is replaced by a merged copy below
     let touched = false;
+    const olds = new Map();
     for (const [id, row] of Object.entries(byId || {})) {
       const idx = list.findIndex((x) => x && x.id === id);
       if (idx < 0) { refused.push(key + '/' + id); continue; }
       if (!scope.ids.has(id) && !rowInScope(list[idx], scope)) { refused.push(key + '/' + id); continue; }
+      if (!olds.has(id)) olds.set(id, rowCopy(list[idx]));
       // Merge rather than replace: the page only ever held part of the store,
       // and must not be able to blank a field it never saw. A page sends only
       // the fields it changed (__set / __unset); an older page sent its whole
@@ -7071,7 +9177,7 @@ app.post('/api/public/patch', (req, res) => {
       }
       touched = true;
     }
-    if (touched) putList(key, list);
+    if (touched) putRows(key, list, olds);
   }
   writeToDisk();
   if (refused.length) return res.status(403).json({ ok: false, message: 'Outside this link: ' + refused.join(', ') });
@@ -7170,13 +9276,10 @@ app.post('/api/public/file', (req, res) => {
   const head = '{"token":' + JSON.stringify(scope.token) + ',';
   const mine = Object.keys(store).filter((k) => k.startsWith('cifFile.') && String(store[k]).startsWith(head)).length;
   if (mine >= CIF_FILE_MAX_PER_LINK) return res.status(429).json({ ok: false, message: 'This link has had as many files as it can take. Please send the rest to your adviser.' });
-  const id = 'CF-' + crypto.randomBytes(9).toString('hex');
-  const at = new Date().toISOString();
-  const r = scope.records || {};
-  store['cifFile.' + id] = JSON.stringify({ token: scope.token, recordId: (r.client && r.client.id) || (r.lead && r.lead.id) || '',
-    doc: String((req.body || {}).doc || '').slice(0, 200), id, name: f.name, type: f.type, size: f.size, at, by: 'Client', dataUrl: f.dataUrl });
-  writeToDisk();
-  res.json({ ok: true, file: { id, name: f.name, type: f.type, size: f.size, at } });
+  /* 08-12-2026: the file goes to the firm's OneDrive, in the client's own folder (client-docs-server.js);
+     BOSS keeps only its note. */
+  clientDocs.publicUpload(scope, req.body || {}).then((r) => res.status(r.status).json(r.json),
+    (e) => res.status(500).json({ ok: false, message: 'The file could not be stored just now. Please try again.' }));
 });
 
 app.post('/api/public/approval', (req, res) => {
@@ -7820,6 +9923,8 @@ function hrConfigNow() {
     leaveTypes: Array.isArray(c.leaveTypes) ? c.leaveTypes : [],
     // With comp-off on, a Sunday, weekly off or holiday can be worked and punched.
     compOffEnabled: ((c.annualLeave || {}).compOffEnabled) !== false,
+    // 08-12-2026: people HR Setup has switched Punch In / Punch Out off for — never reminded
+    punchExempt: Array.isArray(c.punchExempt) ? c.punchExempt : [],
     reminders: {
       enabled: r.enabled !== false,
       inAt: hhmmOk(r.inEmailAt) ? r.inEmailAt : '09:15',
@@ -7850,8 +9955,38 @@ function hrLeaveIsHalf(leave, cfg) {
   const t = (cfg || hrConfigNow()).leaveTypes.find((x) => (typeof x === 'string' ? x : (x && x.name)) === leave.type);
   return !!(t && typeof t === 'object' && t.unit === 'half');
 }
+/* REMINDERS READ EACH STORE ONCE PER VERSION (15-12-2026). The site went down: the reminder check that runs
+   every 30 s took about 45 s on the live server (a 2-core machine whose host takes most of its CPU), so it
+   ran back to back and the server answered nobody. It parsed whole stores inside its per-person loops —
+   the clients store (6 MB) again for every client named in every person's meeting, call and activity, the
+   attendance store once per person, and every person's DJT letter (clients, tasks, meetings, reviews,
+   business, activities, twice) every tick all day. These reads now share one parse per store version, and
+   names are looked up in an index. What storeRows returns is SHARED: only for code that reads it, never
+   for code that changes rows (anything that writes the store back uses storeList, a copy of its own).
+   It is the very parse the access checks keep (access.parsed), so a store version is parsed once for both
+   — and the client save (PUT /api/storage/clients) starts from it too (15-12-2026). */
+const storeRowsMemo = new Map();
+function storeRows(key) {
+  const raw = store[key];
+  if (raw === undefined) return [];
+  const c = storeRowsMemo.get(key);
+  if (c && c.t === raw) return c.v;
+  let v = access.parsed(key);
+  if (!Array.isArray(v)) v = [];
+  storeRowsMemo.set(key, { t: raw, v, by: null });
+  return v;
+}
+/* by id, as text: a row whose id is the number 5 is found by 5 and by '5', as rowKey reads ids */
+function storeRowById(key, id) {
+  if (id === undefined || id === null) return null;
+  storeRows(key);
+  const c = storeRowsMemo.get(key);
+  if (!c) return null;
+  if (!c.by) { c.by = new Map(); c.v.forEach((r) => { if (r && r.id !== undefined && r.id !== null && !c.by.has(String(r.id))) c.by.set(String(r.id), r); }); }
+  return c.by.get(String(id)) || null;
+}
 function hrDayRecord(userId, date) {
-  return storeList('hrAttendance').find((r) => r && r.userId === userId && r.date === date) || null;
+  return storeRows('hrAttendance').find((r) => r && r.userId === userId && r.date === date) || null;
 }
 function hrOpen(rec) { return rec && Array.isArray(rec.sessions) ? rec.sessions.find((s) => s && s.in && !s.out) || null : null; }
 function hrEverIn(rec) { return !!(rec && Array.isArray(rec.sessions) && rec.sessions.some((s) => s && s.in)); }
@@ -7926,20 +10061,64 @@ async function pushTo(memberId, payload) {
 }
 /* A BOSS notification: the bell, the toast, and a desktop notification in
    any tab the person has open. */
+/* ONE NOTIFICATION IS ONE ROW, NOT THE WHOLE STORE (15-12-2026). Each one used to parse the whole
+   notifications store (5 MB live), add a row, write all of it back and save — for every reminder, so a
+   reminder check sending a few hundred took minutes of the server's time (measured: 332 s on a copy of the
+   live data; on the live server it ran back to back and took the site down). The row is now added at the
+   end of the stored text, and the save and the live announcement go once for all the rows of a moment. */
+let notifyFlush = null, notifyPending = [];
 function notifyInApp(memberId, n) {
-  const list = storeList('notifications');
   const row = Object.assign({ id: 'NTF-' + crypto.randomBytes(6).toString('hex'), at: new Date().toISOString(),
     userId: memberId, view: '', arg: '', by: 'server' }, n);
-  list.push(row);
-  store.notifications = JSON.stringify(list);
-  writeToDisk();
-  publishChange(['notifications'], 'server');
+  notifyPending.push(row);
+  if (!notifyFlush) notifyFlush = setImmediate(notifyFlushNow);
   return row;
 }
-function mailTo(address, subject, body) {
+/* The rows waiting, added to the store in one go: one join, one save, one announcement. */
+function notifyFlushNow() {
+  if (notifyFlush) { clearImmediate(notifyFlush); notifyFlush = null; }
+  const rows = notifyPending; notifyPending = [];
+  if (!rows.length) return;
+  const add = rows.map((r) => JSON.stringify(r)).join(',');
+  const cur = store.notifications;
+  if (cur === undefined || cur === '[]') store.notifications = '[' + add + ']';
+  else if (typeof cur === 'string' && cur.length > 2 && cur.charCodeAt(0) === 91 && cur.charCodeAt(cur.length - 1) === 93 && cur.charCodeAt(cur.length - 2) === 125)
+    store.notifications = cur.slice(0, -1) + ',' + add + ']';      // [...,{…}] -> [...,{…},{new}…]
+  else { const list = storeList('notifications'); rows.forEach((r) => list.push(r)); store.notifications = JSON.stringify(list); }
+  writeToDisk();
+  publishChange(['notifications'], 'server');
+}
+/* Told that a colleague blocked a slot on one's DWT: the bell and an email (08-12-2026). */
+function dwtBlockedNotify(rows) {
+  const team = storeList('team');
+  const name = (id) => ((team.find((t) => t && t.id === id) || {}).name || id || 'A colleague');
+  const site = (process.env.CRM_PUBLIC_URL || '').replace(/\/+$/, '');
+  for (const a of rows) {
+    try {
+      const m = team.find((t) => t && t.id === a.userId);
+      if (!m) continue;
+      const by = name(a.blockedBy);
+      const d = new Date(String(a.date) + 'T00:00:00Z');
+      const day = isNaN(d) ? String(a.date || '') : d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+      const when = day + (a.plannedStart ? ', ' + a.plannedStart + (a.plannedEnd ? '–' + a.plannedEnd : '') : '');
+      const title = by + ' blocked a slot on your DWT: ' + (a.title || 'a slot');
+      const body = when + (a.activityType ? ' · ' + a.activityType : '') + (a.notes ? '\nNote: ' + a.notes : '');
+      notifyInApp(m.id, { title, body, view: 'dwt', arg: String(a.date || ''), kind: 'dwt', by: a.blockedBy || 'server' });
+      mailTo(memberEmail(m), title, 'Hello ' + (m.name || '') + ',\n\n' + by + ' has blocked this time on your DWT (weekly planner):\n\n'
+        + (a.title || '') + '\n' + body + '\n\nIt is yours now — you can change, complete or clear it in BOSS'
+        + (site ? ': ' + site + '/#dwt' : '') + '.\n\n— BOSS', 'internal').catch(() => {});
+    } catch (e) { console.error('DWT block notice', e.message); }
+  }
+}
+/* channel: 'internal' for a letter to a team member (a reminder, a notice); left out, the server routes by
+   the recipient — a client's renewal reminder goes by the External channel. */
+/* html: { html, text, inline } — an HTML letter with its plain-text copy and embedded images (the DJT letters). */
+function mailTo(address, subject, body, channel, html) {
   return new Promise((resolve) => {
     if (!address) return resolve({ ok: false, message: 'no email address on the account' });
-    sendMail({ to: address, subject, body }, null, (status, json) => resolve({ ok: !!(json && json.ok), message: (json && json.message) || '' }));
+    const b = html ? { to: address, subject, body: html.html, html: true, channel: channel || '' } : { to: address, subject, body, channel: channel || '' };
+    sendMail(b, null, (status, json) => resolve({ ok: !!(json && json.ok), message: (json && json.message) || '' }),
+      html ? { textAlt: html.text || body, inline: html.inline } : undefined);
   });
 }
 /* Once per key, ever. The key is written before anything is sent, so two
@@ -7958,7 +10137,7 @@ async function attendanceReminders(now) {
   const until = minsOf(cfg.day.until);
   const site = process.env.CRM_PUBLIC_URL || '';
   for (const m of activeMembers()) {
-    if (m.attendanceExempt) continue;
+    if (m.attendanceExempt || cfg.punchExempt.indexOf(m.id) >= 0) continue;
     const leave = hrApprovedLeave(m.id, now.date);
     const rec = hrDayRecord(m.id, now.date);
     // 09:15 — nobody has punched in. Checked again right before each send.
@@ -7967,7 +10146,7 @@ async function attendanceReminders(now) {
         const r = await mailTo(memberEmail(m), 'Reminder: you have not punched in today',
           'Hello ' + (m.name || '') + ',\n\nIt is past ' + cfg.reminders.inAt + ' and BOSS has no punch in for you today ('
           + now.date + ').\n\nPlease punch in from the Dashboard' + (site ? ': ' + site : '') + '.\n\nIf you are on leave or working '
-          + 'elsewhere, speak to your reporting manager.\n\n— BOSS');
+          + 'elsewhere, speak to your reporting manager.\n\n— BOSS', 'internal');
         reminderLog({ kind: 'punch-in', channel: 'email', userId: m.id, date: now.date, ok: r.ok, message: r.message });
       }
       if (claim('in-push:' + m.id + ':' + now.date, now.date)) {
@@ -7996,7 +10175,7 @@ async function attendanceReminders(now) {
       if (claim('out-mail:' + m.id + ':' + now.date, now.date)) {
         const r = await mailTo(memberEmail(m), 'Reminder: you have not punched out today',
           'Hello ' + (m.name || '') + ',\n\nYou punched in today (' + now.date + ') and have not punched out yet. Punch out in BOSS before '
-          + cfg.day.until + (site ? ': ' + site : '') + '.\n\nIf you forgot and have already left, raise an attendance regularization.\n\n— BOSS');
+          + cfg.day.until + (site ? ': ' + site : '') + '.\n\nIf you forgot and have already left, raise an attendance regularization.\n\n— BOSS', 'internal');
         reminderLog({ kind: 'punch-out', channel: 'email', userId: m.id, date: now.date, ok: r.ok, message: r.message });
       }
     }
@@ -8020,6 +10199,17 @@ function activityDoneOn(a, date) {
   const recurring = (a.days && a.days.length > 1) || a.repeatWeekly;
   return a.status === 'Completed' && (!recurring || (a.completedOn || a.date) === date);
 }
+/* The day's Actual Work, first line — where dwtActivityBlock() in the page reads it. */
+function activityActualWork(a, date) {
+  const recurring = (a.days && a.days.length > 1) || a.repeatWeekly;
+  let own = a;
+  if (recurring) {
+    own = (a.doneOn && a.doneOn[date]) || (a.actualOn && a.actualOn[date]) || null;
+    if (!own && a.status === 'Completed' && (a.completedOn || a.date) === date) own = a;
+  }
+  const w = String((own && own.actualNotes) || '').trim().split(/\n/)[0].trim();
+  return w.length > 60 ? w.slice(0, 59) + '…' : w;
+}
 function activityOccursOn(a, day, startsMonday) {
   if ((a.skipDates || []).includes(day)) return false;
   if (day < a.date && !(a.days && a.days.length)) return false;
@@ -8038,20 +10228,35 @@ function activityOccursOn(a, day, startsMonday) {
   if (rec === 'monthly') return new Date(day + 'T12:00:00Z').getUTCDate() === new Date(a.date + 'T12:00:00Z').getUTCDate();
   return day === a.date;
 }
-function nameOfClient(id) { const c = storeList('clients').find((x) => x && x.id === id); return c ? (c.cmsName || '') : ''; }
-function nameOfLead(id) { const l = storeList('leads').find((x) => x && x.id === id); return l ? ((l.firstName || '') + ' ' + (l.lastName || '')).trim() : ''; }
+function nameOfClient(id) { const c = storeRowById('clients', id); return c ? (c.cmsName || '') : ''; }
+function nameOfLead(id) { const l = storeRowById('leads', id); return l ? ((l.firstName || '') + ' ' + (l.lastName || '')).trim() : ''; }
+/* MEETING ATTENDEES (10-12-2026). A meeting is on the day of its organizer and of every BOSS person
+   attending it — attendeesInternal (mapped from their registered email when the meeting was saved) and the
+   colleagues named at RMS Mode of Meeting (withTeam). The same rule as the page's meetingInternalIds. */
+function meetingPeopleIds(m) {
+  if (!m) return [];
+  const ids = [m.assignTo || m.createdBy].concat(Array.isArray(m.attendeesInternal) ? m.attendeesInternal : [], Array.isArray(m.withTeam) ? m.withTeam : []);
+  return Array.from(new Set(ids.filter((x) => typeof x === 'string' && x)));
+}
+function memberName(id) { const t = storeRowById('team', id); return t ? (t.name || id) : ''; }
+function meetingEndText(m) {
+  const at = clockMins(m && m.scheduledTime);
+  if (at === null) return '';
+  const end = clockMins(m.scheduledEndTime);
+  return clockText(end !== null && end > at ? end : at + (Number(m.durationMin) || 60));
+}
 /* Everything on somebody's day that has a start time, as the planner shows it. */
 function scheduledToday(memberId, date, startsMonday) {
   const out = [];
-  storeList('meetings').forEach((m) => {
-    if (!m || m.deletedAt || (m.assignTo || m.createdBy) !== memberId || m.scheduledDate !== date) return;
+  storeRows('meetings').forEach((m) => {
+    if (!m || m.deletedAt || m.scheduledDate !== date || !meetingPeopleIds(m).includes(memberId)) return;
     if (/completed|cancelled|not required/i.test(m.status || '')) return;
     const start = clockMins(m.scheduledTime);
     if (start === null) return;
     out.push({ kind: 'meeting', id: m.id, title: m.subject || m.meetingType || 'Meeting', start,
       who: m.clientId ? nameOfClient(m.clientId) : (m.withName || ''), link: m.meetingLink || '', where: m.location || '' });
   });
-  storeList('callEntries').forEach((c) => {
+  storeRows('callEntries').forEach((c) => {
     if (!c || c.deletedAt || (c.loggedBy || c.createdBy) !== memberId || c.callDate !== date) return;
     if (/completed|cancelled/i.test(c.status || '')) return;
     const start = clockMins(c.startTime);
@@ -8059,7 +10264,7 @@ function scheduledToday(memberId, date, startsMonday) {
     out.push({ kind: 'call', id: c.id, title: c.subject || ((c.callCategory || 'Call') + (c.callType ? ' (' + c.callType + ')' : '')), start,
       who: c.clientId ? nameOfClient(c.clientId) : (c.leadId ? nameOfLead(c.leadId) : ''), link: '', where: '' });
   });
-  storeList('workActivities').forEach((a) => {
+  storeRows('workActivities').forEach((a) => {
     if (!a || a.deletedAt || a.userId !== memberId || !activityOccursOn(a, date, startsMonday)) return;
     if (a.status === 'Cancelled') return;
     if (activityDoneOn(a, date)) return;
@@ -8114,7 +10319,7 @@ async function dwtReminders(now) {
           reminderLog({ kind: 'dwt-' + mk.which, channel: 'push', userId: m.id, date: now.date, ok: r.sent > 0, message: r.why });
         }
         if (p.email && !late) {
-          const r = await mailTo(memberEmail(m), title + ' at ' + when, body + (extra ? '\n\n' + extra.split(' · ').join('\n') : '') + '\n\n— BOSS');
+          const r = await mailTo(memberEmail(m), title + ' at ' + when, body + (extra ? '\n\n' + extra.split(' · ').join('\n') : '') + '\n\n— BOSS', 'internal');
           reminderLog({ kind: 'dwt-' + mk.which, channel: 'email', userId: m.id, date: now.date, ok: r.ok, message: r.message });
         }
       }
@@ -8217,56 +10422,87 @@ async function insuranceRenewalReminders(now) {
    service tasks due, meetings, reviews of their clients, business they
    logged and their DWT blocks — and only ever their own. Sent once a day
    from 09:00 in the firm's time zone, with a BOSS notification beside it.
-   Setup › General › "DJT: daily email at 9 AM" turns it off. */
-const DJT_DAILY_AT = 9 * 60;
+   Setup › General › "DJT: daily email" turns it off.
+
+   WHEN IT GOES IS SETUP'S (16-12-2026). The 09:00 was written into the code, and nothing stopped a letter
+   that could not go at 09:00 from going whenever the server next looked: the reminders were off on the live
+   server until the afternoon, and at 17:23 everybody was sent "Good morning — here is your day". Setup ›
+   General › "DJT: Send Time" says when (09:00 unless set) and "DJT: Do Not Send After" when a day's letter
+   is no longer worth sending (12:00 unless set; empty for no limit): a day missed past it is not sent late.
+   The greeting is the one for the hour it actually goes. */
+/* A Setup › General setting as the server reads it. Setup saves it in the settings store (settings['general.x']);
+   the DJT switches were read from config.general instead, where Setup never writes — so turning the DJT emails
+   off in Setup did not stop them (16-12-2026). Setup's value counts; config.general is read when Setup holds
+   none, as it always was. */
+function generalSetting(name) {
+  const s = (storeValue('settings', {}) || {})['general.' + name];
+  if (s && typeof s === 'object' && s.value !== undefined && s.value !== null) return s.value;
+  return ((storeObj('config').general) || {})[name];
+}
+function djtMailTimes() {
+  const sendAt = generalSetting('djtDailyAt');
+  const at = hhmmOk(sendAt) ? minsOf(sendAt) : 9 * 60;
+  const lim0 = generalSetting('djtSendUntil');
+  const lim = lim0 === undefined ? '12:00' : lim0;
+  const until = hhmmOk(lim) && minsOf(lim) > at ? minsOf(lim) : null;
+  return { at, until };
+}
+function greetingAt(mins) { return mins < 12 * 60 ? 'Good morning' : mins < 17 * 60 ? 'Good afternoon' : 'Good evening'; }
 function djtDayWork(memberId, date, startsMonday) {
   const out = [];
-  const clients = storeList('clients');
-  const clientOf = (id) => clients.find((c) => c && c.id === id) || null;
+  const clientOf = (id) => storeRowById('clients', id);
   const who = (r) => (r.clientId ? nameOfClient(r.clientId) : (r.leadId ? nameOfLead(r.leadId) : (r.withName || '')));
-  storeList('tasks').forEach((t) => {
+  storeRows('tasks').forEach((t) => {
     if (!t || t.deletedAt || t.parentTaskId || t.assignTo !== memberId || t.dueDate !== date) return;
     const tt = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(t.taskTime || '')) ? t.taskTime : '';
     out.push({ src: 'DST', title: t.description || t.taskType || t.id, detail: [t.taskType, who(t)].filter(Boolean).join(' · '), time: tt,
       status: t.overallStatus || 'Not Started', done: t.overallStatus === 'Completed', cancelled: t.overallStatus === 'Cancelled' });
   });
-  storeList('meetings').forEach((m) => {
-    if (!m || m.deletedAt || (m.assignTo || m.createdBy) !== memberId || m.scheduledDate !== date) return;
+  storeRows('meetings').forEach((m) => {
+    if (!m || m.deletedAt || m.scheduledDate !== date || !meetingPeopleIds(m).includes(memberId)) return;
     const at = clockMins(m.scheduledTime);
-    out.push({ src: m.isArc ? 'ARC' : 'Meeting', title: m.subject || m.meetingType || 'Meeting', detail: [m.meetingType, who(m)].filter(Boolean).join(' · '),
-      time: at === null ? '' : clockText(at), status: m.status || 'Scheduled', done: m.status === 'Completed', cancelled: m.status === 'Cancelled' });
+    const org = m.assignTo || m.createdBy, end = meetingEndText(m);
+    const others = meetingPeopleIds(m).filter((id) => id !== org).map(memberName).filter(Boolean)
+      .concat(Array.isArray(m.attendeesExternal) ? m.attendeesExternal : []);
+    out.push({ src: m.isArc ? 'ARC' : 'Meeting', title: m.subject || m.meetingType || 'Meeting',
+      detail: [m.meetingType, who(m), org && org !== memberId ? 'Organizer: ' + memberName(org) : '', others.length ? 'Attendees: ' + others.join(', ') : '',
+        m.agenda ? 'Agenda: ' + String(m.agenda).split(/\n/)[0].slice(0, 80) : ''].filter(Boolean).join(' · '),
+      time: at === null ? '' : clockText(at) + (end ? '–' + end : ''), status: m.status || 'Scheduled', done: m.status === 'Completed', cancelled: m.status === 'Cancelled' });
   });
-  storeList('reviews').forEach((r) => {
+  storeRows('reviews').forEach((r) => {
     if (!r || r.deletedAt || r.meetingDate !== date) return;
     const c = clientOf(r.clientId);
     if (!c || c.rmName !== memberId) return;
     const closed = /^closed$/i.test(String(r.rmsStatus || ''));
     out.push({ src: 'RMS', title: r.reviewType || 'Portfolio Review', detail: c.cmsName || '', status: closed ? 'Completed' : 'Open', done: closed, cancelled: false });
   });
-  storeList('businessEntries').forEach((b) => {
+  storeRows('businessEntries').forEach((b) => {
     if (!b || b.deletedAt || b.createdBy !== memberId || String(b.createdAt || '').slice(0, 10) !== date) return;
     out.push({ src: 'DBT', title: (b.productCategory || 'Business') + (b.amount ? ' — ' + inr(b.amount) : ''), detail: [b.transactionType, who(b)].filter(Boolean).join(' · '),
       status: b.status || 'Not Started', done: b.status === 'Completed', cancelled: false });
   });
-  storeList('workActivities').forEach((a) => {
+  storeRows('workActivities').forEach((a) => {
     if (!a || a.deletedAt || a.userId !== memberId || !activityOccursOn(a, date, startsMonday)) return;
     const at = clockMins(a.plannedStart);
     const done = activityDoneOn(a, date);
-    out.push({ src: 'DWT', title: a.title || a.activityType || 'Activity', detail: [a.activityType, who(a)].filter(Boolean).join(' · '),
+    /* (09-12-2026) The day's Actual Work names the job, as on the week (dwtShownTitle in the page). */
+    const planned = a.title || a.activityType || 'Activity';
+    const work = activityActualWork(a, date);
+    out.push({ src: 'DWT', title: work || planned, detail: [work && work !== planned ? 'Planned: ' + planned : '', a.activityType, who(a)].filter(Boolean).join(' · '),
       time: at === null ? '' : clockText(at), status: done ? 'Completed' : (a.status === 'Cancelled' ? 'Cancelled' : 'Planned'), done, cancelled: a.status === 'Cancelled' });
   });
   return out.sort((x, y) => String(x.time || 'zz').localeCompare(String(y.time || 'zz')));
 }
-function djtDailyLetter(m, today, startsMonday) {
+function djtDailyLetter(m, today, startsMonday, greeting) {
   const yday = addDays(today, -1);
   const was = djtDayWork(m.id, yday, startsMonday), now = djtDayWork(m.id, today, startsMonday);
-  const entry = storeList('djtEntries').find((e) => e && e.userId === m.id && e.date === yday) || {};
+  const entry = storeRows('djtEntries').find((e) => e && e.userId === m.id && e.date === yday) || {};
   if (!was.length && !now.length && !entry.learning && !entry.breakdown && !entry.breakthrough) return null;
   const line = (w) => '  ' + (w.done ? '✓' : w.cancelled ? '✗' : '•') + ' ' + (w.time ? w.time + ' ' : '') + '[' + w.src + '] ' + w.title
     + (w.detail ? ' — ' + w.detail : '') + (w.done || w.cancelled ? '' : ' (' + w.status + ')');
   const doneY = was.filter((w) => w.done), openY = was.filter((w) => !w.done && !w.cancelled);
   const firm = (storeObj('config').company || {}).name || 'BOSS';
-  const parts = ['Good morning ' + (String(m.name || '').split(' ')[0] || '') + ',', '',
+  const parts = [(greeting || 'Good morning') + ' ' + (String(m.name || '').split(' ')[0] || '') + ',', '',
     'Here is your day from the Daily Job Tracker.', '',
     'YESTERDAY — ' + fmtDay(yday) + ' (' + doneY.length + ' of ' + was.length + ' done)'];
   if (doneY.length) parts.push('Completed:', ...doneY.map(line));
@@ -8278,24 +10514,125 @@ function djtDailyLetter(m, today, startsMonday) {
   if (now.length) parts.push(...now.map(line)); else parts.push('  Nothing is on your list yet.');
   const site = process.env.CRM_PUBLIC_URL || '';
   parts.push('', 'Open BOSS' + (site ? ' (' + site.replace(/\/$/, '') + ')' : '') + ' › Operations › DJT to tick off or carry forward.', '', '— ' + firm);
+  const look = djtMailLook();
+  const html = djtMail.selfLetterHtml({ firstName: String(m.name || '').split(' ')[0] || '', greeting, person: djtPerson(m), was, now, entry,
+    ydayLabel: fmtDay(yday), todayLabel: fmtDay(today), firm, logo: look.src, site: site.replace(/\/$/, '') });
   return { subject: 'Your day: ' + now.length + ' job' + (now.length === 1 ? '' : 's') + ' today · ' + doneY.length + ' of ' + was.length + ' done yesterday',
-    body: parts.join('\n'), today: now.length, doneY: doneY.length, totalY: was.length, openY: openY.length };
+    body: parts.join('\n'), html: { html, text: parts.join('\n'), inline: look.inline },
+    today: now.length, doneY: doneY.length, totalY: was.length, openY: openY.length, was, now, entry };
 }
+/* ---- the DJT letters' look and the people in them (09-12-2026) ----
+   The logo goes inside the mail (cid:) when it is an uploaded image, so Gmail and Outlook show it without
+   fetching anything; a logo kept as a web address is linked. A very large upload is left out (the
+   firm's name stands in its place) rather than making every morning letter heavy. */
+const djtMail = require('./djt-mail');
+function djtMailLook() {
+  const logo = String(branding().logo || '');
+  const m = /^data:(image\/(?:png|jpeg|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(logo);
+  if (m && m[2].length < 400 * 1024) return { src: 'cid:boss-logo', inline: [{ cid: 'boss-logo', contentType: m[1], content: m[2].replace(/\s/g, '') }] };
+  if (/^https:\/\//.test(logo)) return { src: logo, inline: [] };
+  return { src: '', inline: [] };
+}
+/* A person's reporting managers: managerIds (the first is the primary), or the older parentUserId. */
+function djtManagerIds(t) {
+  const ids = Array.isArray(t.managerIds) && t.managerIds.length ? t.managerIds : (t.parentUserId ? [t.parentUserId] : []);
+  return ids.filter((id) => id && id !== t.id);
+}
+/* A person's department, as named in Setup › Departments (the first, when there are several), or the
+   older free-text department. */
+function djtDepartment(t) {
+  const all = (storeObj('config').departments) || [];
+  const ids = Array.isArray(t.departments) ? t.departments : [];
+  const name = ids.map((id) => (all.find((d) => d && d.id === id) || {}).name).filter(Boolean)[0] || t.department || '';
+  return String(name).trim() || 'No department';
+}
+function djtPerson(t) {
+  const team = storeRows('team');
+  const boss = team.find((x) => x && x.id === djtManagerIds(t)[0]);
+  return { name: t.name || '', designation: t.designation || t.role || '', department: djtDepartment(t), manager: boss ? boss.name || '' : '' };
+}
+/* Everybody below a manager in the reporting line, directly or further down — through every manager a
+   person reports to, and safe against a loop in the line. */
+function djtReportsUnder(managerId) {
+  const team = storeRows('team').filter((t) => t && t.id && !t.deletedAt);
+  const out = new Set(), queue = [managerId];
+  while (queue.length) {
+    const cur = queue.shift();
+    team.forEach((t) => {
+      if (t.id === managerId || out.has(t.id) || djtManagerIds(t).indexOf(cur) < 0) return;
+      out.add(t.id); queue.push(t.id);
+    });
+  }
+  return out;
+}
+/* A manager's team letters: one per department of the people below them who have a DJT day to report. */
+function djtTeamLetters(manager, letters, today, greeting) {
+  const under = djtReportsUnder(manager.id);
+  if (!under.size) return [];
+  const byDept = new Map();
+  activeMembers().forEach((t) => {
+    if (!under.has(t.id) || !letters.has(t.id)) return;
+    const p = djtPerson(t), L = letters.get(t.id);
+    if (!byDept.has(p.department)) byDept.set(p.department, []);
+    byDept.get(p.department).push({ person: p, was: L.was, now: L.now, entry: L.entry });
+  });
+  const firm = (storeObj('config').company || {}).name || 'BOSS';
+  const site = (process.env.CRM_PUBLIC_URL || '').replace(/\/+$/, '');
+  const look = djtMailLook();
+  return [...byDept.keys()].sort((a, b) => a.localeCompare(b)).map((department) => {
+    const people = byDept.get(department).sort((a, b) => a.person.name.localeCompare(b.person.name));
+    const d = { firstName: String(manager.name || '').split(' ')[0] || '', greeting, department, people, firm, logo: look.src, site,
+      ydayLabel: fmtDay(addDays(today, -1)), todayLabel: fmtDay(today) };
+    const done = people.reduce((n, p) => n + p.was.filter((w) => w.done).length, 0), planned = people.reduce((n, p) => n + p.was.length, 0);
+    return { department, count: people.length,
+      subject: 'Team DJT · ' + department + ': ' + done + ' of ' + planned + ' done yesterday · ' + people.length + ' ' + (people.length === 1 ? 'person' : 'people'),
+      text: djtMail.teamLetterText(d), html: djtMail.teamLetterHtml(d), inline: look.inline };
+  });
+}
+/* The letters are worked out once a day: after a pass that went through everybody, later ticks that day
+   do nothing — unless the active team has changed since (somebody added), when it runs again; the ledger
+   (claim) still keeps anybody from getting a letter twice. It used to work out every letter every 30 s,
+   all day, to find each one already sent (15-12-2026). */
+let djtSwept = { date: '', team: '' };
 async function djtDailyEmails(now) {
-  if (now.mins < DJT_DAILY_AT) return;
+  const when = djtMailTimes();
+  if (now.mins < when.at) return;
+  if (when.until !== null && now.mins >= when.until) return;      // too late for today's letter: it is not sent late
+  const teamSig = activeMembers().map((m) => m.id).sort().join(',');
+  if (djtSwept.date === now.date && djtSwept.team === teamSig) return;
+  await djtDailyEmailsNow(now);
+  djtSwept = { date: now.date, team: teamSig };
+}
+async function djtDailyEmailsNow(now) {
   const cfg = storeObj('config');
-  if ((cfg.general || {}).djtDailyEmail === false) return;
+  if (generalSetting('djtDailyEmail') === false) return;
   const held = cfg.mailOutflow === false ? 'Email outflow is switched off' : '';
   const startsMonday = ((cfg.general || {}).weekStartsOn) !== 'Sunday';
+  const letters = new Map();
   for (const m of activeMembers()) {
-    const letter = djtDailyLetter(m, now.date, startsMonday);
+    const letter = djtDailyLetter(m, now.date, startsMonday, greetingAt(now.mins));
     if (!letter) continue;
+    letters.set(m.id, letter);
     if (!claim('djt-daily:' + m.id + ':' + now.date, now.date)) continue;
     notifyInApp(m.id, { title: letter.subject, kind: 'djt-daily', view: 'djt', arg: now.date,
       body: letter.today + ' on today\'s list; yesterday ' + letter.doneY + ' of ' + letter.totalY + ' done' + (letter.openY ? ', ' + letter.openY + ' still open' : '') + '.' });
     const address = memberEmail(m);
-    const r = held ? { ok: false, message: held + ' — nothing was sent.' } : await mailTo(address, letter.subject, letter.body);
+    const r = held ? { ok: false, message: held + ' — nothing was sent.' } : await mailTo(address, letter.subject, letter.body, 'internal', letter.html);
     reminderLog({ kind: 'djt-daily', channel: 'email', userId: m.id, date: now.date, ok: r.ok, message: r.message || (address ? '' : 'no email address') });
+  }
+  /* TEAM LETTERS (09-12-2026). A manager is also sent the day of the people below them in the reporting
+     line — directly or further down — one email per department. Setup › General › "DJT: team report
+     email" turns these off without touching the personal letters. */
+  if (generalSetting('djtTeamEmail') === false) return;
+  for (const m of activeMembers()) {
+    let team;
+    try { team = djtTeamLetters(m, letters, now.date, greetingAt(now.mins)); } catch (e) { console.error('DJT team letter', e.message); continue; }
+    for (const t of team) {
+      if (!claim('djt-team:' + m.id + ':' + t.department.toLowerCase() + ':' + now.date, now.date)) continue;
+      const address = memberEmail(m);
+      const r = held ? { ok: false, message: held + ' — nothing was sent.' } : await mailTo(address, t.subject, t.text, 'internal', { html: t.html, text: t.text, inline: t.inline });
+      reminderLog({ kind: 'djt-team', channel: 'email', userId: m.id, date: now.date, department: t.department, people: t.count, ok: r.ok, message: r.message || (address ? '' : 'no email address') });
+    }
   }
 }
 
@@ -8354,6 +10691,57 @@ app.get('/api/reminders/log', checkApiKey, (req, res) => {
   const all = user && user.role === 'admin';
   const rows = reminders.log.filter((r) => all || (member && r.userId === member.id)).slice(-300).reverse();
   res.json({ rows, devices: member ? (reminders.subs[member.id] || []).length : 0, timezone: BUSINESS_TZ, now: bizNow() });
+});
+/* A TEAM MEMBER'S DJT (17-12-2026). Asked for: "a user see their team member djt and also see the team
+   member's team member djt and admin see all". The DJT page is drawn from the record stores, and a
+   manager whose access scope is "own" is not sent their team's tasks, meetings, reviews or business —
+   so a report's day showed empty. This sends, for one person below the asker in the reporting line
+   (any manager mapping, every level down) and for the days asked, only the rows that day is drawn from,
+   with clients and leads reduced to their names. Admins and scope "all" already hold everything. */
+function djtBelow(managerId) {
+  const team = storeRows('team'), out = new Set(), queue = [managerId], seen = new Set();
+  while (queue.length) {
+    const id = queue.shift();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    team.forEach((t) => { if (t && t.id && t.id !== managerId && !out.has(t.id) && djtManagerIds(t).includes(id)) { out.add(t.id); queue.push(t.id); } });
+  }
+  return out;
+}
+app.get('/api/djt/rows', checkApiKey, (req, res) => {
+  const user = signedInUser(req);
+  const v = access.viewer(user);
+  const target = String(req.query.user || '');
+  const day = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) ? String(s) : '');
+  const from = day(req.query.from), to = day(req.query.to);
+  if (!target || !from || !to || to < from || addDays(from, 7) < to) return res.status(400).json({ error: 'user, from and to (at most a week) are needed' });
+  if (!v.full) {
+    if (!v.m || v.none) return res.status(403).json({ error: 'Not signed in as a team member.' });
+    /* or somebody an administrator granted them sight of (Setup › Data Access & Visibility, 22-12-2026) */
+    if (target !== v.m.id && !djtBelow(v.m.id).has(target) && !(v.granted && v.granted.has(target)))
+      return res.status(403).json({ error: 'That person does not report to you, and you have not been given access to their data.' });
+    if (!access.can(v, 'DST', 'view')) return res.status(403).json({ error: 'No access to the Daily Job Tracker.' });
+  }
+  const lo = addDays(from, -1), hi = addDays(to, 1);
+  const inDays = (d) => !!d && d >= from && d <= to, near = (d) => !!d && d >= lo && d <= hi;
+  const tasks = [], parents = new Map();
+  storeRows('tasks').forEach((t) => {
+    if (!t || t.deletedAt || !t.parentTaskId || !near(String(t.assignedDate || t.dueDate || '').slice(0, 10))) return;
+    const p = storeRowById('tasks', t.parentTaskId);
+    if (t.assignTo !== target && !(p && p.assignTo === target)) return;
+    tasks.push(t);
+    if (p) parents.set(String(p.id), p);
+  });
+  const meetings = storeRows('meetings').filter((m) => m && !m.deletedAt && inDays(m.scheduledDate) && meetingPeopleIds(m).includes(target));
+  const reviews = storeRows('reviews').filter((r) => r && !r.deletedAt && inDays(r.meetingDate) && (storeRowById('clients', r.clientId) || {}).rmName === target);
+  const businessEntries = storeRows('businessEntries').filter((b) => b && !b.deletedAt && b.createdBy === target && near(String(b.createdAt || '').slice(0, 10)));
+  const hrLearning = storeRows('hrLearning').filter((r) => r && r.userId === target && inDays(r.date));
+  const cids = new Set(), lids = new Set();
+  [].concat(tasks, Array.from(parents.values()), meetings, reviews, businessEntries).forEach((r) => { if (r.clientId) cids.add(String(r.clientId)); if (r.leadId) lids.add(String(r.leadId)); });
+  const clients = Array.from(cids).map((id) => storeRowById('clients', id)).filter(Boolean).map((c) => ({ id: c.id, cmsName: c.cmsName, rmName: c.rmName, branch: c.branch }));
+  const leads = Array.from(lids).map((id) => storeRowById('leads', id)).filter(Boolean).map((l) => ({ id: l.id, firstName: l.firstName, lastName: l.lastName }));
+  res.set('Cache-Control', 'no-store').json({ user: target, from, to,
+    rows: { tasks: tasks.concat(Array.from(parents.values())), meetings, reviews, businessEntries, hrLearning, clients, leads } });
 });
 /* Attendance as the server sees it today, for the page to check itself against. */
 app.get('/api/attendance/today', checkApiKey, (req, res) => {
@@ -8470,14 +10858,39 @@ function stampedPage(cb) {
     fs.readFile(file, 'utf8', (e2, html) => {
       if (e2) return cb(e2);
       const stamp = '<script>window.CRM_BUILD=' + JSON.stringify(BUILD_ID) + ';window.CRM_BUILD_STAMPED=true;</script>';
-      const out = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + stamp) : stamp + html;
+      let out = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + stamp) : stamp + html;
+      out = versionAssetUrls(out);
       const raw = Buffer.from(out, 'utf8');
       zlib.gzip(raw, { level: 9 }, (e3, gz) => {
         if (e3) return cb(e3);
-        Object.assign(pageCache, { key, raw, gz, tag: 'W/"p-' + key.replace(/[^\w-]/g, '') + '"' });
+        Object.assign(pageCache, { key, raw, gz, br: null, tag: 'W/"p-' + key.replace(/[^\w-]/g, '') + '"' });
+        /* The brotli copy takes some seconds at its best setting; it is made in the background and served
+           from when it is ready — gzip until then. */
+        zlib.brotliCompress(raw, brotliOpts(11, raw.length), (e4, br) => { if (!e4 && pageCache.key === key) pageCache.br = br; });
         cb(null, pageCache);
       });
     });
+  });
+}
+/* THE PAGE'S OWN SCRIPTS ARE ASKED FOR ONCE PER VERSION (09-12-2026). Each of the ~20 script and style
+   files the page loads was asked about again on every open (max-age=0), one round trip each before
+   anything ran. The page now names each with its version (?v=size-mtime), and a named version is kept by
+   the browser for a year: a deploy that changes a file changes its name, so it is fetched at once. */
+const assetVersions = new Map();
+function assetVersion(rel) {
+  try {
+    const file = path.join(PUBLIC_DIR, rel);
+    if (file.indexOf(PUBLIC_DIR + path.sep) !== 0) return '';
+    const st = fs.statSync(file);
+    return st.isFile() ? st.size.toString(36) + '-' + Math.round(st.mtimeMs).toString(36) : '';
+  } catch (e) { return ''; }
+}
+function versionAssetUrls(html) {
+  return html.replace(/(<script\b[^>]*\bsrc="|<link\b[^>]*\bhref=")\/([A-Za-z0-9_\/.-]+\.(?:js|css))"/g, (m, pre, rel) => {
+    if (rel === 'config.js') return m;                // written per sign-in, never kept
+    const v = assetVersion(rel);
+    if (v) assetVersions.set('/' + rel, v);
+    return v ? pre + '/' + rel + '?v=' + v + '"' : m;
   });
 }
 function sendPage(req, res, next) {
@@ -8488,8 +10901,9 @@ function sendPage(req, res, next) {
     res.setHeader('ETag', pg.tag);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (req.get('If-None-Match') === pg.tag) { res.status(304); return res.end(); }
-    const gz = acceptsGzip(req), body = gz ? pg.gz : pg.raw;
-    if (gz) res.setHeader('Content-Encoding', 'gzip');
+    const br = pg.br && acceptsBrotli(req), gz = !br && acceptsGzip(req), body = br ? pg.br : gz ? pg.gz : pg.raw;
+    if (br) res.setHeader('Content-Encoding', 'br');
+    else if (gz) res.setHeader('Content-Encoding', 'gzip');
     res.setHeader('Content-Length', body.length);
     res.status(200);
     return req.method === 'HEAD' ? res.end() : res.end(body);
@@ -8511,6 +10925,12 @@ var sdcServer = require('./skill-center-server').install({ app, checkApiKey, sig
   dataDir: MEDIA_ROOT, s3: null, cluster: null, preload: null, putList, writeToDisk,
   // Lesson videos kept in OneDrive play through the Microsoft 365 connection (Setup → Connections).
   microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
+/* CLIENT DOCUMENTS IN ONEDRIVE (08-12-2026): CIF documents are stored in the firm's OneDrive, one folder
+   per client; BOSS keeps only the notes (client-docs-server.js). A file OneDrive cannot take at once waits
+   in MEDIA_ROOT/client-docs-queue (outside the data folder, so never copied into the deploy backups). */
+var clientDocs = require('./client-docs-server').install({ app, checkApiKey, signedInUser, store, storeList, storeValue, putList, writeToDisk,
+  publishChange, access, queueDir: process.env.CRM_DOCS_QUEUE_DIR || path.join(MEDIA_ROOT, 'client-docs-queue'),
+  microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
 require('./lms-videos').install({ app, express, checkApiKey, signedInUser, storeList, store, writeToDisk, writeHistory, publishChange,
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
 /* WEBINAR MANAGEMENT (12-12-2026): webinars.js — admin API, the website's public API,
@@ -8528,6 +10948,11 @@ app.use((req, res, next) => {
   next();
 });
 const gzFiles = new Map();
+/* A file asked for by the version the page named is kept by the browser; any other ask is checked again. */
+function assetCacheHeader(req) {
+  const v = req.query && req.query.v;
+  return v && assetVersions.get(req.path) === v ? 'public, max-age=31536000, immutable' : 'public, max-age=0';
+}
 app.use((req, res, next) => {
   if ((req.method !== 'GET' && req.method !== 'HEAD') || !acceptsGzip(req)) return next();
   const p = req.path;
@@ -8540,18 +10965,26 @@ app.use((req, res, next) => {
     const tag = 'W/"gz-' + st.size.toString(16) + '-' + Math.round(st.mtimeMs).toString(16) + '"';
     const type = /\.html$/i.test(file) ? 'text/html; charset=utf-8' : /\.css$/i.test(file) ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
     res.setHeader('Vary', 'Accept-Encoding');
-    res.setHeader('Cache-Control', 'public, max-age=0');
+    res.setHeader('Cache-Control', assetCacheHeader(req));
     res.setHeader('ETag', tag);
     if (req.get('If-None-Match') === tag) { res.status(304); return res.end(); }
-    const send = (gz) => {
-      res.setHeader('Content-Type', type); res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Content-Length', gz.length);
-      res.status(200); return req.method === 'HEAD' ? res.end() : res.end(gz);
+    const wantBr = acceptsBrotli(req);
+    const send = (hit) => {
+      const br = wantBr && hit.br, body = br ? hit.br : hit.gz;
+      res.setHeader('Content-Type', type); res.setHeader('Content-Encoding', br ? 'br' : 'gzip'); res.setHeader('Content-Length', body.length);
+      res.status(200); return req.method === 'HEAD' ? res.end() : res.end(body);
     };
     const hit = gzFiles.get(file);
-    if (hit && hit.tag === tag) return send(hit.gz);
+    if (hit && hit.tag === tag) return send(hit);
     fs.readFile(file, (e2, buf) => {
       if (e2) return next();
-      zlib.gzip(buf, { level: 9 }, (e3, gz) => { if (e3) return next(); gzFiles.set(file, { tag, gz }); send(gz); });
+      zlib.gzip(buf, { level: 9 }, (e3, gz) => {
+        if (e3) return next();
+        const entry = { tag, gz, br: null };
+        gzFiles.set(file, entry);
+        zlib.brotliCompress(buf, brotliOpts(11, buf.length), (e4, br) => { if (!e4) entry.br = br; });
+        send(entry);
+      });
     });
   });
 });
@@ -8562,7 +10995,33 @@ const HOST = process.env.HOST || '0.0.0.0'; // in production bind to 127.0.0.1 s
 repairFqOnLeads();
 try { if (mergeDuplicateReviews()) writeToDisk(); } catch (e) { console.error('Merging duplicate reviews failed:', e && e.message); }
 try { if (restoreDwtRemoved()) writeToDisk(); } catch (e) { console.error('Restoring DWT items failed:', e && e.message); }
+try { if (restoreConversionHistory()) writeToDisk(); } catch (e) { console.error('Restoring conversion history failed:', e && e.message); }
 try { if (mergeBranches()) writeToDisk(); } catch (e) { console.error('Merging branch names failed:', e && e.message); }
+deltaLoad();
+/* Stopped (a deploy, a restart): a data write under way is let finish — it used to be cut off, and the
+   file swap only kept the old one — and the list versions are kept for after the restart. */
+let stopping = false;
+function stopCleanly(sig) {
+  if (stopping) return;
+  stopping = true;
+  /* Every save is already in data.json or its journal (written as it happens), so stopping at any moment
+     loses nothing. data.json is still made whole before exiting, so that the file on its own is complete
+     whenever the server is stopped — for older code put back by a rollback, or a copy taken of it alone.
+     Given 60 s; if that runs out the journal is replayed at the next start. */
+  try { notifyFlushNow(); } catch (e) { console.error('Notifications at stop:', e.message); }
+  let gone = false;
+  const finish = () => {
+    if (gone) return;
+    gone = true;
+    try { if (JOURNAL_ON && jFd !== null) journalChanges(); } catch (e) { console.error('Journal at stop:', e.message); }
+    deltaSave();
+    process.exit(0);
+  };
+  setTimeout(finish, 60000).unref();
+  try { compactStore(finish); } catch (e) { console.error('Writing data.json at stop failed:', e.message); finish(); }
+}
+process.on('SIGTERM', () => stopCleanly('SIGTERM'));
+process.on('SIGINT', () => stopCleanly('SIGINT'));
 app.listen(PORT, HOST, (err) => {
   /* Express 5 hands a failed listen (the port already taken — an old copy
      still running) to this callback instead of throwing. Said, and stopped:

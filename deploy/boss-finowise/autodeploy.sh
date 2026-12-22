@@ -54,6 +54,7 @@ install_and_start() {   # $1 = commit
   ria_packages &&
   as_app "$NODE" --check $APP/server.js &&
   systemctl restart $SERVICE &&
+  { systemctl try-restart ria-engine-$U 2>/dev/null || true; } &&   # RIA AI's Python engine, when installed
   healthy
 }
 

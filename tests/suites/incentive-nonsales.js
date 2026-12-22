@@ -50,30 +50,34 @@ suite(async t => {
 
   t.section('who is paid which way');
 
-  await t.step('the central rule decides, and the account overrules it', async () => {
+  /* (10-12-2026) The department decides now: a method set on the account, or a role rule, applies only to
+     somebody in no department (asked: "map the incentive model according to department"). */
+  await t.step('the department decides; the role and account rules apply only to somebody in no department', async () => {
     await t.eval(SEED);
     const r = await t.eval(async ()=>{
       const say = id => incCategoryOf(id) + ' (' + incCategoryWhy(id) + ')';
-      const byDept = say('USR-INC0'), none = say('USR-INC1');
-      /* A role rule as well as a department one. */
+      const byDept = say('USR-INC0'), otherDept = say('USR-INC1');
       DB.config.incentive = Object.assign({}, DB.config.incentive,
         {salesRoles:[roleOf(DB.team.find(x=>x.id === 'USR-INC2'))]});
+      const roleInDept = say('USR-INC2');
+      const u2 = DB.team.find(x=>x.id === 'USR-INC2'); setUserDepartments(u2, []);
       const byRole = say('USR-INC2');
-      /* And the account beats both. */
+      u2.incentiveCategory = 'nonSales';
+      const pinnedNoDept = say('USR-INC2');
       DB.team.find(x=>x.id === 'USR-INC0').incentiveCategory = 'nonSales';
-      const pinned = say('USR-INC0');
+      const pinnedInDept = say('USR-INC0');
       DB.config.incentive = Object.assign({}, DB.config.incentive, {salesRoles:[]});
       delete DB.team.find(x=>x.id === 'USR-INC0').incentiveCategory;
-      return {byDept, none, byRole, pinned};
+      delete u2.incentiveCategory; setUserDepartments(u2, ['DEP-ZOPS']);
+      return {byDept, otherDept, roleInDept, byRole, pinnedNoDept, pinnedInDept};
     });
-    if(!/^sales \(their department, ZZ Sales Floor\)/.test(r.byDept))
-      throw new Error('the department rule gave: ' + r.byDept);
-    if(!/^nonSales \(no sales rule matches them\)/.test(r.none))
-      throw new Error('somebody matching nothing gave: ' + r.none);
-    if(!/^sales \(their role, /.test(r.byRole)) throw new Error('the role rule gave: ' + r.byRole);
-    if(!/^nonSales \(set on this account\)/.test(r.pinned))
-      throw new Error('the account did not overrule the department: ' + r.pinned);
-    return 'department → sales, role → sales, neither → non-sales, and the account wins';
+    if(!/^sales \(their department, ZZ Sales Floor\)/.test(r.byDept)) throw new Error('the department rule gave: ' + r.byDept);
+    if(!/^nonSales \(their department, ZZ Back Office\)/.test(r.otherDept)) throw new Error('a non-sales department gave: ' + r.otherDept);
+    if(!/^nonSales \(their department/.test(r.roleInDept)) throw new Error('a role beat the department: ' + r.roleInDept);
+    if(!/^sales \(their role, /.test(r.byRole)) throw new Error('the role rule (no department) gave: ' + r.byRole);
+    if(!/^nonSales \(set on this account\)/.test(r.pinnedNoDept)) throw new Error('the account (no department) gave: ' + r.pinnedNoDept);
+    if(!/^sales \(their department, ZZ Sales Floor\)/.test(r.pinnedInDept)) throw new Error('the account beat the department: ' + r.pinnedInDept);
+    return 'department → its method, whatever the role or account; no department → the account, then the role';
   });
 
   await t.step('nobody is on both methods at once', async () => {

@@ -294,6 +294,9 @@ command -v certbot >/dev/null || apt-get install -y -q certbot python3-certbot-n
 certbot --nginx $READY --cert-name "$U" --expand --redirect --non-interactive --agree-tos \
   --register-unsafely-without-email --keep-until-expiring
 
+# HTTP/2: over HTTP/1.1 a browser has only six connections to the site (11-12-2026).
+bash "$APP/deploy/boss-finowise/enable-http2.sh" || echo "(HTTP/2 was not turned on; the site works over HTTP/1.1 - see the message above)"
+
 say "Done"
 for d in $ALL_DOMAINS; do echo "  https://$d"; done
 echo "  Partners sign in at https://$PARTNER_DOMAIN, company staff at https://$COMPANY_DOMAIN."

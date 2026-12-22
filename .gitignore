@@ -34,3 +34,21 @@ ria-data/
 # Browser-suite scratch (servers, stores, logs)
 tests/.work/
 tests/.times
+push-vapid.json
+
+# SOP source decks: their screenshots often show clients (names, PAN, Aadhaar). They stay out of git;
+# scripts/sops-build.js reads them from here (or --src) and writes PDFs to the server data folder.
+sops-src/
+
+# RIA AI Python engine: its database lives beside data.json on the server, never in git
+ria-engine.sqlite
+*.sqlite
+__pycache__/
+
+# Internal chat: the live messages, beside data.json on the server
+chat.db
+chat.db-*
+# Trendlyne stock-score sheet uploaded in Setup: beside data.json on the server, never in git
+trendlyne-sheet.json
+trendlyne-sheet.json.*.tmp
+vm-peer-returns.json

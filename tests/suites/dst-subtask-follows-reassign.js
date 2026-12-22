@@ -40,9 +40,13 @@ suite(async t => {
 
   await t.step('reassigning the task moves its open sub-tasks, and leaves the done one with who did it', async () => {
     const r = await t.eval(async ({p1, b, open1, done1})=>{
+      /* Since 22-12-2026 a task given to somebody else waits for them to approve it (task-approvals.js, its own
+         suite). This step is about the sub-tasks following the hand-over, so it is made as it was before:
+         the approval is switched off in this page's memory only, for this one save. */
+      DB.config.taskAcceptanceOff = true;
       navigate('dst', 'edit:' + p1); await new Promise(z=>setTimeout(z, 250));
       document.getElementById('f_assignTo').value = b;
-      await saveTaskForm('edit:' + p1, false); await new Promise(z=>setTimeout(z, 300));
+      try { await saveTaskForm('edit:' + p1, false); await new Promise(z=>setTimeout(z, 300)); } finally { delete DB.config.taskAcceptanceOff; }
       const srv = await sget('tasks', []);
       const s = id => srv.find(x=>x.id === id) || {};
       const audit = (DB.auditLog || []).some(x=>x.recordId === p1 && x.action === 'Sub-Tasks Reassigned');

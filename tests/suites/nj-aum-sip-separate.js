@@ -116,6 +116,33 @@ suite(async t => {
     return 'one SIP of ₹2,500';
   });
 
+  await t.step('NJ\'s transaction-wise Scheme Wise Valuation Report: one holding per scheme from its heading and Sub Total, never the folio as the scheme', async () => {
+    /* the layout of the report a user uploaded (07-12-2026): no Scheme column — each scheme a heading line, then one line per
+       purchase with the folio ("*" = dematerialised), then the scheme's Sub Total; synthetic names and figures */
+    const r = await t.eval(async ()=>{
+      const H = ['Sr. No.', 'Investor', 'UCC', 'ISIN', 'Folio No', 'Date', 'Sub Type', 'Amount (₹)', 'Div.Reinv. (₹)', 'NAV (₹)', 'No Of Unit', 'NAV Date', 'Trn Days',
+        'Current NAV (₹)', 'Current Value (₹)', 'Div R (₹)', 'Div P (₹)', 'Total (₹)', 'Annualized Return (%)', 'Abs. Return(%)'];
+      const line = (n, isin, folio, amt, units, val) => [String(n), 'ZZ Txn Investor', '900001', isin, folio, '05-01-2024', 'SIP', String(amt), '-', '10.0000', String(units), '05-12-2026', '700', '12.00', String(val), '-', '-', String(val), '12.10', '20.00'];
+      const rows = [['Scheme Wise - Valuation Report As on Date : 05-12-2026'], [''], ['ZZ Txn Investor', '', 'Your Relationship Handler'],
+        ['Address', 'ZZ Street', 'Name'], ['City', 'ZZ City', 'Mobile'], [''], H,
+        ['ZZ Alpha Large Cap Fund - Gr'], line(1, 'INF000ZZ0101', '*90000001', 1000, 100, 1200), line(2, 'INF000ZZ0101', '*90000001', 1000, 90, 1080),
+        ['Sub Total', '', '', '', '', '', '', '2000', '0', '10.5', '190', '', '', '', '2280', '0', '0', '2280', '12.10', '14.00'], ['Return : 12.10% | Weighted Avg. Abs. Return : 14.00'],
+        ['ZZ Beta Mid Cap Fund - Regular Gr'], line(3, 'INF000ZZ0202', '90000002/11', 5000, 400, 6500),
+        ['Sub Total', '', '', '', '', '', '', '5000', '0', '12.5', '400', '', '', '', '6500', '0', '0', '6500', '18.00', '30.00'], ['Return : 18.00% | Weighted Avg. Abs. Return : 30.00'],
+        ['Grand Total', '', '', '', '', '', '', '7000', '0', '', '590', '', '', '', '8780', '0', '0', '8780', '16.00', '25.43'], ['Return : 16.00%'],
+        ['Current Value of your Total Investment is ₹ 8,780'], [''], ['Note :'], ['1) Folio No. with * symbol indicate Destatementized folio']];
+      const f = () => new File([xlsxWrite([{name: 'Sheet0', rows}])], 'MF_VAL_RPT_ZZ.xlsx');
+      const aum = await maReadFile(f(), 'aum', '', false), sip = await maReadFile(f(), 'sip', '', false);
+      return {layout: aum.layout, sip: {rows: sip.rows.length, wrongKind: sip.wrongKind || null},
+        rows: aum.rows.map(h=>({n: h.security_name, isin: h.isin, folio: h.identifier, inv: h.invested, units: h.quantity, cur: h.current_value, xirr: h.xirr, who: h.client_name}))};
+    });
+    const want = [{n: 'ZZ Alpha Large Cap Fund - Gr', isin: 'INF000ZZ0101', folio: '90000001', inv: 2000, units: 190, cur: 2280, xirr: 12.1, who: 'ZZ Txn Investor'},
+      {n: 'ZZ Beta Mid Cap Fund - Regular Gr', isin: 'INF000ZZ0202', folio: '90000002/11', inv: 5000, units: 400, cur: 6500, xirr: 18, who: 'ZZ Txn Investor'}];
+    if(r.layout !== 'nj_valuation' || JSON.stringify(r.rows) !== JSON.stringify(want)) throw new Error(JSON.stringify(r));
+    if(r.sip.rows || r.sip.wrongKind !== 'aum') throw new Error('as SIP: ' + JSON.stringify(r.sip));
+    return '2 schemes (₹2,280 + ₹6,500 = the Grand Total ₹8,780), ISIN and folio from the lines, "*" dropped; refused as a SIP file';
+  });
+
   await t.step('nothing went wrong on the page', async () => {
     if(t.errors.length) throw new Error(t.errors.join(' | '));
     return 'no page errors';

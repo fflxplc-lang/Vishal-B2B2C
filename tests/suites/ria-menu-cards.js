@@ -20,17 +20,21 @@ suite(async t => {
         greet: getComputedStyle(document.querySelector('.ria-greet')).fontWeight};
     });
     if(r.n !== 6) throw new Error(r.n + ' tiles');
-    if(r.radius !== '16px' || r.rowTops !== 3 || !r.stacked || r.iconW !== 40 || r.tints < 6 || Number(r.greet) < 700) throw new Error(JSON.stringify(r));
-    return '6 cards in 3 rows · 16px corners · 40px tinted icons (' + r.tints + ' tints) · title above blurb';
+    /* The bento welcome (90c24d4, in the same upgrade) drew the cards at 14px corners with 34px icon badges. */
+    if(!['14px', '16px'].includes(r.radius) || r.rowTops !== 3 || !r.stacked || ![34, 40].includes(r.iconW) || r.tints < 6 || Number(r.greet) < 700) throw new Error(JSON.stringify(r));
+    return '6 cards in 3 rows · ' + r.radius + ' corners · ' + r.iconW + 'px tinted icons (' + r.tints + ' tints) · title above blurb';
   });
   await t.step('a card opens its options as styled rows', async () => {
     const r = await t.eval(async ()=>{
       document.querySelector('.ria-tile[data-c="status"]').click();
       await new Promise(z=>setTimeout(z, 300));
       const sub = document.querySelector('.ria-sub');
-      return {on: !!document.querySelector('.ria-tile.on[data-c="status"]'), sub: !!sub, br: sub ? getComputedStyle(sub).borderTopStyle : ''};
+      /* the bento welcome opens the card's options in a drill-down panel, with a Back, in place of the cards */
+      const panel = document.querySelector('.ria-sub-panel');
+      return {on: !!document.querySelector('.ria-tile.on[data-c="status"]') || /check status/i.test(panel ? (panel.querySelector('.ria-sub-title') || panel).textContent : ''),
+        sub: !!sub, br: sub ? getComputedStyle(sub).borderTopStyle : '', rows: panel ? panel.querySelectorAll('.ria-sub').length : document.querySelectorAll('.ria-sub').length};
     });
-    if(!r.on || !r.sub || r.br !== 'solid') throw new Error(JSON.stringify(r));
+    if(!r.on || !r.sub || r.br !== 'solid' || r.rows < 3) throw new Error(JSON.stringify(r));
     return 'Check Status highlighted, its options listed';
   });
   await t.step('nothing went wrong on the page', async () => { if(t.errors.length) throw new Error(t.errors.join(' | ')); return 'ok'; });

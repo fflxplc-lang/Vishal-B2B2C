@@ -394,8 +394,14 @@ function cmPlan(masterId, ids, choices){
   if(far !== master && rank(far) > rank(master)){
     const seen = new Set();
     out.blueprintHistory = all.reduce((h, c)=>h.concat(Array.isArray(c.blueprintHistory) ? c.blueprintHistory : []), [])
-      .filter(e=>{ const k = e && (e.state + '|' + e.at); if(!e || seen.has(k)) return false; seen.add(k); return true; })
+      .filter(e=>{ const k = e && JSON.stringify([e.state, e.at, e.by]); if(!e || seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b)=>String(a.at || '').localeCompare(String(b.at || '')));
+    /* CONVERTED STAYS CONVERTED (21-12-2026). The joined history is in date order, so a duplicate made after the
+       conversion (an upload, a second form) put its own early steps — Client Created, Documents Verification —
+       after "Converted to RMS", and the timeline read as if the client had gone back. The stage the merge keeps
+       is said last, with the record it came from; the server takes a stage whose history ends in it. */
+    out.blueprintHistory.push({state: far[stateKey], at, by: currentUser,
+      via: 'Clients merged — stage kept from ' + (far.cmsName || far.id) + ' (' + far.id + ')'});
   }
   out.updatedAt = at; out.updatedBy = currentUser;
   return {master, others, all, out, conflicts, filled};
@@ -452,6 +458,9 @@ function cmLinked(map, keepIds){
 async function cmMerge(masterId, ids, choices){
   if(!cmCanMerge()) throw new Error('You need Edit and Delete permission on CMS to merge clients.');
   if(typeof maLoadRows === 'function') await maLoadRows();          // every multi-asset row is in hand before it is rewritten
+  /* the clients as the server has them now (21-12-2026): a record converted, or moved on, by a colleague since this
+     page last took the list in is merged as it stands, not as this page last saw it */
+  if(typeof liveRefresh === 'function' && !(typeof inPublicMode === 'function' && inPublicMode())){ try { await liveRefresh(['clients']); } catch(e){} }
   const plan = cmPlan(masterId, ids, choices);
   if(!plan) throw new Error('Pick at least two clients that are still on file.');
   const otherIds = plan.others.map(o=>o.id);
@@ -867,6 +876,13 @@ function openClientDuplicates(tab){
   if(!cmCanMerge()){ alert('Finding and merging duplicate clients needs Edit and Delete permission on CMS.'); return; }
   cmDupTab = tab || cmDupTab || 'dups';
   cmDupCache = null;
+  /* The merge log comes in after the first screen (deferredStores, 20-12-2026). Without it, pairs marked
+     "not duplicates" and the merge history would be missing, so the page waits for it. */
+  if(typeof deferredPending === 'function' && deferredPending(CM_LOG_KEY)){
+    openModal('Duplicate clients', deferredPendingNote('the merge history') + '<div id="cmDupWait"></div>', '<button class="btn" onclick="closeModal()">Close</button>');
+    deferredReady().then(()=>{ if(document.getElementById('cmDupWait')) renderClientDuplicates(); }).catch(()=>{});
+    return;
+  }
   renderClientDuplicates();
 }
 function cmDupGroups(){
@@ -973,6 +989,7 @@ function renderClientDuplicates(){
       return `<div class="card" style="padding:10px 12px;margin-bottom:10px">
         <div class="between" style="margin-bottom:6px"><div>${level} <span class="small-note" style="margin:0">${g.reasons.map(esc).join(' · ')}</span></div>
           <div class="row" style="gap:6px"><button class="btn sm" onclick="cmDismiss('${g.ids.join(',')}')">Not the same person</button>
+          ${g.reasons.indexOf('same PAN') >= 0 && cmCanFamily() ? `<button class="btn sm" onclick="cmFamilyOpen('${g.ids.join(',')}')">👪 Family mapping</button>` : ''}
           <button class="btn sm primary" onclick="openClientMerge('${g.ids.join(',')}'.split(','))">Review &amp; merge</button></div></div>
         ${repTable([{t: 'Client'}, {t: 'PAN'}, {t: 'Mobile'}, {t: 'Email'}, {t: 'RM'}, {t: 'Branch'}, {t: 'Created'}],
           recs.map(c=>'<tr>' + cmRecordCells(c).map(x=>`<td>${x}</td>`).join('') + '</tr>'))}</div>`;
@@ -990,6 +1007,60 @@ function renderClientDuplicates(){
         : `<div class="empty">${filtering ? 'No likely duplicates match these filters.' : 'No likely duplicates in the client book.'}</div>`);
   }
   openModal('Duplicate clients', body, `<button class="btn ghost" onclick="closeModal()">Close</button>`, {wide: true});
+}
+/* ONE PAN ON SEVERAL RECORDS, AND THEY ARE A FAMILY (19-12-2026). Asked for: where Duplicate clients finds
+   the same PAN, an option to map the records as a family instead of merging them. Often a family's folios
+   were opened with one member's PAN, mobile and email. One is chosen as the head, each other as a member
+   with their relationship; setFamilyMapping() writes it exactly as the Family Mapping stage and the client
+   form do, so the Family Group card, the family review, plans and pickers all show it. The group is then
+   marked as not one person (with the reason), so it leaves this list; nothing is merged or deleted. */
+function cmCanFamily(){ return typeof can === 'function' && can('CMS', 'edit'); }
+function cmFamilyOpen(idList){
+  const ids = String(idList).split(',');
+  const recs = ids.map(id=>cmLiveClients().find(c=>c.id === id)).filter(Boolean);
+  if(recs.length < 2) return;
+  window._cmFamily = {ids: recs.map(c=>c.id)};
+  const curHead = recs.find(c=>c.familyHeadLookup && recs.some(r=>r.id === c.familyHeadLookup));
+  const headId = curHead ? curHead.familyHeadLookup : recs[0].id;
+  const rel = ['Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Other'];
+  const rows = recs.map(c=>`<tr>
+      <td><input type="radio" name="cmFamHead" value="${esc(c.id)}" ${c.id === headId ? 'checked' : ''} onchange="cmFamilyHeadPicked()"></td>
+      <td><b>${esc(c.cmsName || c.id)}</b><div class="small-note" style="margin:2px 0 0">${esc(c.id)}${c.dob ? ' · born ' + esc(fmtDate(c.dob)) : ''}</div></td>
+      <td>${esc(c.familyMappingType || c.familyOrIndividual || '—')}</td>
+      <td><select id="cmFamRel_${esc(c.id)}" ${c.id === headId ? 'disabled' : ''}>
+        <option value="">Relationship…</option>
+        ${rel.map(r=>`<option ${c.relationshipWithFamilyHead === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td></tr>`).join('');
+  openModal('Family mapping', `<p class="small-note" style="margin-top:0">These records share a PAN. If they are one family rather than one
+      person, pick the family head and say how each of the others is related. They stay separate clients; the family shows on each
+      client's profile, in the Family Mapping stage, the family review and plans. The group leaves the duplicates list.</p>
+    <div class="table-wrap"><table class="table"><thead><tr><th>Head</th><th>Client</th><th>Now</th><th>Relationship with the head</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <p class="small-note">Two people should not share a PAN: correct the PAN on the member's record when you have the right one.</p>`,
+    `<button class="btn ghost" onclick="renderClientDuplicates()">Back</button>
+     <button class="btn primary" id="cmFamSave" onclick="cmFamilySave()">Save family</button>`, {wide: true});
+}
+function cmFamilyHeadPicked(){
+  const st = window._cmFamily || {ids: []};
+  const head = (document.querySelector('input[name="cmFamHead"]:checked') || {}).value;
+  st.ids.forEach(id=>{ const el = document.getElementById('cmFamRel_' + id); if(el) el.disabled = (id === head); });
+}
+async function cmFamilySave(){
+  if(!cmCanFamily()){ alert('Family mapping needs Edit permission on CMS.'); return; }
+  const st = window._cmFamily || {ids: []};
+  const head = (document.querySelector('input[name="cmFamHead"]:checked') || {}).value;
+  if(!head){ alert('Pick the family head.'); return; }
+  const members = st.ids.filter(id=>id !== head);
+  const rels = {};
+  const missing = members.filter(id=>{ const v = ((document.getElementById('cmFamRel_' + id) || {}).value || '').trim(); rels[id] = v; return !v; });
+  if(missing.length){ alert('Say how each member is related to the head:\n\n• ' + missing.map(id=>clientName(id)).join('\n• ')); return; }
+  const via = 'Duplicate clients — same PAN';
+  const headRec = recById(DB.clients, head);
+  await setFamilyMapping(headRec, 'head', null, null, via);
+  for(const id of members) await setFamilyMapping(recById(DB.clients, id), 'member', head, rels[id], via);
+  DB[CM_LOG_KEY] = cmLog().concat([{id: uid('MRG'), kind: 'notDuplicate', reason: 'family', headId: head, ids: st.ids.slice().sort(), at: new Date().toISOString(), by: currentUser}]);
+  await save(CM_LOG_KEY);
+  cmDupCache = null;
+  renderClientDuplicates();
 }
 async function cmDismiss(idList){
   await cmNotDuplicates(String(idList).split(','));

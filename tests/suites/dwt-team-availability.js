@@ -61,7 +61,9 @@ suite(async t => {
         const c = document.getElementById('content');
         const theirs = DB.workActivities.find(x=>x.userId === other.id && /private client meeting/.test(x.title));
         const out = {banner: !!document.getElementById('dwtViewOnly'), add: /\+ Add activity/.test(c.innerText),
-          clickableSlots: c.querySelectorAll('.dwt-slot[onclick]').length, draggable: c.querySelectorAll('.dwt-block[draggable="true"]').length,
+          clickableSlots: c.querySelectorAll('.dwt-slot[onclick*="openDwtSlotEditor"]').length,
+          /* (08-12-2026) an empty slot on a colleague's week offers "Block a slot" for them — nothing of theirs is edited */
+          blockSlots: c.querySelectorAll('.dwt-slot[onclick*="openDwtBlockFor"]').length, draggable: c.querySelectorAll('.dwt-block[draggable="true"]').length,
           blocks: c.querySelectorAll('.dwt-block').length};
         const blk = c.querySelector('.dwt-block'); if(blk) blk.click();
         await new Promise(z=>setTimeout(z, 200));
@@ -69,7 +71,7 @@ suite(async t => {
         out.cardSave = !!(modal && [...modal.querySelectorAll('button')].some(b=>/Save|Completed/.test(b.textContent)));
         closeModal();
         /* the writers, called straight */
-        openDwtSlotEditor(day, '10:00'); await dwtDrop({preventDefault(){}}, day); await dwtSaveActual(true); await dwtClearSlot(theirs.id, day, 'one');
+        openDwtSlotEditor(day, '10:00'); out.blockForm = !!document.getElementById('f_blkUser'); closeModal(); await dwtDrop({preventDefault(){}}, day); await dwtSaveActual(true); await dwtClearSlot(theirs.id, day, 'one');
         await new Promise(z=>setTimeout(z, 300));
         out.puts = puts.slice();
         /* back on My week: editable */
@@ -86,11 +88,12 @@ suite(async t => {
     });
     const bad = [];
     if(!r.banner || r.add || r.clickableSlots || r.draggable) bad.push('offered: ' + JSON.stringify({banner: r.banner, add: r.add, slots: r.clickableSlots, drag: r.draggable}));
+    if(!r.blockSlots || !r.blockForm) bad.push('an empty slot does not offer to block it for them: ' + JSON.stringify({blockSlots: r.blockSlots, form: r.blockForm}));
     if(!r.blocks || !/view only/.test(r.card) || r.cardSave) bad.push('block card: ' + JSON.stringify({blocks: r.blocks, card: r.card.slice(0, 120), save: r.cardSave}));
     if(r.puts.length) bad.push('wrote: ' + r.puts.join(', '));
     if(!r.ownAdd || !r.ownEditor) bad.push('own week not editable: ' + JSON.stringify({add: r.ownAdd, editor: r.ownEditor}));
     if(bad.length) throw new Error(bad.join(' | '));
-    return 'view-only banner; no Add, slots or drag; the block opens a card with nothing to save; the writers called straight wrote nothing; own week and own DJT item still editable';
+    return 'view-only banner; no Add, editing or drag (empty slots offer Block a slot); the block opens a card with nothing to save; the writers called straight wrote nothing; own week and own DJT item still editable';
   });
 
   await t.step('nothing went wrong on the page', async () => {

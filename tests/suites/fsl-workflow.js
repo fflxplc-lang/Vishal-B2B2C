@@ -198,13 +198,16 @@ suite(async t => {
       const t = DB.tasks.filter(x=>/ZZ open the folio/.test(x.description || ''));
       const sheet = fslStateOf(planRecordOf(window._fslLeadId));
       return {made: t.length, source: (t[0] || {}).sourceModule, owner: (t[0] || {}).assignTo,
-        due: (t[0] || {}).dueDate, lead: (t[0] || {}).leadId,
+        due: (t[0] || {}).dueDate, lead: (t[0] || {}).leadId, assigned: (t[0] || {}).assignedDate,
+        /* 08-12-2026: a row dated in the past raised a task "due before it was assigned"; the server refused the save */
+        onServer: (JSON.parse((await (await fetch('/api/storage/tasks', {headers: apiHeaders()})).json()).value) || []).some(x=>x && t[0] && x.id === t[0].id),
         linked: ((sheet.exec || {}).actions || [])[0] || {},
         shared: typeof planSyncActionsToDst === 'function'};
     });
     if(r.made !== 1) throw new Error(r.made + ' task(s) were raised, expected 1');
     if(r.source !== 'FSL') throw new Error('the task says it came from "' + r.source + '"');
     if(r.due !== '2026-11-01') throw new Error('the due date is ' + r.due);
+    if(!(r.assigned <= r.due) || !r.onServer) throw new Error('assigned ' + r.assigned + ', on the server: ' + r.onServer);
     if(r.lead !== null && r.lead === undefined) throw new Error('the task is not on the lead');
     if(!r.linked.dstId) throw new Error('the row does not remember the task it raised');
     if(!r.shared) throw new Error('FSL has its own copy of the sync rather than sharing one');

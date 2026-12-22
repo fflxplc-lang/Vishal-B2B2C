@@ -5,7 +5,9 @@
    "Viewed (Operations branch access)". The cause: a CIF that came back moves its client on from
    whichever staff page is open, and the move was written under that page's person — from two pages
    at once, so twice — and the page was taken to the client. Now such a move is BOSS's own, made by
-   one page (the RM's; an admin's after fifteen minutes), and nobody is taken anywhere. */
+   one page (the RM's; an admin's after fifteen minutes), and nobody is taken anywhere.
+   14-12-2026: any page that may move the client does it at once (teams working conversions saw the old
+   stage until a reload); /api/claim gives the job to one page, so it is still made once, as BOSS. */
 const {suite} = require('../lib/harness');
 suite(async t => {
   await t.home();
@@ -20,7 +22,7 @@ suite(async t => {
       c.cifSubmittedAt = new Date(Date.now() - submittedAgoMin * 60000).toISOString();
       DB.clients.push(c); return c;
     };
-    mk('CMS-ZZT1', 'USR-ZZRM', 1);       // someone else's client, CIF just in: their RM's page moves it
+    mk('CMS-ZZT1', 'USR-ZZRM', 1);       // someone else's client, CIF just in: this page may move it now
     mk('CMS-ZZT2', 'USR-ZZRM', 20);      // someone else's, CIF in 20 min ago: an admin's page may
     mk('CMS-ZZT3', currentUser, 1);      // my own client
     await save('clients');
@@ -28,14 +30,18 @@ suite(async t => {
     return {me: currentUser, admin: isAdmin(), myName: teamName(currentUser)};
   });
 
-  await t.step('the CIF check moves only what is this page\'s to move', async () => {
+  await t.step('the CIF check moves what this page may move, once', async () => {
     const r = await t.eval(async ()=>{
       const n = await cifHealStage();
       await new Promise(z=>setTimeout(z, 300));
+      await cifHealStage();          // a second pass (or a second page) does not move it again
+      await new Promise(z=>setTimeout(z, 300));
       const st = id => stateOf('CMS', DB.clients.find(c=>c.id === id));
-      return {n, t1: st('CMS-ZZT1'), t2: st('CMS-ZZT2'), t3: st('CMS-ZZT3'), view: currentView};
+      const moves = (DB.clients.find(c=>c.id === 'CMS-ZZT1').blueprintHistory || []).filter(h=>h.to === 'docsVerification' || h.state === 'docsVerification').length;
+      return {n, t1: st('CMS-ZZT1'), t2: st('CMS-ZZT2'), t3: st('CMS-ZZT3'), moves, view: currentView};
     });
-    if(r.t1 !== 'cifReceived') throw new Error('another RM\'s fresh client was moved from this page');
+    if(r.t1 === 'cifReceived') throw new Error('another RM\'s fresh client was not moved from this team page');
+    if(r.moves !== 1) throw new Error('moved ' + r.moves + ' times');
     if(r.t3 === 'cifReceived') throw new Error('my own client was not moved');
     if(made.admin && r.t2 === 'cifReceived') throw new Error('the admin fallback did not move the 20-minute-old one');
     if(r.view !== 'dst') throw new Error('the page was taken to ' + r.view);
