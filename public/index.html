@@ -103634,7 +103634,7 @@ function umListHtml(all){
     ${umSelBar(team)}
     <div class="table-wrap">
       <table id="umTable"><thead><tr>${umSelHead(team)}${umHead('name', 'Name')}${umHead('role', 'Role & Designation')}${umHead('dept', 'Department')}${umHead('manager', 'Reports To')}
-        ${umHead('sees', 'Sees')}${umHead('modules', 'Access')}${umHead('caps', 'Capabilities')}<th title="Which incentive method pays this person">Incentive</th>${umHead('tfa', 'Two-Factor')}${umHead('status', 'Status')}<th style="width:150px"></th></tr></thead>
+        ${umHead('sees', 'Sees')}${umHead('modules', 'Access')}${umHead('caps', 'Capabilities')}${umHead('tfa', 'Two-Factor')}${umHead('status', 'Status')}<th style="width:150px"></th></tr></thead>
       <tbody>
         ${rows.map(t=>{
           const mods = MODULES.filter(m=>t.perms && t.perms[m] && t.perms[m].view).length;
@@ -103649,7 +103649,6 @@ function umListHtml(all){
             <td>${isAdmin(t) ? 'Everything in the firm' : esc(scopeLabelOf(t.scope || 'own'))}</td>
             <td>${isAdmin(t)? '<span class="small-note">every module</span>' : mods + ' of ' + MODULES.length + ' modules'}</td>
             <td>${caps? caps + ' of ' + ADMIN_FLAGS.length : '<span class="small-note">none</span>'}</td>
-            <td>${incMethodPickHtml(t)}</td>
             <td>${memberTwoFactorCell(t)}</td>
             <td>${memberStatusBadge(t)}</td>
             <td><div class="row" style="gap:6px;justify-content:flex-end;flex-wrap:wrap">
