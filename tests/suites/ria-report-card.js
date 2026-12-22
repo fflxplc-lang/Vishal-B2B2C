@@ -35,6 +35,8 @@ suite(async t => {
     const r = await t.eval(async () => {
       window.__zzSpecs = []; window.__zzAsked = 0;
       window.aiAsk = async () => { window.__zzAsked++; return {ok: true, text: JSON.stringify(window.__zzSpecs.shift() || {ask: 'Which report?'})}; };
+      /* this project's gateway answers only with a connector switched on: the stubbed model is that connector here */
+      window.aiPickConnector = () => ({id: 'zz-stub', usable: true});
       DB.reviews = [];
       const c = {id: uid('CMS'), cmsName: 'ZZ Report Client', rmName: '', branch: 'Pune', dob: '1980-01-01', riskProfile: 'Moderate', createdAt: new Date().toISOString()};
       initState('CMS', c); DB.clients.push(c);

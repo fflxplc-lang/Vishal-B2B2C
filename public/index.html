@@ -78704,10 +78704,17 @@ function aiDrawPanel(){
           </div>
         </div>`:''}
       ${hasRia ? riaClientChipHtml() + riaAttachedHtml() : ''}
+      <!-- a client's statement staged for RIA AI's review (FINOWISE, merged 22-12-2026): Enter sends it with the question -->
+        ${ai.staged || ai.stageErr ? `<div class="ria-attach-bar">${ai.staged ? `<div class="ria-attach" id="riaAttach" title="${esc(ai.staged.name)}">
+          <span class="ria-attach-ico">${riaUpIcon(ai.staged.kind)}</span><span class="ria-attach-name">${esc(ai.staged.name)}</span>
+          <span class="ria-attach-type ria-ft-${esc(String(ai.staged.kind || '').toLowerCase())}">${esc(String(ai.staged.kind || '').toUpperCase())}</span><span class="ria-attach-meta">${esc(riaUpSize(ai.staged.size))}</span>
+          <button type="button" class="ria-attach-x" onclick="riaUpUnstage()" title="Remove the file" aria-label="Remove the attached file">✕</button></div>` : ''}${ai.stageErr ? `<div class="ria-attach-err" id="riaAttachErr">⚠ ${esc(ai.stageErr)}</div>` : ''}</div>` : ''}
       <div class="ai-compose">
         ${hasRia ? `<label class="btn sm ghost ai-attach" title="Attach a file to analyse — Excel, CSV, PDF, Word, text, JSON (up to 100 MB)">📎
           <input type="file" hidden accept=".csv,.tsv,.xlsx,.xlsm,.xls,.pdf,.docx,.txt,.md,.json" onchange="riaChatUpload(this.files[0]);this.value=''"></label>` : ''}
-        <textarea id="aiInput" rows="2" placeholder="${!canType? 'The assistant is not available' : blocked ? 'Ask about your numbers or attach a file…' : 'Ask in English or Hinglish…'}"
+            <input type="file" id="riaUpFile" accept=".xlsx,.xls,.csv,.pdf,application/pdf,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onchange="riaUpRead(this)">
+            <button type="button" class="ria-tool ria-up-btn" ${ai.busy?'disabled':''} onclick="riaUpPick()" title="Attach statement (.xlsx, .csv, .pdf)" aria-label="Attach a statement (.xlsx, .xls, .csv, .pdf)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg><span>Attach</span></button>
+        <textarea id="aiInput" rows="2" placeholder="${ai.staged ? 'Ask about this file — or press Enter for the full review…' : !canType? 'The assistant is not available' : blocked ? 'Ask about your numbers or attach a file…' : 'Ask in English or Hinglish…'}"
           ${canType?'':'disabled'} onkeydown="aiComposeKey(event)" oninput="ai.draft=this.value">${esc(ai.draft||'')}</textarea>
         <button class="btn ghost sm ria-menu-btn" ${!canType||ai.busy?'disabled':''} onclick="riaShowMenu()" title="Main menu" aria-label="Main menu">☰</button>
         <button class="btn primary sm" ${!canType||ai.busy?'disabled':''} onclick="aiSend()">Send</button>
@@ -79415,7 +79422,18 @@ async function aiSend(){
     ai.turns.push({role:'assistant', private: true, content:'⚠ **BOSS was updated after this page was opened.** Click **Upgrade!** at the bottom of the screen (or reload the page), then ask again — until then RIA AI answers with the older version.'});
   }
   const userTurn = ai.turns[ai.turns.length - 1];
-  /* The quick paths first: a step the guided desk is waiting on, a request
+  /* FINOWISE's RIA routes first, as in FINOWISE — unless a routing rule (Setup › AI Control Center) decides where the
+     question goes, an agent is named ("@reports …"), or files are attached for analysis. */
+  /* a report template or saved references asked for outright: this project's own routes, next */
+  const rkNamed = window.RiaKnow ? RiaKnow.intent(q) : null;
+  const namedOwn = (window.RptTemplates && RptTemplates.intent(q)) || (rkNamed && !rkNamed.ask);
+  if(!aiRouteRule(q) && !/^\s*@/.test(q) && !namedOwn && !(typeof riaState === 'function' && riaState().sel.length > 0)){
+    let first = null;
+    try { first = await riaRoutesFirst(q); } catch(e){ aiIgnoreStale(e); return; }
+    if(conv !== (ai.conv || 0)) return;
+    if(first) return aiSendFinish(q, first.out, conv);
+  }
+  /* The quick paths next: a step the guided desk is waiting on, a request
      only to open a screen, the guided desk itself, and the book's total AUM. */
   {
     let quick = null;
@@ -79448,7 +79466,7 @@ async function aiSend(){
     if(quick){
       ai.phase = ''; ai.forceClient = null;
       if(quick.error) ai.error = quick.error;
-      aiDrawPanel(); ai.scrollAnchor = null;
+      aiEngDownSay(); aiDrawPanel(); ai.scrollAnchor = null;
       return;
     }
   }
@@ -79464,14 +79482,14 @@ async function aiSend(){
     if(!aiFeatureOk('advisory')) return refuse('advisory');
     userTurn.route = label; ai.busy = true;
     await riaChatAdvise(q);
-    ai.busy = false; ai.scrollToCard = true; aiDrawPanel();
+    ai.busy = false; ai.scrollToCard = true; aiEngDownSay(); aiDrawPanel();
   };
   const viaAnalysis = async (label) => {
     const f = files ? 'documents' : 'analytics';
     if(!aiFeatureOk(f)) return refuse(f);
     userTurn.route = label; ai.busy = true;
     await riaChatAsk(q);
-    ai.busy = false; ai.scrollToCard = true; aiDrawPanel();
+    ai.busy = false; ai.scrollToCard = true; aiEngDownSay(); aiDrawPanel();
   };
   const rule = aiRouteRule(q);
   /* A list of the person's own clients by a filter ("clients who have not SIP",
@@ -79486,7 +79504,7 @@ async function aiSend(){
     userTurn.route = AI_ROUTE.general; ai.busy = true; aiDrawPanel();
     try { await bossRunChat(q); } catch(e){ aiIgnoreStale(e); return; }
     if(conv !== (ai.conv || 0)) return;
-    ai.busy = false; ai.phase = ''; aiDrawPanel(); ai.scrollAnchor = null;
+    ai.busy = false; ai.phase = ''; aiEngDownSay(); aiDrawPanel(); ai.scrollAnchor = null;
     return;
   }
   const hasRia = typeof riaChatAdvise === 'function';
@@ -79498,25 +79516,43 @@ async function aiSend(){
     if(aiCfgBuiltin('analysis') && hasRia && riaWantsAnalysis(q, chatModel) && !(chatModel && aiCfgBuiltin('report') && aiLooksLikeReport(q) && !files)) return viaAnalysis(aiRouteOf(q, 'analysis'));
   }
   if(rule) userTurn.route = AI_ROUTE_OF_TARGET[target] + ' · rule “' + rule.label + '”';
-  if(!chatModel){
-    /* No chat model: the firm's own documents can still answer, as the
-       passages themselves rather than a paraphrase. */
-    if(await aiKnowledgeOnly(q)) return;
+  /* No chat model: the firm's own documents can still answer, as the passages themselves rather than a
+     paraphrase. Asked last (22-12-2026, merge): FINOWISE's RIA routes — SOP guides, attendance, glossary,
+     dashboard, the engine — need no model and answer first, as they do in FINOWISE. */
+  const noModel = async () => {
+    if(await aiKnowledgeOnly(q)) return {};
     ai.turns.push({role:'assistant', content: aiBlockedReason() + (typeof riaChatAsk === 'function'
       ? '\n\nQuestions about your numbers (business, partners, AUM, leads, clients, feedback…) and attached files still work — they are analysed on this server.' : '')});
-    aiDrawPanel();
-    return;
-  }
+    return {};
+  };
+  if(!chatModel && rule){ await noModel(); aiDrawPanel(); return; }
   const isReport = rule ? target === 'report' : (aiCfgBuiltin('report') && aiLooksLikeReport(q));
   if(!aiFeatureOk(isReport ? 'reports' : 'chat')) return refuse(isReport ? 'reports' : 'chat');
   ai.busy = true; aiDrawPanel();
   if(isReport && !rule) userTurn.route = aiRouteOf(q, 'report');
   let out;
-  /* FINOWISE's RIA AI routes (attendance, glossary, dashboard, Value Matrix, macro, the Python engine, SOP guides,
-     research) answer first — unless a routing rule from Setup › AI Control Center already decided where it goes. */
-  if(rule){ try { out = isReport ? await aiRunReport(q) : await bossRunChat(q); } catch(e){ aiIgnoreStale(e); return; } }
+  /* FINOWISE's RIA AI routes answered first (riaRoutesFirst, at the top); what none of them took, and no route of
+     this project's took either, ends here — research by the engine, the book's total AUM, then the chat model. */
+  if(rule){ try { out = !chatModel ? await noModel() : isReport ? await aiRunReport(q) : await bossRunChat(q); } catch(e){ aiIgnoreStale(e); return; } }
   else {
   try{
+    const awaiting = !!(ai.flow && ai.flow.step==='await_value');
+    const onboarding = !awaiting && riaDetectClientOnboarding(q);
+    /* stock / fund research by the engine (deep-dive, comparison, screener) — only once every other route has passed */
+    const resQ = awaiting || onboarding ? null : await riaResIntent(q);
+    out = resQ ? await riaResRun(resQ, q)
+        : riaTotalAumIntent(q) && !ai.forceClient ? await riaTotalAumTurn()
+        : !chatModel ? await noModel()
+        : isReport ? await aiRunReport(q) : await bossRunChat(q);
+  }catch(e){ aiIgnoreStale(e); return; }
+  }
+  return aiSendFinish(q, out, conv);
+}
+/* FINOWISE's RIA AI routes, asked first (22-12-2026, merge — as in FINOWISE): staff attendance, BOSS's glossary and
+   how-tos, a Dashboard card, Value Matrix, the macro desk, a client's diagnostics, the Python engine, research on a
+   named stock or fund, a follow-up on a file just read, and the firm's SOP guides. {out} when one of them answered
+   (an answer may itself be empty: it is on the screen already), null when none took the question. */
+async function riaRoutesFirst(q){
     const awaiting = !!(ai.flow && ai.flow.step==='await_value');
     /* a question about the file just read stays on the file */
     const upQ = !awaiting && riaUpFollowUp(q);
@@ -79531,7 +79567,6 @@ async function aiSend(){
     /* market valuation, MVM, macro then & now, gold vs equity, earnings growth, US 10Y regimes, alpha strategies: the engine's macro desk */
     const macroEarly = attQ || vmQ || glossQ || dashQ || upQ || awaiting || !riaMacroAsks(q) ? null : await riaMacroRun(q);
     const diagC = attQ || vmQ || glossQ || dashQ || upQ || awaiting || macroEarly ? null : riaDiagClientFor(q);
-    /* an SOP question gets the firm's own guide: its steps and its read-only deck */
     /* (a client's details pasted to onboard them are not an SOP question, however many SOP words they hold) */
     const onboarding = !attQ && !awaiting && !vmQ && !glossQ && !dashQ && riaDetectClientOnboarding(q);
     /* RIA AI's Python engine, when it is running: model portfolios, rebalancing, the book report, a client's portfolio analysis */
@@ -79541,40 +79576,40 @@ async function aiSend(){
        other route answers as before. A question about the firm's process or policy keeps the SOP route first. */
     const resEarly = attQ || vmQ || glossQ || dashQ || macroEarly || eng || upQ || diagC || awaiting || onboarding || !(RIA_MKT_SIGNAL.test(q) || riaFundNameQ(q)) || RIA_PROCESS_WORDS.test(q) ? null : await riaResIntent(q);
     const early = attQ ? riaAttAnswer(q) : vmQ ? await riaVmAnswer(vmQ) : glossQ ? (glossQ.howto ? riaHowToAnswer(glossQ.howto) : riaGlossaryAnswer(glossQ)) : dashQ ? riaDashAnswer(dashQ, q) : macroEarly || (resEarly ? await riaResRun(resEarly, q, true) : null);
-    if(early){ out = early; }
-    else {
+    if(early) return {out: early};
+    /* an SOP question gets the firm's own guide: its steps and its read-only deck */
     let sopDoc = eng || upQ || diagC || awaiting || onboarding || q.length > 200 || !RIA_SOP_ASK.test(q) ? null : riaSopFor(q, await riaSopLoad());
     /* a guide whose PDF was added since the list was read (another tab, another admin): read the list again before answering */
     if(sopDoc && !sopDoc.available){ const alts = sopDoc.__alts; await riaSopLoad(true); sopDoc = riaSopById(sopDoc.id) || sopDoc; if(alts) sopDoc.__alts = alts; }
     /* the firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: a question
        they answer goes to the chat, which reads them and names the document. */
     if(sopDoc && await aiFirmKnowledgeHas(q)) sopDoc = null;
-    const nav = eng || upQ || diagC || sopDoc || awaiting || onboarding ? null : bossPageOpenIntent(q);
-    const desk = eng || nav || upQ || diagC || sopDoc ? null : await riaDeskHandle(q);
-    /* stock / fund research by the engine (deep-dive, comparison, screener) — only once every existing route has passed */
-    const resQ = eng || nav || upQ || diagC || sopDoc || desk || awaiting || onboarding || resEarly ? null : await riaResIntent(q);
-    out = eng ? await riaEngRun(eng, q)
-        : upQ ? riaUpAnswer(q)
-        : diagC ? riaDiagClientAnswer(diagC, q)
-        : sopDoc ? riaSopAnswer(sopDoc)
-        : desk ? desk
-        : nav ? bossOpenNow(q, nav)
-        : resQ ? await riaResRun(resQ, q)
-        : riaTotalAumIntent(q) && !ai.forceClient ? await riaTotalAumTurn()
-        : isReport ? await aiRunReport(q) : await bossRunChat(q);
-    }
-  }catch(e){ aiIgnoreStale(e); return; }
-  }
+    if(eng) return {out: await riaEngRun(eng, q)};
+    if(upQ) return {out: riaUpAnswer(q)};
+    if(diagC) return {out: riaDiagClientAnswer(diagC, q)};
+    if(sopDoc) return {out: riaSopAnswer(sopDoc)};
+    /* stock / fund research by the engine (deep-dive, comparison, screener), unless the question opens a page or the
+       guided desk is part-way through — those stay with this project's routes, which come next */
+    const resQ = awaiting || onboarding || resEarly || (ai.flow && ai.flow.step) || bossPageOpenIntent(q) ? null : await riaResIntent(q);
+    if(resQ) return {out: await riaResRun(resQ, q)};
+    return null;
+}
+/* The Python engine was off when a client's plan, the book report or an analysis was asked for by name (riaEngIntent):
+   said under whichever answer came, by any route. */
+function aiEngDownSay(){
+  if(!ai.engDown) return;
+  const d = ai.engDown; ai.engDown = null;
+  /* a plan or the book report only the engine makes: always say so. An analysis: only when no report came by another route. */
+  const since = ai.turns.slice(ai.turns.lastIndexOf(ai.turns.filter(x=>x.role === 'user').pop()) + 1);
+  const gotReport = since.some(x=>x.role === 'assistant' && (x.chart || (x.charts && x.charts.length) || x.exportReport || (x.actions || []).some(a=>typeof riaIsPdfAct === 'function' && riaIsPdfAct(a))));
+  if(typeof riaEngDownNote === 'function' && (d.kind !== 'analyze' || !gotReport)) riaEngDownNote(d);
+}
+/* How every answer of aiSend ends: the busy mark off, the engine-down note, the offers under the answer. */
+function aiSendFinish(q, out, conv){
   if(conv !== (ai.conv || 0)) return;            // cleared meanwhile: the new conversation is not touched
   ai.busy = false; ai.phase = '';
   ai.forceClient = null;                         // a picked client answers one question, never the next
-  if(ai.engDown){
-    const d = ai.engDown; ai.engDown = null;
-    /* a plan or the book report only the engine makes: always say so. An analysis: only when no report came by another route. */
-    const since = ai.turns.slice(ai.turns.lastIndexOf(ai.turns.filter(x=>x.role === 'user').pop()) + 1);
-    const gotReport = since.some(x=>x.role === 'assistant' && (x.chart || (x.charts && x.charts.length) || x.exportReport || (x.actions || []).some(a=>typeof riaIsPdfAct === 'function' && riaIsPdfAct(a))));
-    if(typeof riaEngDownNote === 'function' && (d.kind !== 'analyze' || !gotReport)) riaEngDownNote(d);
-  }
+  aiEngDownSay();
   // A trend, ranking, forecast or comparison: offer it to the analysis engine too;
   // a client's portfolio question: offer the advisor's full review.
   {

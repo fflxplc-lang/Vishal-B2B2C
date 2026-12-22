@@ -136,7 +136,7 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
   A small compatibility layer (`viewer`, `can`, `sees`, `lookups`, …) lets FINOWISE's server code ask the same policy.
 - **Department map.** National with no departments still sees only what its departments allow. Saved department maps are upgraded once (revision 4) to add the new screens.
 - **Firm name.** FINOWISE renamed the firm to "Finowise Freedom LLP" in the shipped texts. It also added a one-time migration that rewrote the saved company name, templates and the first admin's name. Neither was brought in. The texts keep "Freedom LifeX", there is no rename migration, and its test (`brand-finowise-freedom`) was not added.
-- **AI Model Gateway.** FINOWISE's new RIA routes (SOP guides, research, engine, page-open) are tried first. Anything they do not take goes to the gateway as before. The firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: when they have a passage for the question, the chat answers from them and names the document.
+- **AI Model Gateway.** FINOWISE's RIA routes are asked first, as in FINOWISE (`riaRoutesFirst`): staff attendance, glossary and how-tos, Dashboard cards, Value Matrix, the macro desk, client diagnostics, the Python engine, research on a named stock or fund, file follow-ups and SOP guides. They need no chat model. Three things still go ahead of them: a routing rule from AI Control Center, a question addressed to an agent ("@reports …"), and attached files. Anything they do not take goes through this project's routes as before: saved references, report templates, market intel, LEXI agents, the guided desk, client lists, advisor and analysis, then the gateway. "No AI connector is switched on" is said only when nothing else answered. The firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: when they have a passage for the question, the chat answers from them and names the document.
 - **Delete approvals**, Partner Journey and payout, insurance, portfolio hand edits, NSE MF Invest, webinars, and the Website FQ consent rule.
 
 - **Tasks are now filtered per person on the server** (FINOWISE always did this; this project used to send every DST task to every employee and let the page narrow it). A person is sent:
@@ -154,6 +154,8 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
 - Setup › Users & Access no longer has the Incentive column, as in FINOWISE (the method is set per department in the incentive setup).
 - Task Approvals' tabs are buttons; they now look like other tabs and are readable in dark mode.
 - Data Access: `/api/djt/rows` reads who was granted to the viewer.
+- **A reload could lose a client being added.** With FINOWISE's one live stream per browser, a reloaded page waits for the old page to let the stream go. Its first "hello" then looked like a missed change and started a full re-read. The re-read put the client list back while a new client was saving, so the new client was not saved. A page's first hello now asks for only what others changed.
+- **An undone partner merge came back.** FINOWISE's rule that a history list "changed here and elsewhere holds both" (14 Dec) kept an edited history entry twice. A merge marked undone was saved beside its old, open copy, on the server too. Entries that carry an id are now matched by it, on the server and on the page.
 - `dashOppsData` / `dashOppsHtml` had been declared twice. FINOWISE's newer version was kept, with our check for debt held inside a fund's sleeves.
 - The page titles of our own screens (Partner Journey, payout, insurance, NSE MF, webinars, department report, market) were put back into FINOWISE's `pageTitlesMap()`.
 - The client-row partner check now runs on the patched rows only (`ownClientRowsByPartner`). A compaction also takes the hourly backup.
@@ -164,6 +166,12 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
 - `changes-09-12`: since FINOWISE sends each audit line on its own, the rest of the log comes with the page's background load. The step waits for that load. FINOWISE's own code fails the old form of this step.
 - `client-save-cost`: here one policy works out what an RM may reach, from every list their records link through, once per version of those lists. The suite warms that up with the RM's own page read, as it already did for the admin's.
 - `cms-client-stable` lets the page settle before counting redraws. The settle covers FINOWISE's one quiet redraw after the background history load.
+- `national-branch` and `meeting-attendees` take the renewed cookie after a password change, as `changes-08-12` does.
+- `market-snapshot`: FINOWISE's own Task Approvals button now sits between Markets and Approvals.
+- `main-dashboard`: Business Opportunities follows "Your day", where FINOWISE moved it.
+- `resources-proposals-access`: a proposal hung off another RM's client is refused to the RM, by this project's one access policy. FINOWISE let it through with CMS Create.
+- `team-wipe-guard`: since 15 Dec (FINOWISE) a busy server's batch read is asked again for about two minutes. The test fails that read with a 404, which falls back at once.
+- `ria-ai-fallback`: the report is titled with this firm's name.
 
 Not copied: `DEPLOY.md`, `deploy/test-subdomain/autodeploy.sh`, FINOWISE's `CLAUDE.md`, and the rebrand.
 
