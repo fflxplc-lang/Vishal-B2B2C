@@ -160,7 +160,7 @@ suite(async t => {
     const r = await t.eval(async () => {
       navigate('dashboard'); await new Promise(z => setTimeout(z, 200));
       const b = document.getElementById('mktTopBtn'), a = document.getElementById('apTopBtn');
-      let next = b && b.nextElementSibling; while(next && next.tagName !== 'BUTTON') next = next.nextElementSibling;
+      let next = b && b.nextElementSibling; while(next && (next.tagName !== 'BUTTON' || next.id === 'taTopBtn')) next = next.nextElementSibling;   // Task Approvals (22-12) sits between them
       b.click(); await new Promise(z => setTimeout(z, 900));
       const m = document.getElementById('mktBody');
       return {btn: !!b, leftOfApprovals: !!(a && next === a), text: b && b.innerText,

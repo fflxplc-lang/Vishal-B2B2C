@@ -80,11 +80,12 @@ suite(async t => {
     if(sessions[who]) return sessions[who];
     const r = await fetch(base + '/login', {method: 'POST', redirect: 'manual', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
       body: 'email=' + encodeURIComponent(ids.emails[who]) + '&password=' + encodeURIComponent(ids.pw[who])});
-    const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    let cookie = (r.headers.get('set-cookie') || '').split(';')[0];
     if(!cookie) throw new Error('could not sign in (' + r.status + ')');
     const own = 'Zz-' + who.slice(-6) + '-passw0rd!';
     const ch = await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
     if(!ch.ok) throw new Error('could not set a password: ' + await ch.text());
+    cookie = (ch.headers.get('set-cookie') || '').split(';')[0] || cookie;     // a password change renews the session here
     const api = async (method, path, body) => {
       const res = await fetch(base + path, {method, headers: {'Content-Type': 'application/json', Cookie: cookie, 'X-CRM-Build': build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who},
         body: body ? JSON.stringify(body) : undefined});

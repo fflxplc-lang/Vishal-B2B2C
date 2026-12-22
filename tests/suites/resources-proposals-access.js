@@ -55,10 +55,14 @@ let srv = null, log = '';
     await step('an RM saves proposals for their client, a prospect and a client of another RM', async () => {
       await add('ZZ-RM1', row('ZZ-P1', 'ZZ-RM1', {clientId: 'ZZ-C1'}));
       await add('ZZ-RM1', row('ZZ-P2', 'ZZ-RM1', {preparedFor: 'ZZ Prospect'}));
-      const j = await add('ZZ-RM1', row('ZZ-P3', 'ZZ-RM1', {clientId: 'ZZ-C2'}));
+      /* this project's one access policy: a new record may not hang off a client its maker cannot see (FINOWISE
+         let it through with CMS Create). The proposal for ZZ-C2 is made by the admin, still as ZZ-RM1's. */
+      const refused = await add('ZZ-RM1', row('ZZ-P3', 'ZZ-RM1', {clientId: 'ZZ-C2'}));
+      if(!(await read('ZZ-ADM')).split(',').every(id => id !== 'ZZ-P3')) throw new Error('a proposal hung off another RM\'s client was stored: ' + JSON.stringify(refused).slice(0, 200));
+      const j = await add('ZZ-ADM', row('ZZ-P3', 'ZZ-RM1', {clientId: 'ZZ-C2'}));
       const all = await read('ZZ-ADM');
       if(all !== 'ZZ-P1,ZZ-P2,ZZ-P3') throw new Error('stored: ' + all + ' ' + JSON.stringify(j).slice(0, 200));
-      return 'saved (with CMS Create, as any record hung off a client is)';
+      return 'saved; one hung off another RM\'s client refused to the RM (made by the admin instead)';
     });
     await step('each person reads only the proposals their scope reaches', async () => {
       const got = {RM1: await read('ZZ-RM1'), RM2: await read('ZZ-RM2'), MGR: await read('ZZ-MGR'), ADM: await read('ZZ-ADM')};

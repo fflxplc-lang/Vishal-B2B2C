@@ -43316,7 +43316,16 @@ function liveOnHello(d){
   live.connected = true;
   // Reconnected after a gap: anything that happened while this tab was
   // away is read back in one go rather than event by event.
-  if(live.applied && d.v > live.applied) liveReconcile('reconnected '+(d.v-live.applied)+' change(s) behind');
+  /* (22-12-2026, merge) The first hello this page hears is no reconnect: with one stream shared by the
+     browser's tabs, a page opened by a reload waits for the old page to let the stream go, and anything
+     saved in that wait — this page's own first save, typically — puts the version ahead of what the page
+     read. That used to start a full re-read, which put the stores back while a form was saving and
+     lost the record being added. It is asked about instead: only what others changed is read again. */
+  const first = !live.helloHeard; live.helloHeard = true;
+  if(live.applied && d.v > live.applied){
+    if(first) liveCatchUp('the live stream opened ' + (d.v - live.applied) + ' change(s) after the page read');
+    else liveReconcile('reconnected '+(d.v-live.applied)+' change(s) behind');
+  }
   live.version = d.v; live.seen = Math.max(live.seen || 0, d.v);
   if(!live.applied) live.applied = d.v;
   liveBadge();
@@ -43514,9 +43523,12 @@ function storeMergeIncoming(cur, prior, v, key){
        entries on file are kept and this page's new ones follow them. */
     Object.keys(s).forEach(k=>{
       if(!/(^history$|History$)/.test(k) || !Array.isArray(L[k]) || !Array.isArray(s[k]) || same(L[k], bo[k]) || same(L[k], s[k])) return;
+      /* an entry with an id held here too is the same entry, changed here (a merge marked undone): this copy stands (22-12-2026) */
+      const hid = x => x && typeof x === 'object' && x.id !== undefined && x.id !== null && x.id !== '' ? String(x.id) : '';
       const seen = new Set(s[k].map(x=>JSON.stringify(x)));
       const mine = L[k].filter(x=>!seen.has(JSON.stringify(x)));
-      L[k] = s[k].concat(mine).sort((a, b)=>String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
+      const changed = new Set(mine.map(hid).filter(Boolean));
+      L[k] = s[k].filter(x=>!changed.has(hid(x))).concat(mine).sort((a, b)=>String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
     });
     Object.keys(s).forEach(k=>{ if(same(L[k], bo[k]) && !same(L[k], s[k])) L[k] = s[k]; });
     Object.keys(L).forEach(k=>{ if(!(k in s) && k !== 'id' && same(L[k], bo[k])) delete L[k]; });

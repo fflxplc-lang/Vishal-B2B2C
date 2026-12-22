@@ -3642,7 +3642,10 @@ function applyStorePatch(storedText, patch, parsed) {
                and dropping it lost a colleague's Converted to RMS from the client's history (14-12-2026). Notes
                and skip dates can be taken out on purpose, so for them what the page had seen still counts. */
             const appendOnly = /(^history$|History$)/.test(f);
-            const extra = now.filter((x) => !seen.has(JSON.stringify(x)) && (appendOnly || !(Array.isArray(was) && was.some((w) => JSON.stringify(w) === JSON.stringify(x)))));
+            /* An entry with an id that the save carries too is that same entry, changed on the page (a merge marked
+               undone: mergeHistory): the save's copy stands, the one on file is not kept beside it (22-12-2026). */
+            const sent = histIds(mine);
+            const extra = now.filter((x) => !seen.has(JSON.stringify(x)) && !sent.has(histId(x)) && (appendOnly || !(Array.isArray(was) && was.some((w) => JSON.stringify(w) === JSON.stringify(x)))));
             if (extra.length) { c.set[f] = mine.concat(extra); if (f !== 'notes' && f !== 'skipDates') c.set[f].sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || ''))); }
             return;
           }
@@ -3815,8 +3818,8 @@ function guardStageAdds(key, storedText, patch) {
     }
     Object.keys(r).forEach((k) => {
       if (!/(^history$|History$)/.test(k) || !Array.isArray(r[k]) || !Array.isArray(s0[k])) return;
-      const seen = new Set(r[k].map((x) => JSON.stringify(x)));
-      const lost = s0[k].filter((x) => !seen.has(JSON.stringify(x)));
+      const seen = new Set(r[k].map((x) => JSON.stringify(x))), sent = histIds(r[k]);
+      const lost = s0[k].filter((x) => !seen.has(JSON.stringify(x)) && !sent.has(histId(x)));
       if (lost.length) r[k] = r[k].concat(lost).sort((a, b) => String((a && a.at) || '').localeCompare(String((b && b.at) || '')));
     });
     if (!Array.isArray(r.blueprintHistory) && Array.isArray(s0.blueprintHistory)) r.blueprintHistory = s0.blueprintHistory.slice();
@@ -8806,6 +8809,9 @@ function scrubForClient(record) {
    - a history list (blueprintHistory, …History, history) is added to, never replaced: entries on file stay,
      and the page's new entries are appended — none for a stage move that was held.
    The rest of what the page sent (the client's answers, dates) is kept. */
+/* A history entry's own id, when it has one: '' otherwise (entries without ids are matched whole). */
+function histId(x) { return x && typeof x === 'object' && x.id !== undefined && x.id !== null && x.id !== '' ? String(x.id) : ''; }
+function histIds(list) { const out = new Set((Array.isArray(list) ? list : []).map(histId)); out.delete(''); return out; }
 const PUBLIC_HISTORY_FIELD = /(^history$|History$)/;
 function publicStageGuard(key, stored, set, was) {
   const f = STAGE_FIELD[key];

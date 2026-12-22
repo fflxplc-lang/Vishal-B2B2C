@@ -245,10 +245,11 @@ suite({mail: true}, async t => {
     async function as(who){
       const r = await fetch(base + '/login', {method: 'POST', redirect: 'manual', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'email=' + encodeURIComponent(ids.emails[who]) + '&password=' + encodeURIComponent(ids.pw[who])});
-      const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
+      let cookie = (r.headers.get('set-cookie') || '').split(';')[0];
       if(!cookie) throw new Error('could not sign in ' + r.status);
       const own = 'Zz-' + who.slice(-6) + '-passw0rd!';
-      await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
+      const ch = await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
+      cookie = (ch.headers.get('set-cookie') || '').split(';')[0] || cookie;     // a password change renews the session here
       const res = await fetch(base + '/api/storage/meetings', {headers: {Cookie: cookie, 'X-CRM-Build': ids.build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}});
       return JSON.parse(((await res.json()) || {}).value || '[]');
     }

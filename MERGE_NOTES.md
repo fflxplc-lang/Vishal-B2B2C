@@ -139,10 +139,31 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
 - **AI Model Gateway.** FINOWISE's new RIA routes (SOP guides, research, engine, page-open) are tried first. Anything they do not take goes to the gateway as before. The firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: when they have a passage for the question, the chat answers from them and names the document.
 - **Delete approvals**, Partner Journey and payout, insurance, portfolio hand edits, NSE MF Invest, webinars, and the Website FQ consent rule.
 
+- **Tasks are now filtered per person on the server** (FINOWISE always did this; this project used to send every DST task to every employee and let the page narrow it). A person is sent:
+  - tasks assigned to them or made by them;
+  - sub-tasks of those tasks;
+  - tasks on a client or lead they can see;
+  - for a manager, their reporting line's tasks.
+
+  Data Access grants and the DJT team view depend on this. Queries and projects are still sent whole, as before.
+- **Delete approvals stay as this project had them.** FINOWISE's "a delete waiting for approval hides the record at once" was not brought in: here the record stays on screen until its approver decides. That section of FINOWISE's `changes-08-12` suite was taken out, with a note.
+
 **Fixed while joining**
+- `save()` had lost FINOWISE's line that records a task handed to somebody else as waiting for their approval (Task Approvals).
+- The dashboard had "Business Opportunities" twice. Both sides had added it; FINOWISE's place for it (after "Your day") was kept.
+- Setup › Users & Access no longer has the Incentive column, as in FINOWISE (the method is set per department in the incentive setup).
+- Task Approvals' tabs are buttons; they now look like other tabs and are readable in dark mode.
+- Data Access: `/api/djt/rows` reads who was granted to the viewer.
 - `dashOppsData` / `dashOppsHtml` had been declared twice. FINOWISE's newer version was kept, with our check for debt held inside a fund's sleeves.
 - The page titles of our own screens (Partner Journey, payout, insurance, NSE MF, webinars, department report, market) were put back into FINOWISE's `pageTitlesMap()`.
 - The client-row partner check now runs on the patched rows only (`ownClientRowsByPartner`). A compaction also takes the hourly backup.
+
+**FINOWISE suites adapted to this project**
+- This server renews the session cookie when a password is changed. `changes-08-12` now takes the new cookie, as this project's own suites do.
+- `b2c-18` expects the Approvals page's fifth kind, "New Fields". FINOWISE's own copy of this test was never updated for it.
+- `changes-09-12`: since FINOWISE sends each audit line on its own, the rest of the log comes with the page's background load. The step waits for that load. FINOWISE's own code fails the old form of this step.
+- `client-save-cost`: here one policy works out what an RM may reach, from every list their records link through, once per version of those lists. The suite warms that up with the RM's own page read, as it already did for the admin's.
+- `cms-client-stable` lets the page settle before counting redraws. The settle covers FINOWISE's one quiet redraw after the background history load.
 
 Not copied: `DEPLOY.md`, `deploy/test-subdomain/autodeploy.sh`, FINOWISE's `CLAUDE.md`, and the rebrand.
 
