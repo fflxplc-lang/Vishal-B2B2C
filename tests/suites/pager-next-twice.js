@@ -6,6 +6,8 @@
 const {suite} = require('../lib/harness');
 suite(async t => {
   await t.home();
+  /* the page's one quiet redraw after its background load would take the test's table away: let it settle first */
+  await t.eval(async () => { if(typeof deferredReady === 'function') await deferredReady(); await new Promise(r => setTimeout(r, 2500)); });
   const info = sel => t.eval(s => { const b = document.querySelector(s); return b ? b.querySelector('.pg-info').innerText : null; }, sel);
   const settles = sel => t.eval(async s => {
     const bar = document.querySelector(s); if(!bar) return -1;

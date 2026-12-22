@@ -79425,8 +79425,15 @@ async function aiSend(){
   /* FINOWISE's RIA routes first, as in FINOWISE — unless a routing rule (Setup › AI Control Center) decides where the
      question goes, an agent is named ("@reports …"), or files are attached for analysis. */
   /* a report template or saved references asked for outright: this project's own routes, next */
+  /* (a template's words in a question one of the firm's SOP guides answers — "NJ ki valuation report kahan upload kare" — are
+     not asking for the template: the guide answers) */
   const rkNamed = window.RiaKnow ? RiaKnow.intent(q) : null;
-  const namedOwn = (window.RptTemplates && RptTemplates.intent(q)) || (rkNamed && !rkNamed.ask);
+  let namedOwn = !!(rkNamed && !rkNamed.ask);
+  if(!namedOwn && window.RptTemplates && RptTemplates.intent(q)){
+    let guide = null;
+    try { guide = q.length <= 200 && RIA_SOP_ASK.test(q) ? riaSopFor(q, await riaSopLoad()) : null; } catch(e){ guide = null; }
+    namedOwn = !guide;
+  }
   if(!aiRouteRule(q) && !/^\s*@/.test(q) && !namedOwn && !(typeof riaState === 'function' && riaState().sel.length > 0)){
     let first = null;
     try { first = await riaRoutesFirst(q); } catch(e){ aiIgnoreStale(e); return; }
