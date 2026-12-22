@@ -112,6 +112,9 @@ suite(async t => {
       /* as if the log had not come in yet */
       deferredStores.loaded.delete('auditLog'); deferredStores.promise = null; DB.auditLog = []; storeBaseSet('auditLog', null);
       await logAudit('Clients', 'ZZ-AUD-EARLY', 'Written before the log came in', []);
+      /* the line goes to the server on its own (FINOWISE, "Audit lines are sent as themselves"); the rest of the
+         log comes with the page's background load, as it does on a live page */
+      await deferredReady();
       const after = JSON.parse((await (await fetch('/api/storage/auditLog', {headers: apiHeaders()})).json()).value);
       return {had, now: after.length, early: after.filter(x => x.recordId === 'ZZ-AUD-EARLY').length, page: DB.auditLog.length, loaded: deferredStores.loaded.has('auditLog')};
     });

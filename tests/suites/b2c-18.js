@@ -84,7 +84,7 @@ suite(async t => {
       return out;
     });
     const bad = [];
-    if(r.buttons.join('|') !== 'All|Client Related|Team Related|Task Related') bad.push('buttons ' + r.buttons);
+    if(r.buttons.join('|') !== 'All|Client Related|Team Related|Task Related|New Fields') bad.push('buttons ' + r.buttons);   // New Fields: column approvals from uploads (FINOWISE, 22 Dec)
     if(r.cats.leave !== 'team' || r.cats.task !== 'task' || r.cats.lead !== 'client') bad.push(JSON.stringify(r.cats));
     if(!r.team.includes('LV-ZZCAT') || r.team.includes('DRQ-ZZTASK') || !r.task.includes('DRQ-ZZTASK') || r.task.includes('DRQ-ZZLEAD') || !r.client.includes('DRQ-ZZLEAD') || r.client.includes('LV-ZZCAT')) bad.push(JSON.stringify(r));
     if(bad.length) throw new Error(bad.join(' | '));

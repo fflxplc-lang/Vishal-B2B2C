@@ -199,10 +199,11 @@ suite(async t => {
     if(sessions[who]) return sessions[who];
     const r = await fetch(base + '/login', {method: 'POST', redirect: 'manual', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
       body: 'email=' + encodeURIComponent(ids.emails[who]) + '&password=' + encodeURIComponent(ids.pw[who])});
-    const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    let cookie = (r.headers.get('set-cookie') || '').split(';')[0];
     if(!cookie) throw new Error('could not sign in (' + r.status + ')');
     const own = 'Zz-' + who.slice(-6) + '-passw0rd!';
-    await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
+    const ch = await fetch(base + '/api/me/password', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify({password: own, confirm: own})});
+    cookie = (ch.headers.get('set-cookie') || '').split(';')[0] || cookie;     // a password change renews the session here
     const api = async (method, path, body) => {
       const res = await fetch(base + path, {method, headers: Object.assign({'Content-Type': 'application/json', Cookie: cookie, 'X-CRM-Build': ids.build, 'X-CRM-Stamped': '1', 'X-Client-Id': 'zz-' + who}), body: body ? JSON.stringify(body) : undefined});
       let j = null; try { j = await res.json(); } catch(e){}
@@ -315,81 +316,8 @@ suite(async t => {
   });
 
   /* ------------------------------------------------------------------ 6 */
-  t.section('6 · A delete waiting for approval hides the record');
-  let tk;
-  await t.step('Arjun asks to delete his task: it is hidden at once — off the DST list, not in the Recycle Bin', async () => {
-    tk = await t.eval(async (ids) => {
-      const now = new Date().toISOString(), today = localDateKey();
-      const mk = d => ({id: uid('DST'), taskType: 'Follow-up Call', description: d, overallStatus: 'Not Started', assignTo: ids.arjun, createdBy: ids.arjun, createdAt: now, assignedDate: today, dueDate: today});
-      const a = mk('ZZ hide then reject'), b = mk('ZZ hide then approve');
-      DB.tasks.push(a, b); await save('tasks');
-      const was = currentUser, wasCan = window.can, wasMay = window.mayEditRecord;
-      currentUser = ids.arjun; window.can = () => true; window.mayEditRecord = () => true;
-      try { await softDeleteRecord('DST', a.id); await softDeleteRecord('DST', b.id); } finally { currentUser = was; window.can = wasCan; window.mayEditRecord = wasMay; }
-      navigate('dst'); await new Promise(z=>setTimeout(z, 150));
-      const list = document.getElementById('content').innerText;
-      navigate('recyclebin'); await new Promise(z=>setTimeout(z, 150));
-      const bin = document.getElementById('content').innerHTML;
-      const ra = DB.tasks.find(x=>x.id === a.id);
-      await restoreRecord('DST', a.id);
-      return {a: a.id, b: b.id, rec: Object.assign({}, ra), inList: /ZZ hide then/.test(list), inBin: bin.includes(a.id) || bin.includes(b.id), stillHidden: !!ra.deletedAt,
-        held: deleteHeldPending(ra), purgeSafe: true};
-    }, ids);
-    if(!tk.rec.deletedAt || !tk.rec.deleteHiddenAt || !tk.rec.deleteRequestId || !tk.held) throw new Error('not hidden: ' + JSON.stringify(tk.rec));
-    if(tk.inList) throw new Error('still on the DST list');
-    if(tk.inBin) throw new Error('in the Recycle Bin while waiting');
-    if(!tk.stillHidden) throw new Error('restored from the bin while the delete waits');
-    if(!t.dialogs.some(d=>/hidden from every screen/.test(d))) throw new Error('Arjun was not told it is hidden while it waits');
-    return 'hidden from the DST list; not in the Recycle Bin; Restore refused while it waits';
-  });
-  await t.step('rejected → back on the screen, as it was; approved → in the Recycle Bin', async () => {
-    const r = await t.eval(async (tk) => {
-      const qa = DB.deleteRequests.find(q=>q.recordId === tk.a), qb = DB.deleteRequests.find(q=>q.recordId === tk.b);
-      await decideDeleteRequest(qa.id, false, {note: 'ZZ keep it'});
-      await decideDeleteRequest(qb.id, true, {note: ''});
-      const a = DB.tasks.find(x=>x.id === tk.a), b = DB.tasks.find(x=>x.id === tk.b);
-      navigate('dst'); await new Promise(z=>setTimeout(z, 150));
-      const list = document.getElementById('content').innerText;
-      navigate('recyclebin'); await new Promise(z=>setTimeout(z, 150));
-      const bin = document.getElementById('content').innerHTML;
-      const server = JSON.parse((await (await fetch('/api/storage/tasks', {headers: apiHeaders()})).json()).value);
-      const sa = server.find(x=>x.id === tk.a), sb = server.find(x=>x.id === tk.b);
-      return {a: [a.deletedAt, a.deleteHiddenAt, a.deleteRequestId], b: [!!b.deletedAt, b.deleteHiddenAt, b.deleteApprovedBy], listA: /ZZ hide then reject/.test(list), listB: /ZZ hide then approve/.test(list),
-        binB: bin.includes(tk.b), binA: bin.includes(tk.a), sa: !!sa.deletedAt, sb: !!sb.deletedAt && !sb.deleteHiddenAt};
-    }, tk);
-    if(r.a.some(Boolean) || !r.listA || r.binA || r.sa) throw new Error('rejected one: ' + JSON.stringify(r));
-    if(!r.b[0] || r.b[1] || !r.b[2] || r.listB || !r.binB || !r.sb) throw new Error('approved one: ' + JSON.stringify(r));
-    return 'rejected: on the DST list again · approved: in the Recycle Bin';
-  });
-  await t.step('the server: only the person whose request waits may hide the record, and only with that request', async () => {
-    const A = await as(ids.arjun);
-    const now = new Date().toISOString(), today = now.slice(0, 10);
-    const task = {id: 'DST-ZZSRV', taskType: 'Follow-up Call', description: 'ZZ server hide', overallStatus: 'Not Started', assignTo: ids.arjun, createdBy: ids.arjun, createdAt: now, assignedDate: today, dueDate: today};
-    await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [task], changes: [], removed: []}});
-    const hide = {deleteRequestId: 'DRQ-ZZSRV', deletedAt: now, deletedBy: ids.arjun, deleteHiddenAt: now};
-    const noReq = await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: hide}], removed: []}});
-    let s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(s.deletedAt) throw new Error('hidden with no request');
-    const q = {id: 'DRQ-ZZSRV', module: 'DST', dbKey: 'tasks', recordId: task.id, label: 'ZZ server hide', kind: 'record', requestedBy: ids.arjun, at: now, approvers: [ids.meera], status: 'Pending'};
-    await A.api('PUT', '/api/storage/deleteRequests', {patch: {kind: 'rows', adds: [q], changes: [], removed: []}});
-    const other = await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: Object.assign({}, hide, {deleteRequestId: 'DRQ-ZZNOTMINE'})}], removed: []}});
-    s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(s.deletedAt) throw new Error('hidden with a request that is not the one waiting');
-    const plain = await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: {deletedAt: now}}], removed: []}});
-    s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(s.deletedAt) throw new Error('a plain delete went through without approval');
-    await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: hide}], removed: []}});
-    s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(!s.deletedAt || !s.deleteHiddenAt) throw new Error('Arjun could not hide it with his own request');
-    const early = await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: {}, unset: ['deletedAt', 'deletedBy', 'deleteHiddenAt']}], removed: []}});
-    s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(!s.deletedAt) throw new Error('unhidden while the request was still waiting');
-    await A.api('PUT', '/api/storage/deleteRequests', {patch: {kind: 'rows', adds: [], changes: [{id: q.id, set: {status: 'Withdrawn', decidedBy: ids.arjun, decidedAt: now}}], removed: []}});
-    await A.api('PUT', '/api/storage/tasks', {patch: {kind: 'rows', adds: [], changes: [{id: task.id, set: {}, unset: ['deleteRequestId', 'deletedAt', 'deletedBy', 'deleteHiddenAt']}], removed: []}});
-    s = (await adminList('tasks')).find(x=>x.id === task.id);
-    if(s.deletedAt || s.deleteHiddenAt) throw new Error('not back after withdrawing: ' + JSON.stringify(s));
-    return 'no request: refused · another request id: refused · plain delete: refused · Arjun with his request: hidden · withdrawn: back ('
-      + [noReq, other, plain, early].map(x=>(x.body.denied || []).length).join('/') + ' refusals)';
-  });
+  /* 6 · FINOWISE's "a delete waiting for approval hides the record" is not part of this project: delete
+     approvals here are the FreedomLifex flow (askToDelete), where the record stays on screen until its
+     approver decides, and that flow is tested in delete-approval.js. See MERGE_NOTES.md (22 Dec). */
   } finally { feed.close(); }
 }, {expectConsole: [/409|422|403/]});

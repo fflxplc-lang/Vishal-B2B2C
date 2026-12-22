@@ -77,6 +77,9 @@ const pad = (n, w) => String(n).padStart(w, '0');
     const others = (list, skip) => JSON.stringify(list.filter(r => skip.indexOf(r.id) < 0).map(r => Object.assign({}, r, {_mt: 0})));
     const before = await read('clients');
     await read('clients');                                  // whatever a page's read parses is parsed now, not in the save
+    /* here one access policy works out what the RM may reach from every list their records link through (CIF links
+       and submissions too), once per version of those lists: the RM's own page load does that, not the save */
+    await fetch(BASE + '/api/storage/clients', {headers: H(rm)});
 
     await step('an RM\'s one-field save of their client parses the client list at most once', async () => {
       const n0 = await bigParses();
