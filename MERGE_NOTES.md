@@ -88,6 +88,64 @@ This zip continues the FINOWISE line from the 1 Dec zip above. It was merged thr
 
 Not copied: upstream's `CLAUDE.md`, `DEPLOY.md`, `HOSTINGER.md`, `deploy/rename-to-freedomlifex.sh` and `deploy/two-platforms.sh`.
 
+## FINOWISE_BOSS update of 22 Dec 2026 (zip `FINOWISE_BOSS-main`)
+
+The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was merged three-way. The shared base is FINOWISE commit `53bc136` (7 Dec), the commit that matches the 7 Dec zip merged above. So only FINOWISE's 98 commits since then were brought in. Totals:
+- 148 new files.
+- 27 files taken as they are, because only FINOWISE had changed them.
+- 18 files merged, most of them by hand: `server.js`, `public/index.html`, `access.js` and the test runners among them.
+
+**Brought in**
+- **Saving and speed**:
+  - Saving writes only what changed, to a journal beside `data.json`. The full file is rewritten rarely and on stop. `scripts/journal-fold.js` folds the journal back into `data.json` before older code is put back.
+  - Stalls are recorded and shown on `/api/load-stats`.
+  - Progressive loading.
+  - One live-update stream is shared by all tabs.
+  - A script to turn on HTTP/2 (`deploy/boss-finowise/enable-http2.sh`), which `setup.sh` runs.
+- **RIA AI upgrade**:
+  - A Python engine (`ria_engine/`, `RIA-ENGINE.md`), installed once with `deploy/ria-engine/install-ria-engine.sh <app user> <port>`. It runs beside, not instead of, our own analysis service (`ria/`, `ria-bridge.js`). Until it is installed, RIA AI says so and every other route answers as before.
+  - Stock and fund research, Value Matrix, the market and macro outlook, and the SOP guide library (`sop-registry.json`, `SOP-GUIDES.md`).
+  - Reports as PDF, Excel, Word or PPT.
+- **New modules**:
+  - **Task Approvals** (a top-bar button, filed under DST in the department map).
+  - **Resources**: Calculator and Proposals, filed under CMS and LMS.
+  - **Custom Report**, the 16th report.
+  - **Data access grants** (Setup): one person can be given read access to another person's records.
+  - **Audit Mode** for admins, and new-column detection on uploads (`field-detect.js`).
+  - The CMS → RMS conversion report.
+  - Client documents kept in OneDrive (`client-docs-server.js`). This needs the Microsoft 365 connection with Files.ReadWrite.All; without it, uploads wait in a private queue.
+- **Other**:
+  - The National branch: a person whose branch is National sees every branch's records.
+  - Secondary Relationship Member on LMS and CMS.
+  - Internal and external meeting attendees.
+  - A third joint holder on the CIF.
+  - EUIN details and certification dates.
+  - Branded DJT emails, plus a department-wise team email to managers. It is on by default; Setup › General › "DJT: team report email" turns it off.
+  - Dashboard cards: Business Opportunities, HR summary, imports and data health.
+  - Many CMS stage and CIF fixes, and the other items in the FINOWISE commit log.
+- 102 new test suites, and `tests/perf/live-shape-bench.js`.
+
+**Kept as this project had it**
+- **One access policy (`access.js`).** FINOWISE's new rules were written into it:
+  - Data access grants. They are read-only: a grant never lets anyone change a record.
+  - The National branch.
+  - The Task Approvals, insurance policy, proposals and review-history stores.
+  - The `to` / `from` / `decidedBy`, `mappedTo`, `attendeesInternal` and `withTeam` people fields.
+  - Who may write `dataAccess`, `auditMode` and `config.customFields`.
+
+  A small compatibility layer (`viewer`, `can`, `sees`, `lookups`, …) lets FINOWISE's server code ask the same policy.
+- **Department map.** National with no departments still sees only what its departments allow. Saved department maps are upgraded once (revision 4) to add the new screens.
+- **Firm name.** FINOWISE renamed the firm to "Finowise Freedom LLP" in the shipped texts. It also added a one-time migration that rewrote the saved company name, templates and the first admin's name. Neither was brought in. The texts keep "Freedom LifeX", there is no rename migration, and its test (`brand-finowise-freedom`) was not added.
+- **AI Model Gateway.** FINOWISE's new RIA routes (SOP guides, research, engine, page-open) are tried first. Anything they do not take goes to the gateway as before. The firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: when they have a passage for the question, the chat answers from them and names the document.
+- **Delete approvals**, Partner Journey and payout, insurance, portfolio hand edits, NSE MF Invest, webinars, and the Website FQ consent rule.
+
+**Fixed while joining**
+- `dashOppsData` / `dashOppsHtml` had been declared twice. FINOWISE's newer version was kept, with our check for debt held inside a fund's sleeves.
+- The page titles of our own screens (Partner Journey, payout, insurance, NSE MF, webinars, department report, market) were put back into FINOWISE's `pageTitlesMap()`.
+- The client-row partner check now runs on the patched rows only (`ownClientRowsByPartner`). A compaction also takes the hourly backup.
+
+Not copied: `DEPLOY.md`, `deploy/test-subdomain/autodeploy.sh`, FINOWISE's `CLAUDE.md`, and the rebrand.
+
 ## Install
     npm ci
     node server.js        # http://localhost:3000

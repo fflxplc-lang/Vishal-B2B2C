@@ -43939,15 +43939,36 @@ function uiFocusRestore(snap){
 }
 /* Each page's heading and the line under it. RIA AI reads it too, to say what DST or DWT is. */
 function pageTitlesMap(){
-  return {skills:['Skill Development Center','Browse and learn structured skill courses'],
+  return {calculators:['Calculator','Mutual fund calculators and the Home Loan calculator'],proposals:['Proposals','Calculator results saved for a client, a lead or a prospect'],taskapprovals:['Task Approvals','Tasks given to you, waiting for you to approve or reject them'],
+    skills:['Skill Development Center','Browse and learn structured skill courses'],
     sdcanalytics:['Learning Analytics','Courses, progress, completions and assignment results — yours, and your team\u2019s'],
-    calculators:['Calculator','Mutual fund calculators and the Home Loan calculator'],proposals:['Proposals','Calculator results saved for a client, a lead or a prospect'],
     upskill:['Upskill','Learning, Breakthroughs and Breakdowns shared at Punch-Out — rated, and turned into Appreciation Points'],
-    dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],taskapprovals:['Task Approvals','Tasks given to you, waiting for you to approve or reject them'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
+    deptreport:['Department Report','Each department\u2019s people, modules and the shared trackers\u2019 work'],
+    deptfn:['Department Module','A module of a department \u2014 what it holds, who runs it and what you may do in it'],
+    dashboard:['Dashboard','Overview across all modules'],lms:['Lead Management System','Lifecycle: New → Qualified → Converted'],lng:['LNG · Lead Nurture Group','Every lead marked Not Qualified, kept warm until it is ready'],cms:['Client Management System','Single source of truth for every client'],rms:['Review Management System','Portfolio, goal & risk-profile reviews'],dst:['DST · Daily Service Tracker','Service requests & their SLA'],recommendations:['Execution Tracker','Allocation forms prepared for a client, approved internally, then signed off by the client'],allocpdf:['Execution Tracker','The allocation form as the client receives it'],planoutput:['Plan Output','The plan the blueprint produced, goal by goal'],sevenevents:[SE_FULL,'The firm\'s seven events, from the input form through to the execution plan'],fsl:['FSL — Financial Success Ladder','Six levels of wealth, from the input form through to the plan and its allocation'],gab:['GAB — Golden Age Blueprint','The nine steps of the retirement workbook, from the input form through to the plan and its allocation'],meetings:['Meetings','Schedule meetings and track Minutes of Meeting (MOM)'],calls:['Call Logs','Calls made to and received from leads and clients'],mailbox:['Mail','Every email BOSS has sent, whoever sent it and whatever sent it'],portfolio:['Portfolio Review','Live AUM, SIP and annual premium, product by product and fund by fund'],arc:['ARC · Annual Review Calendar','Client reviews, scheduled automatically from each category\'s configured frequency'],dwt:['DWT · Daily Working Tracker','Design your week, track what actually happened'],djt:['DJT · Daily Job Tracker','Yesterday and today — work collected from the modules that own it'],business:['Daily Business Tracker','Log and track business generated across products'],transactions:['Transaction Tracker','Order lifecycle from initiation through completion'],partners:['Partners','Referral partners & distributors, linked via LMS referrals'],campaigns:['Marketing','Campaign &amp; broadcast — one-time sends and always-on drip journeys'],projects:['Projects Tracker','Track firm initiatives — compliance drives (KYC / nominee / risk) and campaigns — with a live checklist and progress.'],analytics:['Analytics','Charts drawn from the live records you can see'],reports:['Reports','Fourteen reports across six sections \u2014 what the records can answer today, and what the ones awaiting data are waiting for'],mis:['MIS — Management Information System','One board for the whole business: the pipeline, the money, the reviews, the service and the people'],webinar:['Webinar Management','Webinars on the website \u2014 setup, registrations, attendance, Q&A and MIS'],nsemf:['NSE MF Invest','Orders, SIP registrations and NAVs read from the firm\u2019s NSE NMF II account'],market:['Market Intelligence','Indices, global markets, gold and your watchlist — with source and freshness on every price — alerts, research and forecasts'],import:['Bulk Import','Upload a spreadsheet and map columns to CRM fields'],teammembers:['Team Members','Everyone in the business — roles, reporting lines and the work they own'],settings:['Setup','Everything an administrator can configure, grouped by area'],recyclebin:['Recycle Bin','Soft-deleted records — restore or permanently remove'],deleterequests:['Delete Requests','Deletes waiting on a reporting manager, and what was decided'],approvals:['Approvals','Every request waiting on you — leave, comp-off, attendance, deletes, access, plans and allocations — in one place'],fqtests:['FQ Assessments','Every Financial Quotient assessment sent to a lead, and every one that has come back'],iseqforms:['ISEQ Forms','Every Investor Suitability questionnaire sent, and the risk profile each one came back with'],cifforms:['CIF Forms','Every Client Information Form sent for onboarding, and how far each one has got'],planforms:['Plan Input Forms','Every blueprint input form — filled here or sent to the client — and what came back on it'],ctforms:['C&T Forms','Every C&T form sent at a portfolio review, and the references that came back on it'],profileforms:['Client Profile Forms','Every Client Profile sent to a client, and what each one came back with'],queries:['QMS · Query Management','Tickets raised by clients, worked by the team and closed when they are actually answered'],profile:['My Profile','View and edit your personal details, certifications & documents'],
     hrdashboard:['HR','Attendance, incentives and appraisals — HR’s own records, read from the accounts the firm already has'],
+    inslife:['Life Insurance','Life policies after delivery — premiums, renewals and the end of the paying term'],
+    inshealth:['Health Insurance','Health policies after delivery — renewals and their history'],
+    insgeneral:['General Insurance','Motor, home and other general policies after delivery — renewals and their history'],
     hrattendance:['Attendance Management','Punch in and out, your own history, and — for HR — everybody’s'],
     hrincentive:['Incentive Management','Every employee’s incentive, this month and this financial year'],
-    hrappraisal:['Appraisal Management','Ratings, company growth and the increment, year by year']};
+    hrappraisal:['Appraisal Management','Ratings, company growth and the increment, year by year'],
+    pps:['PPS · Partner Perspective System','Registration to the partner fee'],
+    pms:['Onboarding · Partner Onboarding','From the fee to the onboarding journey'],
+    png:['PNG · Partner Nurture Group','Partners not onboarded and prospects in the community, kept warm until they are ready'],
+    pob:['PMS · Partner Managing System','From the due payment to an active partner'],
+    pqs:['PQS · Partner Query System','Partner queries, worked to closed'],
+    ppo:['Partner Payout System','What each partner is owed and paid'],
+    ppf:['Partner Performance System','The funnel and each partner'],
+    ptprofile:['Partner Review','Overview, data review, emails and history of a partner or team member'],
+    mypj:['My Partner Journey','Your tasks, performance and payouts'],
+    webfq:['Website FQ Results','Every FQ test taken on the website, in full'],
+    myteam:['My Team','The RMs and Operations staff you have built your team with'],
+    pydash:['Payout Dashboard','Brokerage, payouts and compliance'], pyimports:['Data Import','Registrar files in'],
+    pyclients:['Clients & Map','The payout team and who earns on each client'], pyreports:['Brokerage Settlements','Payouts, invoices and reconciliation'],
+    pyrates:['Brokerage Rates','AMC brokerage rate master'], pypartner:['Partner Brokerage','Broking revenue from partners'],
+    pyledger:['Payouts','Earned, paid and still owed'], pyaudit:['Payout Audit Log','Every payout change'],
+    pysettings:['Payout Settings','Profile and sharing rules']};
 }
 function render(){
   if(bootHalted) return;
@@ -47127,64 +47148,6 @@ function dashEarningHtml(title){
     </tbody></table></div></div>`);
 }
 
-/* ---- Business Opportunities (03-12-2026) ---------------------------------
-   Tiles of clients worth a call, each a count read from the book the person
-   can see (their own, or their team's on Team) and a list behind it. */
-function dashOppsData(){
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const ymd = d => d.toISOString().slice(0, 10), t0 = ymd(new Date(today.getTime() - today.getTimezoneOffset() * 60000));
-  const clients = visibleRecords(DB.clients || [], c=>c.rmName, c=>c.branch);
-  const hold = listIndexOf(DB.platformHoldings, 'clientId', true), sips = listIndexOf(DB.platformSips, 'clientId', true);
-  const live = x => x && !x.deletedAt;
-  const within = (mmdd, days) => {
-    const m = String(mmdd || '').match(/^\d{4}-(\d{2})-(\d{2})/); if(!m) return null;
-    for(let i = 0; i <= days; i++){ const d = new Date(today.getTime() + i * 86400000); if(d.getMonth() + 1 === +m[1] && d.getDate() === +m[2]) return i; }
-    return null;
-  };
-  const text = h => [h.product, h.category, h.assetClass, h.asset_class, h.platform, h.securityName, h.security_name, h.schemeName].filter(Boolean).join(' ');
-  const isMf = h => /mutual|\bmf\b/i.test(text(h));
-  const isDebt = h => /debt|ncd|bond|debenture|fixed deposit|\bfd\b|g-?sec|gilt/i.test(text(h)) || (h.sleeves && Object.keys(h.sleeves).some(k=>/debt|bond|ncd/i.test(k) && numVal(h.sleeves[k]) > 0));
-  const sipStatus = s => String(s.status || s.sipStatus || s.sip_status || '').toLowerCase();
-  const recent = s => { const at = String(s.reportAsOn || s.asOf || s.updatedAt || '').slice(0, 10); return at && at >= ymd(new Date(today.getTime() - 30 * 86400000)); };
-  const row = (c, detail) => ({id: c.id, name: c.cmsName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.id, mobile: c.mobile || '', owner: c.rmName ? teamName(c.rmName) : '—', detail});
-  const tiles = [];
-  const add = (k, label, list, icon) => tiles.push({k, label, list, icon, leads: /leads$/.test(k)});
-  add('bday', 'Having birthday in next 30 days', clients.map(c=>{ const d = within(c.dob, 30); return d === null ? null : row(c, d === 0 ? 'today' : 'in ' + d + ' day' + (d === 1 ? '' : 's') + ' · ' + fmtDob(c.dob)); }).filter(Boolean), '🎂');
-  add('anniv', 'Anniversary in next 30 days', clients.map(c=>{ const d = within(c.anniversary || c.weddingAnniversary, 30); return d === null ? null : row(c, d === 0 ? 'today' : 'in ' + d + ' days'); }).filter(Boolean), '💐');
-  add('nomf', 'Not invested in Mutual Funds', clients.filter(c=>!(hold.get(c.id) || []).filter(live).some(isMf)).map(c=>row(c, (hold.get(c.id) || []).filter(live).length ? 'holds other products only' : 'no holdings on file')), '🪙');
-  add('nosip', 'Not invested in SIP', clients.filter(c=>!clientBookSip(c)).map(c=>row(c, 'AUM ' + money(clientBookAum(c)))), '🚫');
-  add('ceased', 'Ceased SIPs', clients.map(c=>{ const s = (sips.get(c.id) || []).filter(x=>live(x) && (/ceas|stop|cancel|terminat|inactive|closed|matured/.test(sipStatus(x)) || ((x.endDate || x.end_date) && String(x.endDate || x.end_date).slice(0, 10) < t0)));
-    return s.length ? row(c, s.length + ' SIP' + (s.length === 1 ? '' : 's') + ' · ' + money(s.reduce((n, x)=>n + numVal(x.monthlyAmount || x.amount || x.sip_amount), 0)) + ' a month') : null; }).filter(Boolean), '⏹');
-  add('bounced', 'Bounced SIPs (last 30 days)', clients.map(c=>{ const s = (sips.get(c.id) || []).filter(x=>live(x) && /bounce|reject|fail|dishono/.test(sipStatus(x) + ' ' + String(x.remarks || x.reason || '').toLowerCase()) && recent(x));
-    return s.length ? row(c, s.length + ' bounced') : null; }).filter(Boolean), '↩');
-  add('hnw', 'High Net Worth (₹25 L and above)', clients.map(c=>{ const a = clientBookAum(c); return a >= 2500000 ? row(c, 'AUM ' + money(a)) : null; }).filter(Boolean).sort((a, b)=>0), '💎');
-  add('debt', 'NCD or Debt holdings', clients.filter(c=>(hold.get(c.id) || []).filter(live).some(isDebt)).map(c=>row(c, (hold.get(c.id) || []).filter(live).filter(isDebt).map(h=>h.product || h.category || 'Debt').filter((v, i, a)=>a.indexOf(v) === i).join(', '))), '📜');
-  const leads = visibleRecords(DB.leads || [], l=>l.assignedTo, l=>l.branch).filter(l=>!/converted|closed|lost|dropped/i.test(String(stateOf('LMS', l))));
-  const lead = l => ({id: l.id, lead: true, name: [l.firstName, l.lastName].filter(Boolean).join(' ') || l.name || l.id, mobile: l.mobile || '', owner: l.assignedTo ? teamName(l.assignedTo) : '—', detail: stateLabel('LMS', stateOf('LMS', l))});
-  add('mfleads', 'Mutual Fund leads', leads.filter(l=>/mutual/i.test(l.productInterest || '')).map(lead), '📈');
-  add('pmsleads', 'PMS / AIF leads', leads.filter(l=>/pms|aif/i.test(l.productInterest || '')).map(lead), '🏛');
-  add('insleads', 'Insurance leads', leads.filter(l=>/insurance/i.test(l.productInterest || '')).map(lead), '🛡');
-  return tiles;
-}
-function dashOppsHtml(title){
-  const tiles = dashOppsData();
-  window._dashOpps = tiles;
-  return `<div class="card md-card" aria-label="${esc(title)}">
-    <div class="opp-grid" id="dashOpps" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px">
-    ${tiles.map(t=>`<button class="opp-tile" data-opp="${t.k}" onclick="dashOppsOpen('${t.k}')" style="display:flex;align-items:center;gap:12px;text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--text);font:inherit;cursor:pointer">
-      <span style="min-width:58px;text-align:center;border-radius:8px;padding:6px 4px;background:var(--bg);color:var(--text)"><b style="font-size:18px;display:block">${t.list.length.toLocaleString(numberLocale())}</b>
-        <span class="small-note" style="margin:0">${t.leads ? 'Leads' : 'Clients'}</span></span>
-      <span style="flex:1;font-size:13px">${esc(t.label)}</span><span style="font-size:20px;opacity:.75">${t.icon}</span></button>`).join('')}
-    </div></div>`;
-}
-function dashOppsOpen(k){
-  const t = (window._dashOpps || dashOppsData()).find(x=>x.k === k); if(!t) return;
-  const rows = t.list.slice(0, 500);
-  openModal(t.label + ' — ' + t.list.length, t.list.length ? `<div class="table-wrap" style="max-height:60vh;overflow:auto"><table id="oppTable"><thead><tr><th>${rows[0].lead ? 'Lead' : 'Client'}</th><th>Mobile</th><th>RM / Partner</th><th></th></tr></thead><tbody>
-      ${rows.map(r=>`<tr class="row-clickable" onclick="closeModal(); navigate('${r.lead ? 'lms' : 'cms'}','${esc(r.id)}')"><td><b>${esc(r.name)}</b></td><td>${esc(r.mobile || '—')}</td><td>${esc(r.owner)}</td><td class="small-note">${esc(r.detail || '')}</td></tr>`).join('')}
-    </tbody></table></div>${t.list.length > rows.length ? `<p class="small-note">The first ${rows.length} of ${t.list.length}.</p>` : ''}`
-    : '<div class="empty">Nobody here right now.</div>', `<button class="btn" onclick="closeModal()">Close</button>`);
-}
 /* Partner Journey by the numbers, within what the person may see. */
 function dashPartnerJourney(){
   const pps = can('PPS','view') && pageOpenToMe('pps') ? visibleRecords(pjProspects(), r=>r.assignedTo, r=>r.branch) : null;
@@ -47684,7 +47647,7 @@ function dashOppsData(){
   const sipsOf = c => recsBy(DB.platformSips || [], 'clientId', c.id).filter(live);
   const text = h => [h.product, h.category, h.assetClass, h.asset_class, h.platform, h.securityName, h.security_name, h.schemeName].filter(Boolean).join(' ');
   const isMf = h => /mutual|\bmf\b/i.test(text(h));
-  const isDebt = h => /debt|ncd|bond|debenture|fixed deposit|\bfd\b|g-?sec|gilt/i.test(text(h));
+  const isDebt = h => /debt|ncd|bond|debenture|fixed deposit|\bfd\b|g-?sec|gilt/i.test(text(h)) || (h.sleeves && Object.keys(h.sleeves).some(k=>/debt|bond|ncd/i.test(k) && numVal(h.sleeves[k]) > 0));
   const sipStatus = s => String(s.status || s.sipStatus || s.sip_status || '').toLowerCase();
   const recent = s => { const at = String(s.reportAsOn || s.asOf || s.updatedAt || s.importedAt || '').slice(0, 10); return !!at && at >= ago30; };
   const when = d => d === 0 ? 'today' : 'in ' + d + ' day' + (d === 1 ? '' : 's');
@@ -79573,6 +79536,9 @@ async function aiSend(){
     let sopDoc = eng || upQ || diagC || awaiting || onboarding || q.length > 200 || !RIA_SOP_ASK.test(q) ? null : riaSopFor(q, await riaSopLoad());
     /* a guide whose PDF was added since the list was read (another tab, another admin): read the list again before answering */
     if(sopDoc && !sopDoc.available){ const alts = sopDoc.__alts; await riaSopLoad(true); sopDoc = riaSopById(sopDoc.id) || sopDoc; if(alts) sopDoc.__alts = alts; }
+    /* the firm's own documents (AI Control Center › Knowledge) come before the built-in SOP guides: a question
+       they answer goes to the chat, which reads them and names the document. */
+    if(sopDoc && await aiFirmKnowledgeHas(q)) sopDoc = null;
     const nav = eng || upQ || diagC || sopDoc || awaiting || onboarding ? null : bossPageOpenIntent(q);
     const desk = eng || nav || upQ || diagC || sopDoc ? null : await riaDeskHandle(q);
     /* stock / fund research by the engine (deep-dive, comparison, screener) — only once every existing route has passed */

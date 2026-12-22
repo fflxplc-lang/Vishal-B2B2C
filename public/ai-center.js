@@ -64,6 +64,16 @@ function aiRouteRule(q){
   }
   return null;
 }
+/* Whether the firm's uploaded documents have a passage for this question (false when the knowledge
+   feature is off for this person, or on any error): they then come before the built-in SOP guides. */
+async function aiFirmKnowledgeHas(q){
+  if(typeof aiFeatureOk !== 'function' || !aiFeatureOk('knowledge')) return false;
+  try{
+    const r = await fetch('/api/ai/kb/search', {method:'POST', headers: Object.assign({'Content-Type':'application/json'}, apiHeaders()), body: JSON.stringify({q, n: 1})});
+    const j = await r.json();
+    return !!(j.ok && (j.hits || []).length);
+  }catch(e){ return false; }
+}
 /* No chat model connected: the firm's documents still answer, as the
    passages themselves. */
 async function aiKnowledgeOnly(q){

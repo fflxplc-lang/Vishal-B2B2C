@@ -110,11 +110,11 @@
     // Operations
     { id: 'cms', label: 'CMS', full: 'Client Management System', icon: '👥',
       views: ['cms', 'portfolio', 'iseqforms', 'cifforms', 'ctforms', 'profileforms', 'inslife', 'inshealth', 'insgeneral',
-        'recommendations', 'transactions', 'nsemf', 'meetings', 'calls'] },
+        'recommendations', 'transactions', 'nsemf', 'meetings', 'calls', 'calculators', 'proposals'] },
     { id: 'projects', label: 'Project Tracker', full: 'Projects Tracker', icon: '📁', views: ['projects'] },
     { id: 'qms', label: 'QMS', full: 'Query Management System', icon: '❓', views: ['queries'] },
     // Sales
-    { id: 'lms', label: 'LMS', full: 'Lead Management System', icon: '🎯', views: ['lms', 'lng', 'fqtests', 'webfq', 'meetings', 'calls'] },
+    { id: 'lms', label: 'LMS', full: 'Lead Management System', icon: '🎯', views: ['lms', 'lng', 'fqtests', 'webfq', 'meetings', 'calls', 'calculators', 'proposals'] },
     /* An RM raises the allocation and its orders from the review, so Execution Tracker and the
        Transaction Tracker are RMS's as much as CMS's. */
     { id: 'rms', label: 'RMS', full: 'Review Management System', icon: '🔁',
@@ -164,7 +164,7 @@
     // Technology
     { id: 'ticketing', label: 'Ticketing System', icon: '🎫', status: 'planned' },
     // Common for all
-    { id: 'dst', label: 'DST', full: 'Daily Service Tracker', icon: '🧰', views: ['dst'] },
+    { id: 'dst', label: 'DST', full: 'Daily Service Tracker', icon: '🧰', views: ['dst', 'taskapprovals'] },
     { id: 'dbt', label: 'DBT', full: 'Daily Business Tracker', icon: '💼', views: ['business'] },
     { id: 'djt', label: 'DJT', full: 'Daily Job Tracker', icon: '🗒️', views: ['djt'] },
     { id: 'dwt', label: 'DWT', full: 'Daily Working Tracker', icon: '⏱️', views: ['dwt'] },
@@ -185,7 +185,7 @@
     dst: ['cfg_dst'], dbt: ['cfg_business'], dwt: ['cfg_dwt'], partnermod: ['partnerlevels', 'partnertargets'],
   };
   /* 1: each module's Setup screens. 2: Webinar went live (its screen, webinars.js). */
-  const SETUP_REV = 3;
+  const SETUP_REV = 4;
   DEFAULT_MODULES.forEach((m) => { const add = MODULE_SETUP[m.id] || []; if (add.length) m.setup = Array.from(new Set((m.setup || []).concat(add))); });
   const FUNCTIONS = DEFAULT_MODULES;   // the name the rest of BOSS has used
   const COMMON = ['dst', 'dbt', 'djt', 'dwt', 'deptreport'];
@@ -540,6 +540,12 @@
       if (was < 3 && m.id === 'cms' && Array.isArray(m.views) && m.views.indexOf('nsemf') < 0) {
         const at = m.views.indexOf('transactions');
         m.views.splice(at >= 0 ? at + 1 : m.views.length, 0, 'nsemf');
+      }
+      /* FINOWISE 22 Dec: Task Approvals goes with DST; Resources (Calculator, Proposals) with the client and
+         lead modules, where proposals are made for a client or a lead. */
+      if (was < 4 && Array.isArray(m.views)) {
+        const add = m.id === 'dst' ? ['taskapprovals'] : (m.id === 'cms' || m.id === 'lms') ? ['calculators', 'proposals'] : [];
+        add.forEach((v) => { if (m.views.indexOf(v) < 0) m.views.push(v); });
       }
     });
     out.setupRev = SETUP_REV;
