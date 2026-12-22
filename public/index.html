@@ -878,6 +878,9 @@ tr.row-clickable{cursor:pointer}
 .settings-category-tab.active{background:var(--navy);color:#fff;border-color:var(--navy-ink)}
 .tab{padding:8px 14px;font-size:13px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;font-weight:600}
 .tab.active{color:var(--navy-ink);border-color:var(--gold)}
+/* a tab drawn as a <button> (Task Approvals) looks like the others: no button face, so dark mode reads it */
+button.tab{background:transparent;border-width:0 0 2px 0;border-style:solid;border-color:transparent;font-family:inherit}
+button.tab.active{border-color:var(--gold)}
 
 /* Modal */
 .overlay{position:fixed;inset:0;background:rgba(10,25,49,.5);display:none;align-items:flex-start;justify-content:center;padding:40px 20px;z-index:50;overflow-y:auto}
@@ -46744,7 +46747,6 @@ function mdPctCell(p){
 const DASH_SECTIONS = [
   {id:'book', label:'Dashboard',
    note:'Where the book stands right now. Every figure is read from the records that hold it.'},
-  {id:'opps', label:'Business Opportunities', note:'Clients worth a call — read from the book you can see. Click a tile for the list.'},
   {id:'efficiency', label:'Business Efficiency Report',
    note:'How well the book is being worked, module by module.'},
   /* Partner Business was taken off the dashboard (03-12-2026); Brokerage and
@@ -47027,11 +47029,7 @@ DASHBOARD_WIDGETS.push(
   {id:'businessTrend', label:'Business Trend', section:'book', module:'CMS', wide:true, money:true,
    about:'Business done against the business required, month-wise or year-wise, in three tabs — Actual, Required and Both — following the period bar and RM / BM. Required is the business targets of the partners in view.',
    needs:()=>can('CMS','view'),
-   html:(c, title)=>isPartnerMember() ? '' : `<div class="card md-card">${btHtml(title)}</div>`},
-  {id:'opportunities', label:'Business Opportunities', section:'opps', module:'CMS', wide:true,
-   about:'Birthdays, anniversaries, clients not in mutual funds or SIPs, ceased and bounced SIPs, high net worth, debt holdings and open leads by product — each a list to work through.',
-   needs:()=>can('CMS','view'),
-   html:(c, title)=>dashOppsHtml(title)});
+   html:(c, title)=>isPartnerMember() ? '' : `<div class="card md-card">${btHtml(title)}</div>`});
 
 /* ---- the partner business ---------------------------------------------
    The cards above read BOSS's own book (CMS clients and the ledger). A

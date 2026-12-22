@@ -82,9 +82,13 @@ const BUSINESS_ROWS = ['leads', 'clients', 'reviews', 'recommendations', 'meetin
   'reportRuns',
   // FINOWISE 22 Dec: Task Approvals (from / to), the CMS insurance register, proposals from Resources,
   // previous review data uploaded on a review page — each by whose it is and by its client.
-  'taskApprovals', 'insurancePolicies', 'proposals', 'reviewHistory'];
+  'taskApprovals', 'insurancePolicies', 'proposals', 'reviewHistory',
+  // DST tasks (FINOWISE 22 Dec merge): by whom they are assigned to or made by, and by their client or lead —
+  // as FINOWISE always held them. Every employee used to be sent every task, the page narrowing what it showed;
+  // Data Access grants and the DJT team view are about whose tasks a person may see, so the server decides it.
+  'tasks'];
 /* What a partner also works in, row by row. */
-const PARTNER_ROWS = BUSINESS_ROWS.concat(['tasks', 'queries', 'queryReplies', 'supportQueries', 'approvals',
+const PARTNER_ROWS = BUSINESS_ROWS.concat(['queries', 'queryReplies', 'supportQueries', 'approvals',
   'deleteRequests', 'projects', 'projectTasks', 'projectClients', 'notifications', 'workActivities', 'djtEntries',
   'auditLog', 'accessRequests', 'partnerProspects', 'pjPartners', 'partnerQueries', 'partnerPayouts',
   'partnerReferrals', 'pjOnboarding', 'pjDocuments', 'pjSessions', 'pjTraining', 'pjReviews', 'aumMonthly',
@@ -828,7 +832,9 @@ function createAccess({ getStore, revision }) {
   function viewer(user) {
     const p = principal(user);
     if (!p) return { none: true, user, m: null, p: null };
-    return { full: p.kind === 'admin', none: false, user, m: p.member || null, ops: !!p.ops, p };
+    return { full: p.kind === 'admin', none: false, user, m: p.member || null, ops: !!p.ops, p,
+      // whose data an administrator granted this person sight of (Setup › Data Access & Visibility)
+      granted: p.granted || (p.base && p.base.granted) || new Set() };
   }
   function can(v, mod, a) {
     if (!v || v.none) return false;
