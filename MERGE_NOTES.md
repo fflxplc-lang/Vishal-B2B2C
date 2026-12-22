@@ -174,6 +174,12 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
 - `ria-ai-fallback`: the report is titled with this firm's name.
 - `ria-report-card` stubs a connector along with the model: this project's gateway answers only when a connector is switched on.
 - `pager-next-twice` lets the page settle first: its quiet redraw after the background load would take the test's table away.
+- `platform-import` lists FINOWISE's three new page modules (custom-report, task-approvals, data-access) among the page's own scripts.
+- `stage-refused-history-kept` expects the server's 409 from its first step, where the refusal happens. FINOWISE's own copy fails this the same way.
+
+**Test results at the end of the merge:** 467 suites. Every failure was rerun alone; all pass except two that fail the same way on the code from before the merge:
+- `hr-section`: depends on the date; it also expects no gate on the NSE MF group.
+- `gab-modifications`: the date-of-birth field on the GAB link.
 
 Not copied: `DEPLOY.md`, `deploy/test-subdomain/autodeploy.sh`, FINOWISE's `CLAUDE.md`, and the rebrand.
 

@@ -24,6 +24,7 @@ suite(async t => {
     return {status: r.status, stage: c.cmsStage, hist: (c.blueprintHistory || []).map(e=>e.state + '@' + e.at)};
   }, changes);
   await t.step('a refused move (stale last-known stage) leaves no entry for it in the stage history', async () => {
+    t.expectConsole(/409/);   // the refusal is the server's answer to this save (FINOWISE's copy expected it only from the undo step)
     const got = await put([{id: 'CMS-ZZSH1', set: {cmsStage: 'convertedToRMS', blueprintHistory: hist.concat([{state: 'convertedToRMS', at: T2, by: 'y', via: 'Convert to RMS'}])},
       unset: [], base: {cmsStage: 'docsVerification', blueprintHistory: hist}, baseHas: ['cmsStage', 'blueprintHistory']}]);
     if(got.stage !== 'readyForRMS') throw new Error('stage moved: ' + JSON.stringify(got));
