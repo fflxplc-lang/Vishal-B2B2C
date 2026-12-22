@@ -41757,7 +41757,7 @@ async function save(part){
   const handed = part === 'tasks' ? dstStampAssignments() : [];
   const wrote = await saveQueued(part);
   if(wrote === false) return false;
-  if(wrote === false) return false;
+  if(held.length) try { await taRecordHeld(held); } catch(e){ console.error('task approvals', e && e.message); }
   if(part === 'clients' && !pyClientSyncWriting && typeof pyClientSyncSoon === 'function') pyClientSyncSoon(5000);
   if(handed.length) try { await dstNotifyReassigned(handed); } catch(e){ console.error('reassign notice', e && e.message); }
   /* The one place in BOSS that can tell a record it has never seen from one

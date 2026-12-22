@@ -37,6 +37,10 @@ suite(async t => {
     let navCalls = 0;
     await t.page.route('**/api/market/nav', r => { navCalls++; return navAnswer(r); });
     const r = await t.eval(async id => {
+      /* settle first: the background history load ends with one quiet redraw (checked every 2 s), and the
+         setup's own saves each draw once 300 ms later — neither is opening the client */
+      if(typeof deferredReady === 'function') await deferredReady();
+      await new Promise(res => setTimeout(res, 2500));
       lexiNav.at = 0; lexiNav.asked = {}; lexiNav.map = {}; lexiNav.failedAt = 0; lexiNav.error = '';
       window._draws = 0;
       if(!window._renderWrapped){ const r0 = window.render; window.render = function(){ window._draws++; return r0.apply(this, arguments); }; window._renderWrapped = true; }
