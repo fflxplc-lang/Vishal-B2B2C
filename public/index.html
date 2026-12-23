@@ -21,6 +21,8 @@
      their dashboards and the SIPs page. Its own file because it is a
      module of its own; it only defines functions, and BOSS calls them. -->
 <script src="/multi-asset.js"></script>
+<!-- NSE Market Data (MCP): NSE's own MCP servers — the Setup connector's extras and BOSS AI's market route. -->
+<script src="/nse-mcp.js"></script>
 <!-- Registrar mail: CAMS and KFintech files read from Outlook and imported by an admin's open page. -->
 <script src="/rta-mail.js"></script>
 <!-- Skill Development Center: the learning library (course library, lesson player, course builder). -->
@@ -77582,6 +77584,12 @@ const CONNECTOR_CATALOG = [
           {k:'memberCode', label:'Member / Broker Code'}],
    providers:{'Your exchange (paste the endpoint)':{}},
    endpointNote:'NSE, BSE and MFU each issue their own member API host and credentials. Paste the endpoint from the pack your exchange gave you.'},
+  /* NSE's own MCP servers (23-12-2026, nse-mcp.js): free, no key. BOSS AI answers market questions from them and the
+     Market Snapshot takes Nifty 50 from them. */
+  {id:'nsemcp', kind:'mcp', name:'NSE Market Data (MCP)', channel:'Market Data',
+   desc:'NSE’s own MCP servers — free, no key: live index values, stock quotes and gainers / losers (near real-time, refreshed every minute in market hours), and over six years of official bhavcopy history for ~5000 stocks. BOSS AI answers market questions from it, and the Market Snapshot and the Markets board take Nifty 50, Nifty Bank, Nifty IT and India VIX from it.',
+   mcpNote:'Both addresses are filled in. Switch the connector on, Save, then Test Connection: it lists the tools each server serves. Questions are answered by the AI model connected under <b>AI Model Connections</b>, which reads NSE’s results — only the question and NSE’s public figures go to it, never client data. In BOSS AI, start a question with <b>@nse</b> to send it here, or just ask (“stocks near their 52-week high”, “top gainers today”, “Reliance over the last 5 years”). Sensex is a BSE index and gold, silver and crude trade on MCX: those stay on the other feeds. NSE serves this for education and research only, not investment advice.',
+   providers:{'NSE (mcp.nseindia.in)':{}}},
   /* The Market Snapshot's source (07-12-2026): the firm's own market data API. Until it is filled in and
      enabled, the snapshot reads BOSS's built-in feed, and says so. */
   {id:'marketdata', kind:'https', name:'Market Data (Market Snapshot)', channel:'Market Data',
@@ -77942,6 +77950,15 @@ function connectorForm(def, c){
                  ${connField(id,'fromEmail','From Email', v.fromEmail, {placeholder:'advisor@yourfirm.com'})}
                </div>`
            +  connField(id,'secure','Use SSL/TLS (port 465)', v.secure, {type:'checkbox', help:'Leave unticked for port 587 — the server upgrades that connection with STARTTLS.'});
+  }else if(def.kind==='mcp'){
+    fields = `<div class="small-note" style="margin:0 0 10px">${def.mcpNote||''}</div>`
+      + connField(id,'liveUrl','Near real-time server', v.liveUrl || 'https://mcp.nseindia.in/cmmkt/mcp', {placeholder:'https://mcp.nseindia.in/cmmkt/mcp',
+          help:'Live index values, stock quotes, gainers / losers, market wrap.'})
+      + connField(id,'histUrl','Historical server', v.histUrl || 'https://mcp.nseindia.in/bhavcopy/cm/mcp', {placeholder:'https://mcp.nseindia.in/bhavcopy/cm/mcp',
+          help:'Bhavcopy history: prices, 52-week high / low, moving averages, volume, index history and valuation.'})
+      + connField(id,'token','Access token, if NSE ever asks for one', '', {type:'password',
+          help: has.token ? 'A token is stored. Leave blank to keep it, or type a new one to replace it.' : 'NSE asks for none today. Leave it blank.'})
+      + (typeof nsemFormExtrasHtml === 'function' ? nsemFormExtrasHtml(id, c) : '');
   }else if(def.kind==='selfhosted'){
     fields = `<div class="small-note" style="margin:0 0 10px">${def.selfNote||''}</div>`
       + connField(id,'baseUrl','Endpoint (base URL)', v.baseUrl, {placeholder:'http://10.0.0.21:11434/v1',
@@ -79435,6 +79452,13 @@ async function aiSend(){
     let guide = null;
     try { guide = q.length <= 200 && RIA_SOP_ASK.test(q) ? riaSopFor(q, await riaSopLoad()) : null; } catch(e){ guide = null; }
     namedOwn = !guide;
+  }
+  /* NSE's market data (nse-mcp.js): "@nse …", or a question only NSE's data answers, while the connector is on */
+  if(typeof nseAiRoute === 'function' && !namedOwn){
+    let nse = null;
+    try { nse = await nseAiRoute(q); } catch(e){ aiIgnoreStale(e); return; }
+    if(conv !== (ai.conv || 0)) return;
+    if(nse) return aiSendFinish(q, nse.out, conv);
   }
   if(!aiRouteRule(q) && !/^\s*@/.test(q) && !namedOwn && !(typeof riaState === 'function' && riaState().sel.length > 0)){
     let first = null;
@@ -90044,6 +90068,9 @@ function readConnectorForm(id){
   if(def.kind==='graph'){
     ['tenantId','clientId','userId','oneDriveUser','oneDriveFolder','docsUser','docsFolder'].forEach(put);
     const cs = val('clientSecret'); if(cs!==undefined) secrets.clientSecret = cs;
+  }else if(def.kind==='mcp'){
+    ['liveUrl','histUrl'].forEach(put);
+    const t = val('token'); if(t!==undefined) secrets.token = t;
   }else if(def.kind==='selfhosted'){
     ['baseUrl','model'].forEach(put);
     const k = val('apiKey'); if(k!==undefined) secrets.apiKey = k;

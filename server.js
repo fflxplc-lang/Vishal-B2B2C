@@ -3425,7 +3425,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'nse-mcp.js', 'public/nse-mcp.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -4598,6 +4598,7 @@ const CONNECTOR_KIND = {
   txnplatform: 'https',
   exchange:    'https',
   marketdata:  'https',   // the Market Snapshot's API (07-12-2026)
+  nsemcp:      'mcp',     // NSE's own MCP servers: live and historical market data (nse-mcp.js, 23-12-2026)
   // AI Insights. Two of these are APIs the server can call and two are
   // editors that can only call us, so they are not the same kind of thing
   // and are not implemented as though they were.
@@ -4807,7 +4808,7 @@ app.put('/api/connections/:id', checkApiKey, requireApiAdmin, (req, res) => {
     if (before.enabled !== !!existing.enabled) aiAudit(req, existing.enabled ? 'connector.enabled' : 'connector.disabled', { connector: id });
     if (changed.indexOf('privacyVerified') >= 0) aiAudit(req, existing.config.privacyVerified ? 'privacy.verified' : 'privacy.withdrawn', { connector: id, note: String(existing.config.privacyNote || '').slice(0, 300) });
   }
-  if (id === 'marketdata') marketSnapCache = null;
+  if (id === 'marketdata' || id === 'nsemcp') { marketSnapCache = null; marketBoardCache = null; }
   res.json({ connection: publicConnection(id) });
 });
 
@@ -5768,7 +5769,17 @@ async function marketSnapshot(force) {
   const cfg = c.config || {}, secrets = c.secrets || {};
   const custom = marketCustomOn(c);
   const band = Math.max(0, Number(cfg.trendBand) || 0.25);
-  const items = await Promise.all(MARKET_INSTRUMENTS.map((i) => (custom ? marketCustomItem(i, cfg, secrets, band) : marketBuiltinItem(i, band))));
+  const items = await Promise.all(MARKET_INSTRUMENTS.map(async (i) => {
+    /* Nifty 50 from NSE itself when the NSE Market Data (MCP) connector is on; anything it cannot give, as before */
+    if (i.key === 'nifty' && nseMcp && nseMcp.on()) {
+      try {
+        const q = await nseMcp.indexQuote('NIFTY 50');
+        if (q && q.price != null) return { key: i.key, label: i.label, symbol: 'NIFTY 50', unit: 'points', price: marketRound(q.price), prevClose: marketRound(q.prevClose),
+          change: marketRound(q.change), changePct: marketRound(q.changePct), trend: marketTrendOf(q.changePct, band), time: q.time, source: q.source };
+      } catch (e) { console.warn('[nse-mcp] snapshot: ' + ((e && e.message) || e)); }
+    }
+    return custom ? marketCustomItem(i, cfg, secrets, band) : marketBuiltinItem(i, band);
+  }));
   const today = bizNow().date, until = new Date(Date.parse(today + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
   const events = ((storeValue('config', {}) || {}).marketEvents || []).filter((e) => e && e.title && e.date >= today && e.date <= until)
     .map((e) => ({ date: e.date, time: e.time || '', title: e.title, impact: e.impact || '', country: e.country || '', source: 'BOSS' }));
@@ -5787,7 +5798,8 @@ async function marketSnapshot(force) {
     });
   }
   events.sort((a, b) => String(a.date + a.time).localeCompare(String(b.date + b.time)));
-  const value = { ok: true, custom, source: custom ? (cfg.provider || 'Your market data API') : MARKET_BUILTIN_SOURCE,
+  const fromNse = items.some((x) => x && x.source && /NSE/.test(x.source));
+  const value = { ok: true, custom, source: (fromNse ? 'Nifty 50: NSE (live, via NSE MCP) · others: ' : '') + (custom ? (cfg.provider || 'Your market data API') : MARKET_BUILTIN_SOURCE),
     fetchedAt: new Date().toISOString(), trendBand: band, items, events, eventsError };
   marketSnapCache = { at: Date.now(), value };
   return value;
@@ -5892,7 +5904,25 @@ async function marketBoard(force) {
     const com = sections.find((sec) => sec.id === 'commodities');
     if (com) com.items = (await marketInrItems(bySymbol)).concat(com.items);
   } catch (e) { console.error('market INR commodities', e && e.message); }
-  const value = { ok: true, source: MARKET_BUILTIN_SOURCE, fetchedAt: new Date().toISOString(), sections };
+  /* The NSE indices from NSE itself when the NSE Market Data (MCP) connector is on: the price and the day's change;
+     the line of the session stays the built-in feed's. */
+  let nseNote = '';
+  if (nseMcp && nseMcp.on()) {
+    const NSE_NAMES = { '^NSEI': 'NIFTY 50', '^NSEBANK': 'NIFTY BANK', '^CNXIT': 'NIFTY IT', '^INDIAVIX': 'INDIA VIX' };
+    const ind = sections.find((sec) => sec.id === 'indian');
+    for (const it of (ind ? ind.items : [])) {
+      if (!NSE_NAMES[it.symbol]) continue;
+      try {
+        const q = await nseMcp.indexQuote(NSE_NAMES[it.symbol]);
+        if (!q || q.price == null) continue;
+        const age = q.time ? Math.max(0, Math.round((Date.now() - Date.parse(q.time)) / 60000)) : null;
+        Object.assign(it, { price: marketRound(q.price), prevClose: marketRound(q.prevClose), change: marketRound(q.change), changePct: marketRound(q.changePct),
+          time: q.time || it.time, freshness: age == null ? 'last' : age < 2 ? 'live' : age < 30 ? 'delayed' : 'last', delayMin: age, note: 'NSE (live)', error: undefined });
+        nseNote = 'NSE indices: NSE (live, via NSE MCP) · others: ';
+      } catch (e) { console.warn('[nse-mcp] board: ' + ((e && e.message) || e)); break; }
+    }
+  }
+  const value = { ok: true, source: nseNote + MARKET_BUILTIN_SOURCE, fetchedAt: new Date().toISOString(), sections };
   marketBoardCache = { at: Date.now(), value };
   return value;
 }
@@ -6440,6 +6470,10 @@ app.post('/api/connections/:id/test', checkApiKey, requireApiAdmin, (req, res) =
     res.json({ ok: !!result.ok, message: result.message, connection: publicConnection(id) });
   };
 
+  /* NSE's MCP servers: a session with each, and the tools each serves. */
+  if (kind === 'mcp') {
+    return nseMcp.test().then(finish, (e) => finish({ ok: false, message: (e && e.message) || String(e) }));
+  }
   // Microsoft Graph speaks OAuth rather than a bearer token you can paste, so
   // the test is the token exchange itself: if the tenant, the application and
   // the secret line up, a token comes back and the mailbox is reachable.
@@ -10937,6 +10971,13 @@ var sdcServer = require('./skill-center-server').install({ app, checkApiKey, sig
 var clientDocs = require('./client-docs-server').install({ app, checkApiKey, signedInUser, store, storeList, storeValue, putList, writeToDisk,
   publishChange, access, queueDir: process.env.CRM_DOCS_QUEUE_DIR || path.join(MEDIA_ROOT, 'client-docs-queue'),
   microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
+/* NSE's own MCP servers (nse-mcp.js): Setup › Connections › Market Data › NSE Market Data (MCP); market questions in
+   BOSS AI answered from them through whichever model is connected; Nifty in the Market Snapshot. */
+var nseMcp = require('./nse-mcp').install({ app, checkApiKey, signedInUser,
+  conn: () => connections.nsemcp,
+  aiRoute: (opts, cb) => aiRoute(opts, cb),
+  isAdmin: (req) => { const u = signedInUser(req); return !!(u && access.viewer(u).full); },
+  chatAllowed: (req) => { if (!aiPlatform) return { ok: true }; const who = aiPlatform.whoOf(req); const f = aiPlatform.featureCheck(who, 'chat'); return f.ok ? { ok: true } : { ok: false, why: f.why }; } });
 /* CAMS and KFintech mails read from the Outlook mailbox and imported by themselves (rta-mail.js). The files
    wait in the data folder, never the web folder, until an admin's page has imported them. */
 var rtaMail = require('./rta-mail').install({ app, checkApiKey, signedInUser, access,
