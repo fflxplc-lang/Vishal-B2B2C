@@ -3425,7 +3425,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -10936,6 +10936,11 @@ var sdcServer = require('./skill-center-server').install({ app, checkApiKey, sig
    in MEDIA_ROOT/client-docs-queue (outside the data folder, so never copied into the deploy backups). */
 var clientDocs = require('./client-docs-server').install({ app, checkApiKey, signedInUser, store, storeList, storeValue, putList, writeToDisk,
   publishChange, access, queueDir: process.env.CRM_DOCS_QUEUE_DIR || path.join(MEDIA_ROOT, 'client-docs-queue'),
+  microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
+/* CAMS and KFintech mails read from the Outlook mailbox and imported by themselves (rta-mail.js). The files
+   wait in the data folder, never the web folder, until an admin's page has imported them. */
+var rtaMail = require('./rta-mail').install({ app, checkApiKey, signedInUser, access,
+  dir: process.env.CRM_RTA_MAIL_DIR || path.join(path.dirname(DB_FILE), 'rta-mail'),
   microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
 require('./lms-videos').install({ app, express, checkApiKey, signedInUser, storeList, store, writeToDisk, writeHistory, publishChange,
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);

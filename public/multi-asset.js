@@ -2024,6 +2024,7 @@ function viewAssetUpload(){
       <div class="small-note" style="margin:6px 0 0">Everything uploaded goes into BOSS itself: the client record, the client's Portfolio tab,
         the Main Dashboard's Live AUM and Live SIP, Portfolio Review and the reports. Blank client details are always filled in from the file.</div>
     </div>
+    ${typeof rtamCardHtml === 'function' ? rtamCardHtml() : ''}
     ${maRtaCardHtml()}
     <div class="card">
       <div class="between"><div class="section-title" style="margin:0">2. Choose files <span class="small-note">AUM and SIP file for each platform</span></div>
@@ -3438,7 +3439,9 @@ async function maApplyClients(rows, ctx){
         const name = ctx.clientName || g.name;
         if(!ctx.create || !name || maKey(name) === maKey(MA_UNASSIGNED)) continue;
         client = {id: uid('CMS'), cmsName: name, createdAt: now, createdBy: currentUser,
-          createdVia: 'Platform upload · ' + ctx.platform};
+          createdVia: (ctx.via || 'Platform upload') + ' · ' + ctx.platform};
+        /* added by the registrar mail import, with nobody watching: listed for an admin to look over */
+        if(ctx.via) client.registrarReview = {at: now, file: ctx.file || '', platform: ctx.platform};
         initState('CMS', client);
         DB.clients.push(client);
         live.push(client); byId.set(client.id, client);
@@ -4137,8 +4140,10 @@ async function maUploadAll(){
    the CAMS / KFintech drop alike. */
 async function maRunJobs(jobs, ctx){
   const uploadType = ctx.uploadType, clientName = ctx.clientName || '', client = ctx.client || null;
-  const password = (document.getElementById('maPdfPassword') || {}).value || '';
-  MA.busy = true; render();
+  const password = ctx.password !== undefined ? ctx.password : ((document.getElementById('maPdfPassword') || {}).value || '');
+  /* ctx.opts: the background registrar import's own choices (rta-mail.js); ctx.quiet: the page is not redrawn under the person */
+  const opt = Object.assign({create: MA.createClients, overwrite: MA.overwrite, rm: MA.rm}, ctx.opts || {});
+  MA.busy = true; if(!ctx.quiet) render();
   const batchId = 'MAB-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const results = [];
   try {
@@ -4183,7 +4188,7 @@ async function maRunJobs(jobs, ctx){
         /* The client record first: details filled in, new clients added,
            so every row lands on a BOSS client before it is saved. */
         const cl = await maApplyClients(r.rows, {clientId: client ? client.id : '', clientName: uploadType === 'client' ? clientName : '',
-          create: MA.createClients, overwrite: MA.overwrite, rm: MA.rm, platform: job.platform.name, file: job.file.name});
+          create: opt.create, overwrite: opt.overwrite, rm: opt.rm, via: opt.via || '', platform: job.platform.name, file: job.file.name});
         if(cl.created.length) r.notes.push(cl.created.length + ' new client' + (cl.created.length === 1 ? '' : 's') + ' added to BOSS');
         const nAssigned = Object.values(cl.assigned).reduce((n, l)=>n + l.length, 0);
         if(nAssigned){ r.notes.push(nAssigned + ' client' + (nAssigned === 1 ? '' : 's') + ' given an RM'); await maTellRms(cl.assigned, job.platform.name + ' upload'); }
@@ -4470,8 +4475,20 @@ async function maUnzip(file, password){
 async function maUploadRta(list){
   const files = Array.from(list || []);
   if(!files.length || MA.busy) return;
+  const results = await maImportRtaFiles(files, {password: (document.getElementById('maPdfPassword') || {}).value || ''});
+  MA.msg = '';
+  MA.result = {results: results.results, batchId: results.batchId, uploadType: 'platform', clientName: '', clientId: '', rta: true};
+  render();
+  maShowResults();
+}
+/* The CAMS and KFintech files, read, grouped and imported: by hand from the card above, or by the registrar
+   mail import in the background (rta-mail.js) with its own options and without redrawing the page. */
+async function maImportRtaFiles(list, o){
+  o = o || {};
+  const files = Array.from(list || []);
+  const password = o.password || '';
+  const quiet = !!o.quiet;
   /* Zips opened first: their files are read like any other. */
-  const password = (document.getElementById('maPdfPassword') || {}).value || '';
   const opened = [], zipErrs = [];
   for(const f of files){
     if(!/\.zip$/i.test(f.name)){ opened.push(f); continue; }
@@ -4479,7 +4496,7 @@ async function maUploadRta(list){
     catch(e){ zipErrs.push({file: f, why: (e && e.message) || String(e)}); }
   }
   files.length = 0; opened.forEach(x=>files.push(x));
-  MA.busy = true; MA.msg = 'Reading ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '…'; render();
+  MA.busy = true; MA.msg = 'Reading ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '…'; if(!quiet) render();
   const groups = new Map(), loose = zipErrs.slice();
   try {
     for(const f of files){
@@ -4506,13 +4523,11 @@ async function maUploadRta(list){
   }
   /* Masters first, so the AUM and SIPs land on clients they filled in. */
   jobs.sort((a, b)=>(a.pre.detailsOnly ? 0 : 1) - (b.pre.detailsOnly ? 0 : 1) || a.platform.name.localeCompare(b.platform.name) || a.kind.localeCompare(b.kind));
-  const ctx = {uploadType: 'platform', clientName: '', client: null};
+  const ctx = {uploadType: 'platform', clientName: '', client: null, password, quiet, opts: o.opts};
   const results = jobs.length ? await maRunJobs(jobs, ctx) : {results: [], batchId: ''};
   loose.forEach(x=>results.results.push({job: {file: x.file, kind: 'aum', platform: x.platform || {name: '—', product: ''}}, refused: !!x.refused, error: x.why}));
-  MA.msg = '';
-  MA.result = {results: results.results, batchId: results.batchId, uploadType: 'platform', clientName: '', clientId: '', rta: true};
-  render();
-  maShowResults();
+  if(quiet) MA.msg = '';
+  return results;
 }
 function maRtaCardHtml(){
   return `<div class="card" id="maRtaCard">
