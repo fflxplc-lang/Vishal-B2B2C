@@ -181,6 +181,8 @@ The zip is the same as the FINOWISE repository at `3e812db` (22 Dec). It was mer
 - `hr-section`: depends on the date; it also expects no gate on the NSE MF group.
 - `gab-modifications`: the date-of-birth field on the GAB link.
 
+**Found after the merge (23 Dec full run):** `filter-read-cache` stops before its first step (`access.make is not a function`). The suite came with FINOWISE and tests its `access.js` factory and its per-version read cache. Neither was ported: this project's `access.js` keeps its own shape, and its `filterRead` parses the store on every read, as before the merge. Reads behave correctly; only FINOWISE's speed-up for non-admin reads is missing. The suite fails until that cache is ported or the suite is removed.
+
 Not copied: `DEPLOY.md`, `deploy/test-subdomain/autodeploy.sh`, FINOWISE's `CLAUDE.md`, and the rebrand.
 
 ## Install
