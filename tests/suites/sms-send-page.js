@@ -84,7 +84,7 @@ suite(async t => {
     await t.page.waitForFunction(() => connState.loaded, null, {timeout: 15000});
     await t.eval(() => { connState.openId = 'sms'; navigate('integrations'); });
     await t.page.waitForSelector('#conn_sms_smsFrom', {timeout: 10000});
-    const f = await t.eval(() => ({svc: !!document.getElementById('conn_sms_messagingServiceSid'), to: !!document.getElementById('smsTestTo'),
+    const f = await t.eval(() => ({svc: !!document.getElementById('conn_sms_messagingServiceSid') && document.getElementById('conn_sms_twilioTrial').type === 'checkbox', to: !!document.getElementById('smsTestTo'),
       draft: (document.getElementById('conn_sms_smsFrom').value = 'FLXSMS', readConnectorForm('sms').config)}));
     if(!f.svc || !f.to || f.draft.smsFrom !== 'FLXSMS') throw new Error(JSON.stringify(f));
     if(process.env.SHOT){ await t.eval(() => document.getElementById('conn_sms_smsFrom').scrollIntoView({block: 'center'})); await t.page.screenshot({path: process.env.SHOT + '/sms-setup.png'}); }

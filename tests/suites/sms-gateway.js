@@ -8,6 +8,7 @@
      4. Twilio refusing: India not in Geo permissions (21408), a trial account's unverified number (21608) —
         said in plain words
      5. delivery afterwards: undelivered with 30007 is explained as DLT filtering
+     5b. Twilio trial switch: every SMS goes as Twilio's sample template name, and the answer says so
      6. the Auth Token never reaches the page; signed out is refused */
 const fs = require('fs');
 const os = require('os');
@@ -141,6 +142,16 @@ async function step(name, fn) {
     await step('5. delivery afterwards: undelivered 30007 explained as DLT filtering', async () => {
       const r = await api.get('/api/sms/message/SM' + 'b'.repeat(32));
       if (!r.json.ok || r.json.status !== 'undelivered' || r.json.code !== 30007 || !/DLT/.test(r.json.message)) throw new Error(r.text);
+    });
+
+    await step('5b. Twilio trial switch: the SMS goes as Twilio\'s appointment-reminder sample, said so', async () => {
+      const t = await startServer(conn({ smsFrom: '+14155550100', twilioTrial: true }));
+      const st = await t.get('/api/sms/status');
+      const r = await t.post('/api/sms/send', { to: '9000000101', body: 'Dear ZZ Asha, your meeting is on 24 Dec.' });
+      const f = got.pop();
+      if (!st.json.trial || !r.json.ok || !r.json.trial || !/appointment-reminder sample/.test(r.json.sent)) throw new Error(st.text + ' ' + r.text);
+      if (f.Body !== 'sms_appointment_reminders' || f.From !== '+14155550100') throw new Error(JSON.stringify(f));
+      api = await startServer(conn({ smsFrom: 'FLXSMS', messagingServiceSid: 'MG' + 'c'.repeat(32) }));
     });
 
     await step('6. the Auth Token never reaches the page; signed out is refused', async () => {

@@ -15,6 +15,15 @@ they go out through Twilio's Messages API (`sms-gateway.js`).
 | Send from | a Twilio number that can send SMS (`+1…`), or an alphanumeric sender ID |
 | Messaging Service SID | `MG…` (optional; recommended for India). Used instead of "Send from". |
 | Enable this channel | ticked |
+| Twilio trial account (test mode) | tick while the Twilio account is a trial; untick after upgrading |
+
+### Testing on a Twilio trial account
+
+A trial cannot send your own text (error 572006): it accepts only the name of one of Twilio's own sample messages,
+and only to numbers verified under Phone Numbers › Manage › Verified Caller IDs. With **Twilio trial account**
+ticked, every SMS BOSS sends goes as `sms_appointment_reminders`, Twilio's fixed appointment-reminder sample, without
+the client's name, date or link. The record says that the sample went, not the invitation. This proves the
+connection end to end. After upgrading the account, untick it, Save and Test Connection: the real text then goes.
 
 Save, press **Test Connection**, then use **Send a test SMS** on the same form. BOSS sends one SMS and then asks
 Twilio whether it was delivered.

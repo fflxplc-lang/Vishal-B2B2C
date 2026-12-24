@@ -11,6 +11,10 @@
      smsFrom             who the SMS comes from: a Twilio phone number (+1…, +91…) or a sender ID registered for India
      messagingServiceSid a Twilio Messaging Service (MG…) instead of smsFrom — Twilio picks the sender; the
                          recommended way for India, where the sender ID and the template must be DLT-registered
+     twilioTrial         ticked while the Twilio account is a trial: a trial may send only Twilio's own sample
+                         messages, by name (error 572006 for anything else), and only to numbers verified in the
+                         console. Every SMS then goes as TRIAL_TEMPLATE, Twilio's fixed appointment-reminder sample,
+                         so the connection can be proved before paying; BOSS records that the sample went, not the text.
    An SMS goes out only while the connector is enabled and has passed Test Connection.
 
    Twilio accepts a message first and delivers it afterwards: "queued" / "accepted" means Twilio has it. Whether
@@ -21,6 +25,7 @@
 const https = require('https');
 const http = require('http');
 
+const TRIAL_TEMPLATE = 'sms_appointment_reminders';
 const BASE = String(process.env.CRM_TWILIO_BASE || 'https://api.twilio.com').replace(/\/+$/, '');
 
 const WHY = {
@@ -35,7 +40,7 @@ const WHY = {
   21614: 'That number is not a mobile number.',
   21659: 'The “From” number is not a Twilio number on this account.',
   21703: 'The Messaging Service has no sender in it. Add a number or sender ID to it in the Twilio Console.',
-  572006: 'A Twilio trial account can send only Twilio’s own sample messages, not your text. Upgrade the account (Twilio Console › Admin › Account billing › Upgrade) to send real SMS.',
+  572006: 'A Twilio trial account can send only Twilio’s own sample messages, not your text. Tick “Twilio trial account” on the SMS Gateway to test with Twilio’s sample, or upgrade the account (Twilio Console › Admin › Account billing › Upgrade) to send real SMS.',
   30003: 'The phone was unreachable (switched off or out of coverage).',
   30004: 'The message was blocked by the recipient or their operator (DND).',
   30005: 'The number does not exist on the operator’s network.',
@@ -74,7 +79,8 @@ function install(o) {
     else if (!from && !service) why = 'Say who the SMS comes from: a Twilio number / sender ID, or a Messaging Service SID (SMS Gateway › Configure).';
     else if (!c.enabled) why = 'The SMS Gateway is switched off.';
     else if (c.status !== 'Connected') why = 'The SMS Gateway has not passed Test Connection since it was last changed.';
-    return { ready: !why, why, sid, token, from, service };
+    const trial = k.twilioTrial === true || k.twilioTrial === 'true';
+    return { ready: !why, why, sid, token, from, service, trial };
   }
 
   function twilio(method, path, form, k) {
@@ -103,7 +109,7 @@ function install(o) {
     if (!k.ready) return { ok: false, message: k.why };
     const num = e164(to);
     if (!num) return { ok: false, message: '“' + String(to || '').slice(0, 30) + '” is not a mobile number BOSS can send to.' };
-    const text = String(body || '').trim();
+    const text = k.trial ? TRIAL_TEMPLATE : String(body || '').trim();
     if (!text) return { ok: false, message: 'The message is empty.' };
     if (text.length > 1600) return { ok: false, message: 'The message is ' + text.length + ' characters; an SMS can be at most 1600.' };
     const form = { To: num, Body: text };
@@ -112,7 +118,8 @@ function install(o) {
     if (r.status === 201 || r.status === 200) {
       const j = r.json || {};
       if (j.error_code) return { ok: false, to: num, sid: j.sid, code: j.error_code, message: explain(j.error_code, j.error_message) };
-      return { ok: true, to: num, sid: j.sid || '', status: j.status || 'queued', segments: Number(j.num_segments) || 1 };
+      return Object.assign({ ok: true, to: num, sid: j.sid || '', status: j.status || 'queued', segments: Number(j.num_segments) || 1 },
+        k.trial ? { trial: true, sent: 'Twilio’s trial appointment-reminder sample (' + TRIAL_TEMPLATE + '), not the BOSS text' } : {});
     }
     const j = r.json || {};
     if (/trial accounts? can only use predefined/i.test(String(j.message || ''))) j.code = 572006;
@@ -141,7 +148,7 @@ function install(o) {
   app.get('/api/sms/status', checkApiKey, (req, res) => {
     if (!signedInUser(req)) return res.status(401).json({ ok: false });
     const k = conf();
-    res.json({ ok: true, ready: k.ready, message: k.why, from: k.service ? 'Messaging Service ' + k.service.slice(0, 6) + '…' : k.from });
+    res.json({ ok: true, ready: k.ready, trial: !!(k.ready && k.trial), message: k.why, from: k.service ? 'Messaging Service ' + k.service.slice(0, 6) + '…' : k.from });
   });
   app.post('/api/sms/send', checkApiKey, async (req, res) => {
     const user = signedInUser(req);
@@ -161,4 +168,4 @@ function install(o) {
   return { send, status, conf, e164 };
 }
 
-module.exports = { install, e164, WHY };
+module.exports = { install, e164, WHY, TRIAL_TEMPLATE };

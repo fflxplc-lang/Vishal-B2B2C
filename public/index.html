@@ -72675,7 +72675,7 @@ async function runDripJourneys(){
           }catch(e){ status = 'Failed'; error = 'Could not reach the mail service — '+e.message; }
         } else if(channel==='SMS' && smsChannel.ready){
           const r = await smsSendNow(address, body);
-          status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? null : r.message;
+          status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? (r.trial ? 'Trial: ' + r.sent : null) : r.message;
         } else {
           status = 'Not Sent';
           error = channel==='Email' ? (mailChannel.message||'No email connector is set up.')
@@ -73666,7 +73666,7 @@ async function confirmSendCampaign(id){
         }catch(e){ status = 'Failed'; error = 'Could not reach the mail service — '+e.message; }
       } else if(channel==='SMS' && smsChannel.ready){
         const r = await smsSendNow(address, body);
-        status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? null : r.message;
+        status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? (r.trial ? 'Trial: ' + r.sent : null) : r.message;
       } else {
         status = 'Not Sent';
         error = channel==='Email'
@@ -77540,7 +77540,9 @@ const CONNECTOR_CATALOG = [
    extra:[{k:'smsFrom', label:'Send from (Twilio number or sender ID)', placeholder:'+1 415 555 0100, or a 6-letter sender ID',
             help:'A Twilio number that can send SMS, in +country form, or an alphanumeric sender ID. For Indian numbers the sender ID must be registered on DLT. Leave blank when a Messaging Service is set.'},
           {k:'messagingServiceSid', label:'Messaging Service SID (optional, recommended for India)', placeholder:'MG…',
-            help:'Twilio Console › Messaging › Services. Twilio picks the sender from the service; put your DLT-registered sender ID in it. Used instead of “Send from” when filled in.'}],
+            help:'Twilio Console › Messaging › Services. Twilio picks the sender from the service; put your DLT-registered sender ID in it. Used instead of “Send from” when filled in.'},
+          {k:'twilioTrial', label:'Twilio trial account (test mode)', type:'checkbox',
+            help:'A Twilio trial cannot send your own text. While this is ticked every SMS goes as Twilio’s fixed appointment-reminder sample, only to numbers verified in the Twilio console — to prove the connection works. Untick it after upgrading the Twilio account.'}],
    providers:{
      'Twilio':        {testUrl:'https://api.twilio.com/2010-04-01/Accounts/{{username}}.json', authStyle:'Basic auth'},
      'Other (custom)':{},
@@ -90151,7 +90153,9 @@ async function forgetConnector(id){
 const smsTest = {to:'', body:'', busy:false, out:''};
 function smsTestBoxHtml(){
   return `<div class="section-title" style="font-size:13px;margin-top:14px">Send a test SMS</div>
-    <div class="small-note" style="margin:0 0 6px">After Save and Test Connection. For an Indian number, type the text exactly as one of your DLT templates reads, or the operator drops it.</div>
+    <div class="small-note" style="margin:0 0 6px">After Save and Test Connection. ${smsChannel.trial
+      ? '<b>Trial mode:</b> Twilio’s own appointment-reminder sample is sent whatever you type, and only to a number verified in the Twilio console (Phone Numbers › Manage › Verified Caller IDs).'
+      : 'For an Indian number, type the text exactly as one of your DLT templates reads, or the operator drops it.'}</div>
     <div class="field-grid">
       <div class="field"><label>Mobile</label><input type="text" id="smsTestTo" value="${esc(smsTest.to)}" placeholder="98XXXXXXXX or +91…"></div>
       <div class="field"><label>Message</label><input type="text" id="smsTestBody" value="${esc(smsTest.body)}" placeholder="the text of a registered template"></div>
@@ -90162,12 +90166,12 @@ function smsTestBoxHtml(){
 async function smsTestSend(){
   smsTest.to = (document.getElementById('smsTestTo')||{}).value || '';
   smsTest.body = (document.getElementById('smsTestBody')||{}).value || '';
-  if(!smsTest.to.trim() || !smsTest.body.trim()){ alert('Enter a mobile number and the message.'); return; }
+  if(!smsTest.to.trim() || (!smsTest.body.trim() && !smsChannel.trial)){ alert('Enter a mobile number and the message.'); return; }
   smsTest.busy = true; smsTest.out = 'Sending…'; connRedraw();
   const r = await smsSendNow(smsTest.to, smsTest.body);
   smsTest.busy = false;
   if(!r.ok){ smsTest.out = '<span style="color:var(--danger)">Not sent: '+esc(r.message)+'</span>'; connRedraw(); return; }
-  smsTest.out = 'Twilio accepted it ('+esc(r.status||'queued')+', '+esc(r.sid)+') for '+esc(r.to)+'. Checking delivery…'; connRedraw();
+  smsTest.out = 'Twilio accepted it ('+esc(r.status||'queued')+', '+esc(r.sid)+') for '+esc(r.to)+(r.trial ? ' — trial: '+esc(r.sent) : '')+'. Checking delivery…'; connRedraw();
   for(const wait of [5000, 10000, 20000]){
     await new Promise(z=>setTimeout(z, wait));
     let st = null;
@@ -110067,13 +110071,13 @@ function renderSettingsSystemConfig(){
    ===================================================================== */
 let mailChannel = {loaded:false, ready:false, from:'', message:''};
 /* SMS through the SMS Gateway (Twilio), sms-gateway.js: ready while it is set up, enabled and Connected. */
-let smsChannel = {loaded:false, ready:false, from:'', message:''};
+let smsChannel = {loaded:false, ready:false, trial:false, from:'', message:''};
 async function loadSmsChannel(){
   if(inPublicMode()) return;
   try{
     const r = await fetch('/api/sms/status', {headers: apiHeaders(), cache:'no-store'});
     const j = await r.json();
-    smsChannel = {loaded:true, ready: !!j.ready, from: j.from || '', message: j.message || ''};
+    smsChannel = {loaded:true, ready: !!j.ready, trial: !!j.trial, from: j.from || '', message: j.message || ''};
   }catch(e){ smsChannel = {loaded:true, ready:false, from:'', message:'Could not reach the SMS service — '+e.message}; }
 }
 /* One SMS: {ok, sid, status} or {ok:false, message}. */
@@ -110099,9 +110103,9 @@ async function sendMeetingInviteSms(module, record, meeting){
   const recId = module==='LMS' ? record.id : (client ? client.id : record.id);
   await logAudit(module==='LMS' ? 'LMS' : 'CMS', recId, 'Meeting Invitation SMS — ' + (r.ok ? 'Sent' : 'Not Sent'), [
     {field:'To', oldValue:'', newValue: to || '—'}, {field:'Message', oldValue:'', newValue: body.slice(0,160)},
-    {field:'Result', oldValue:'', newValue: r.ok ? 'Accepted by Twilio' + (r.sid ? ' (' + r.sid + ')' : '') : r.message}]);
+    {field:'Result', oldValue:'', newValue: r.ok ? 'Accepted by Twilio' + (r.sid ? ' (' + r.sid + ')' : '') + (r.trial ? ' — trial: ' + r.sent : '') : r.message}]);
   if(client && client.id) await logCommunication(client.id, {channel:'SMS', subject:'Meeting invitation', body, address: to,
-    status: r.ok ? 'Sent' : 'Not Sent', statusNote: r.ok ? '' : r.message});
+    status: r.ok ? 'Sent' : 'Not Sent', statusNote: r.ok ? (r.trial ? 'Trial: ' + r.sent : '') : r.message});
   return r;
 }
 async function loadMailChannel(){
