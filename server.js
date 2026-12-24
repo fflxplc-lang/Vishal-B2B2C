@@ -3425,7 +3425,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'nse-mcp.js', 'public/nse-mcp.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'nse-mcp.js', 'public/nse-mcp.js', 'sms-gateway.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -10971,6 +10971,8 @@ var sdcServer = require('./skill-center-server').install({ app, checkApiKey, sig
 var clientDocs = require('./client-docs-server').install({ app, checkApiKey, signedInUser, store, storeList, storeValue, putList, writeToDisk,
   publishChange, access, queueDir: process.env.CRM_DOCS_QUEUE_DIR || path.join(MEDIA_ROOT, 'client-docs-queue'),
   microsoft: () => { const c = connections.outlook; return c ? { config: c.config || {}, secrets: c.secrets || {}, enabled: !!c.enabled } : null; } });
+/* SMS sent for real through the SMS Gateway connector (Twilio) — sms-gateway.js. */
+var smsGateway = require('./sms-gateway').install({ app, checkApiKey, signedInUser, conn: () => connections.sms });
 /* NSE's own MCP servers (nse-mcp.js): Setup › Connections › Market Data › NSE Market Data (MCP); market questions in
    BOSS AI answered from them through whichever model is connected; Nifty in the Market Snapshot. */
 var nseMcp = require('./nse-mcp').install({ app, checkApiKey, signedInUser,

@@ -18698,6 +18698,10 @@ async function submitScheduleMeeting(module, recordId, transitionId){
       const problem = mailResultNote(r, 'The invitation');
       if(problem) alert(problem + '\n\nThe meeting is scheduled either way.');
     }
+    if(channels.includes('SMS')){
+      const r = await sendMeetingInviteSms(module, record, meeting);
+      if(!r.ok) alert('The SMS invitation was not sent: ' + r.message + '\n\nThe meeting is scheduled either way.');
+    }
   }
   closeModal();
   const answered = window._meetingRequestAnswered; window._meetingRequestAnswered = null;
@@ -41542,6 +41546,9 @@ function defaultConfig(){
         body:'Dear {ClientName},\n\nThank you for approving the investment consent. Below is a summary of the approved consent for your reference and records.\n\nReference: {Ref}\nApproved on: {ApprovedOn}\n\nYour relationship manager will now proceed with the execution of the above transactions. Should you have any questions, please feel free to reach out to us.\n\nBest regards,\n{FirmName}'},
       // Form sheet (CMS): "Want Option in Setting — to Draft a Mail / Msg" for the Welcome Message stage
       welcomeEmail: {subject:'Welcome to Finowise, {ClientName}!', body:'Dear {ClientName},\n\nWelcome to Finowise Wealth Advisors! Your account has been successfully onboarded. Our team will be in touch shortly with your next steps.\n\nRegards,\nFinowise Wealth Advisors'},
+      // The SMS a lead or client receives when SMS is ticked on the scheduling form (sms-gateway.js). For Indian
+      // numbers it must read exactly as the template registered on DLT. Editable in Setup → Forms & Mail Templates.
+      meetingInviteSms: {body:'Dear {Name}, your meeting with {FirmName} is scheduled on {Date} at {Time}. {MeetingLink}'},
       welcomeWhatsapp: {body:'Welcome to Finowise, {ClientName}! 🎉 Your account is now onboarded. We\'ll be in touch shortly with next steps.'},
       // RMS sheet: "Sent to Client → a Mail Box Open — Pre-prepared Template from Setting"
       // The review's minutes, written on the stage and sent from it — the same
@@ -43127,6 +43134,7 @@ async function boot(){
   await loadAccounts();
   if(!bossPartnerSide()) await migrateAllocPlans();
   await loadMailChannel();
+  await loadSmsChannel();
   if(!bossPartnerSide()){
   await runDripJourneys();
   /* Everything already in the database is not newly created, so the
@@ -72584,7 +72592,7 @@ function campaignListTab(mode){
     </div>
     ${mode==='drip'? `<div class="small-note">Drip journeys are evaluated once a day when the CRM loads. Each recipient receives a given journey at most once per day.</div>`
                    : `<div class="small-note">${mailChannel.ready
-                       ? 'Email is delivered for real through <b>'+esc(mailChannel.from)+'</b>, one recipient at a time. WhatsApp and SMS have no delivery path yet and are recorded as drafted.'
+                       ? 'Email is delivered for real through <b>'+esc(mailChannel.from)+'</b>, one recipient at a time. '+(smsChannel.ready ? 'SMS is delivered for real through Twilio. WhatsApp has no delivery path yet and is recorded as drafted.' : 'WhatsApp and SMS have no delivery path yet and are recorded as drafted.')
                        : esc(mailChannel.message||'No email connector is set up.')+' Nothing is delivered until one is — the audience, the per-recipient rows and the activity lines are written either way.'}</div>`}`;
 }
 function typeIconOf(label){ const t = cfgAll('campaign.types').find(x=>x.label===label); return t && t.icon ? t.icon : ''; }
@@ -72665,9 +72673,13 @@ async function runDripJourneys(){
             status = r.ok ? 'Delivered' : 'Failed';
             error = r.ok ? null : (r.message||'The mail server refused it.');
           }catch(e){ status = 'Failed'; error = 'Could not reach the mail service — '+e.message; }
+        } else if(channel==='SMS' && smsChannel.ready){
+          const r = await smsSendNow(address, body);
+          status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? null : r.message;
         } else {
           status = 'Not Sent';
           error = channel==='Email' ? (mailChannel.message||'No email connector is set up.')
+                                    : channel==='SMS' ? (smsChannel.message || 'The SMS Gateway is not ready.')
                                     : 'No '+channel+' delivery is wired up yet.';
         }
         DB.campaignRecipients.push({
@@ -73606,7 +73618,8 @@ function openCampaignSendWizard(id){
           ? 'Email goes out for real, through <b>'+esc(mailChannel.from)+'</b>, one recipient at a time.'
           : esc(mailChannel.message||'No email connector is set up.')+' Email will be recorded against each recipient but not delivered.')
       : ''}
-      ${v.channels.some(ch=>ch!=='Email')? 'WhatsApp and SMS have no delivery path yet — those go onto the record as drafted, not sent.' : ''}
+      ${v.channels.includes('WhatsApp')? 'WhatsApp has no delivery path yet — it goes onto the record as drafted, not sent.' : ''}
+      ${v.channels.includes('SMS')? (smsChannel.ready ? 'SMS goes out for real through Twilio.' : 'SMS will not be sent: ' + esc(smsChannel.message || 'the SMS Gateway is not ready.')) : ''}
       Each recipient gets a stored delivery record and an activity line on their lead or client profile either way.</div>
   `, `<button class="btn" onclick="closeModal()">Cancel</button>
       ${v.valid.length? `<button class="btn primary" onclick="confirmSendCampaign('${id}')">Send to ${v.valid.length} recipient(s)</button>`:''}`);
@@ -73617,10 +73630,12 @@ async function confirmSendCampaign(id){
   if(c.status==='Sent'){ alert('This campaign has already been sent.'); return; }
   const v = campaignValidation(c);
   if(!v.valid.length){ alert('Nothing to send — no valid recipients.'); return; }
-  const willReallySend = v.channels.includes('Email') && mailChannel.ready;
+  const willReallySend = (v.channels.includes('Email') && mailChannel.ready) || (v.channels.includes('SMS') && smsChannel.ready);
   if(!confirm(`Send "${c.name}" on ${v.channels.join(' + ')} to ${v.valid.length} recipient(s)?\n\n`
     + (willReallySend
-        ? `This sends real email from ${mailChannel.from} to ${v.valid.filter(x=>x.email).length} address(es). It cannot be recalled.\n\n`
+        ? (v.channels.includes('Email') && mailChannel.ready ? `This sends real email from ${mailChannel.from} to ${v.valid.filter(x=>x.email).length} address(es). ` : '')
+          + (v.channels.includes('SMS') && smsChannel.ready ? `This sends real SMS through Twilio to ${v.valid.filter(x=>x.mobile).length} mobile number(s). ` : '')
+          + `It cannot be recalled.\n\n`
         : `Nothing will actually be delivered — there is no connected channel for this. Every recipient is still recorded.\n\n`)
     + `${v.invalid.length} invalid, ${v.duplicates.length} duplicate and ${v.optedOut.length} opted-out contact(s) will be skipped.`)) return;
   const now = new Date().toISOString();
@@ -73649,10 +73664,14 @@ async function confirmSendCampaign(id){
           status = r.ok ? 'Delivered' : 'Failed';
           error = r.ok ? null : (r.message||'The mail server refused it.');
         }catch(e){ status = 'Failed'; error = 'Could not reach the mail service — '+e.message; }
+      } else if(channel==='SMS' && smsChannel.ready){
+        const r = await smsSendNow(address, body);
+        status = r.ok ? 'Delivered' : 'Failed'; error = r.ok ? null : r.message;
       } else {
         status = 'Not Sent';
         error = channel==='Email'
           ? (mailChannel.message||'No email connector is set up.')
+          : channel==='SMS' ? (smsChannel.message || 'The SMS Gateway is not ready.')
           : 'No '+channel+' delivery is wired up yet.';
       }
       const delivered = status==='Delivered';
@@ -77517,7 +77536,11 @@ const CONNECTOR_CATALOG = [
      'Other (custom)':         {},
    }},
   {id:'sms', kind:'https', name:'SMS Gateway', channel:'Messaging',
-   desc:'Real delivery for SMS campaigns and reminders.',
+   desc:'Real delivery for SMS: meeting invitations, campaigns and drip journeys (Twilio).',
+   extra:[{k:'smsFrom', label:'Send from (Twilio number or sender ID)', placeholder:'+1 415 555 0100, or a 6-letter sender ID',
+            help:'A Twilio number that can send SMS, in +country form, or an alphanumeric sender ID. For Indian numbers the sender ID must be registered on DLT. Leave blank when a Messaging Service is set.'},
+          {k:'messagingServiceSid', label:'Messaging Service SID (optional, recommended for India)', placeholder:'MG…',
+            help:'Twilio Console › Messaging › Services. Twilio picks the sender from the service; put your DLT-registered sender ID in it. Used instead of “Send from” when filled in.'}],
    providers:{
      'Twilio':        {testUrl:'https://api.twilio.com/2010-04-01/Accounts/{{username}}.json', authStyle:'Basic auth'},
      'Other (custom)':{},
@@ -78002,6 +78025,7 @@ function connectorForm(def, c){
     fields += connField(id, sKey, AUTH_SECRET_LABEL[style], '', {type:'password', help: has[sKey]? 'A value is stored. Leave blank to keep it, or type a new one to replace it.' : 'Paste the credential your provider issued.'});
   }
   fields += connField(id,'enabled','Enable this channel', c.enabled, {type:'checkbox', help:'The CRM only sends through a connector that is both enabled and Connected.'});
+  if(id==='sms') fields += smsTestBoxHtml();
   fields += connectorPrivacyFieldsHtml(def, c);
 
   const busy = connState.busy===id;
@@ -90123,6 +90147,42 @@ async function forgetConnector(id){
   }catch(e){ connState.note[id] = {ok:false, text:e.message}; }
   connState.busy = null; connState.openId = null; connRedraw();
 }
+/* SMS Gateway: one real SMS, and what Twilio then says became of it. */
+const smsTest = {to:'', body:'', busy:false, out:''};
+function smsTestBoxHtml(){
+  return `<div class="section-title" style="font-size:13px;margin-top:14px">Send a test SMS</div>
+    <div class="small-note" style="margin:0 0 6px">After Save and Test Connection. For an Indian number, type the text exactly as one of your DLT templates reads, or the operator drops it.</div>
+    <div class="field-grid">
+      <div class="field"><label>Mobile</label><input type="text" id="smsTestTo" value="${esc(smsTest.to)}" placeholder="98XXXXXXXX or +91…"></div>
+      <div class="field"><label>Message</label><input type="text" id="smsTestBody" value="${esc(smsTest.body)}" placeholder="the text of a registered template"></div>
+    </div>
+    <div class="row" style="gap:8px"><button class="btn sm" ${smsTest.busy?'disabled':''} onclick="smsTestSend()">${smsTest.busy?'Sending…':'Send test SMS'}</button></div>
+    <div id="smsTestOut" class="small-note" style="margin-top:6px">${smsTest.out}</div>`;
+}
+async function smsTestSend(){
+  smsTest.to = (document.getElementById('smsTestTo')||{}).value || '';
+  smsTest.body = (document.getElementById('smsTestBody')||{}).value || '';
+  if(!smsTest.to.trim() || !smsTest.body.trim()){ alert('Enter a mobile number and the message.'); return; }
+  smsTest.busy = true; smsTest.out = 'Sending…'; connRedraw();
+  const r = await smsSendNow(smsTest.to, smsTest.body);
+  smsTest.busy = false;
+  if(!r.ok){ smsTest.out = '<span style="color:var(--danger)">Not sent: '+esc(r.message)+'</span>'; connRedraw(); return; }
+  smsTest.out = 'Twilio accepted it ('+esc(r.status||'queued')+', '+esc(r.sid)+') for '+esc(r.to)+'. Checking delivery…'; connRedraw();
+  for(const wait of [5000, 10000, 20000]){
+    await new Promise(z=>setTimeout(z, wait));
+    let st = null;
+    try { st = await (await fetch('/api/sms/message/'+encodeURIComponent(r.sid), {headers: apiHeaders(), cache:'no-store'})).json(); } catch(e){ st = null; }
+    if(!st || !st.ok) continue;
+    const done = ['delivered','undelivered','failed'].includes(st.status);
+    smsTest.out = st.status==='delivered' ? '<span style="color:var(--ok)">Delivered to '+esc(st.to)+'.</span>'
+      : ['undelivered','failed'].includes(st.status) ? '<span style="color:var(--danger)">'+esc(st.status)+(st.code?' (error '+esc(st.code)+')':'')+': '+esc(st.message||'')+'</span>'
+      : 'Twilio says: '+esc(st.status)+'. Still checking…';
+    connRedraw();
+    if(done) return;
+  }
+  smsTest.out += ' Twilio has not reported delivery yet — look the message up in the Twilio Console › Monitor › Messaging logs.';
+  connRedraw();
+}
 async function saveConnector(id){
   if(!canAdmin('manageModuleSettings')){ alert('You do not have Manage Module Settings permission.'); return; }
   const draft = readConnectorForm(id);
@@ -90130,6 +90190,7 @@ async function saveConnector(id){
   try{
     await putConnection(id, draft);
     connState.note[id] = {ok:true, text:'Saved. Press Test Connection to check the credentials against the provider.'};
+    if(id==='sms') loadSmsChannel();
     if(isAiConnector(id)){ aiGw.loaded = false; ai.statusAt = 0; }
     await logAudit('Settings', id, 'Connection Saved', [{field:'connector', oldValue:'', newValue:connectorDef(id).name}]);
   }catch(e){
@@ -90149,6 +90210,7 @@ async function testConnector(id){
     if(r.connection) connState.byId[id] = r.connection;
     if(typeof isAiConnector==='function' && isAiConnector(id)){ aiGw.loaded = false; ai.statusAt = 0; }
     connState.note[id] = {ok:!!r.ok, text:(r.ok?'Connected. ':'Test failed. ')+(r.message||'')};
+    if(id==='sms') await loadSmsChannel();
     if(!r.ok){
       DB.errorLog.push({id:uid('ERR'), at:new Date().toISOString(), source:'Integration', module:'Integrations', recordId:id, error:connectorDef(id).name+': '+(r.message||'test failed'), retried:false, resolved:false});
       await save('errorLog');
@@ -107647,6 +107709,9 @@ const MAIL_TEMPLATE_DEFS = [
   {group:'Client', key:'welcomeEmail', label:'Welcome email',
    when:'Sent after Unit Allocated, when the Welcome channel includes Email.',
    vars:['ClientName','RMName','FirmName']},
+  {group:'Client', key:'meetingInviteSms', label:'Meeting invitation — SMS', noSubject:true,
+   when:'Sent by SMS (SMS Gateway, Twilio) when SMS is ticked under Send Meeting Invitation Via. For Indian numbers the text must match the template registered on DLT, with its variables in the same places.',
+   vars:['Name','MeetingType','Date','Time','Platform','MeetingLink','RMName','FirmName']},
   {group:'Client', key:'welcomeWhatsapp', label:'Welcome WhatsApp message', noSubject:true,
    when:'Drafted for WhatsApp. There is no WhatsApp delivery yet, so it is recorded, not sent.',
    vars:['ClientName','FirmName']},
@@ -110001,6 +110066,44 @@ function renderSettingsSystemConfig(){
    the client, and a lead's mail follows them into CMS when they convert.
    ===================================================================== */
 let mailChannel = {loaded:false, ready:false, from:'', message:''};
+/* SMS through the SMS Gateway (Twilio), sms-gateway.js: ready while it is set up, enabled and Connected. */
+let smsChannel = {loaded:false, ready:false, from:'', message:''};
+async function loadSmsChannel(){
+  if(inPublicMode()) return;
+  try{
+    const r = await fetch('/api/sms/status', {headers: apiHeaders(), cache:'no-store'});
+    const j = await r.json();
+    smsChannel = {loaded:true, ready: !!j.ready, from: j.from || '', message: j.message || ''};
+  }catch(e){ smsChannel = {loaded:true, ready:false, from:'', message:'Could not reach the SMS service — '+e.message}; }
+}
+/* One SMS: {ok, sid, status} or {ok:false, message}. */
+async function smsSendNow(to, body){
+  try{
+    const res = await fetch('/api/sms/send', {method:'POST', headers: Object.assign({'Content-Type':'application/json'}, apiHeaders()), body: JSON.stringify({to, body})});
+    const r = await res.json().catch(()=>({ok:false, message:'The server gave no answer.'}));
+    return r.ok ? r : {ok:false, message: r.message || 'Twilio refused it.'};
+  }catch(e){ return {ok:false, message:'Could not reach the SMS service — '+e.message}; }
+}
+/* The meeting invitation by SMS, to the lead's or client's mobile, recorded on the record either way. */
+async function sendMeetingInviteSms(module, record, meeting){
+  if(!smsChannel.loaded) await loadSmsChannel();
+  const client = module==='LMS' ? null : record.clientId ? recById(DB.clients, record.clientId) : record;
+  const who = module==='LMS' ? ((record.firstName||'')+' '+(record.lastName||'')).trim() : (client && client.cmsName) || meeting.withName || '';
+  const to = module==='LMS' ? (record.mobile||'') : ((client && client.mobile) || record.mobile || '');
+  const tpl = (DB.config.mailTemplates||{}).meetingInviteSms || {body:'Dear {Name}, your meeting with {FirmName} is scheduled on {Date} at {Time}. {MeetingLink}'};
+  const body = fillTemplate(tpl.body, {Name: who, MeetingType: meeting.meetingType||'Meeting', Date: fmtDate(meeting.scheduledDate), Time: clockLabel(meeting.scheduledTime),
+    Platform: meeting.platform||'', MeetingLink: meeting.meetingLink||'', RMName: teamName(currentUser), FirmName: (DB.config.company||{}).name||''}).replace(/\s+$/,'');
+  const r = !to ? {ok:false, message:'There is no mobile number on this record.'}
+    : !smsChannel.ready ? {ok:false, message: smsChannel.message || 'The SMS Gateway is not ready.'}
+    : await smsSendNow(to, body);
+  const recId = module==='LMS' ? record.id : (client ? client.id : record.id);
+  await logAudit(module==='LMS' ? 'LMS' : 'CMS', recId, 'Meeting Invitation SMS — ' + (r.ok ? 'Sent' : 'Not Sent'), [
+    {field:'To', oldValue:'', newValue: to || '—'}, {field:'Message', oldValue:'', newValue: body.slice(0,160)},
+    {field:'Result', oldValue:'', newValue: r.ok ? 'Accepted by Twilio' + (r.sid ? ' (' + r.sid + ')' : '') : r.message}]);
+  if(client && client.id) await logCommunication(client.id, {channel:'SMS', subject:'Meeting invitation', body, address: to,
+    status: r.ok ? 'Sent' : 'Not Sent', statusNote: r.ok ? '' : r.message});
+  return r;
+}
 async function loadMailChannel(){
   // A client's page cannot read the connector — the bundle already told it
   // whether mail works, and the send itself is done by the server.
