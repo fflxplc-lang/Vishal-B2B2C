@@ -3,6 +3,9 @@
 
      1. a lead's meeting scheduled with SMS ticked: the invitation SMS goes to the lead's mobile, in the
         "Meeting invitation — SMS" template's words, and the lead's history says it was sent
+     1b. the preview under SMS on the scheduling form shows the exact text, follows the date and time, and in
+        Twilio trial mode says the phone gets Twilio's sample instead
+     1c. the Setup test box shows the invitation template filled in for an example lead
      2. the SMS Gateway not ready: nothing is sent, the scheduler says why, the meeting is scheduled anyway
      3. a campaign on SMS: each recipient's SMS really sent and recorded Delivered; Twilio refusing one is Failed
         with Twilio's reason
@@ -46,6 +49,38 @@ suite(async t => {
       throw new Error('sms ' + JSON.stringify(r.sms));
     if(!r.hist.some(a => /Meeting Invitation SMS — Sent/.test(a))) throw new Error('history ' + JSON.stringify(r.hist));
     return r.sms[0].body;
+  });
+
+  await t.step('1b. the SMS preview on the scheduling form follows the form; trial mode says what really goes', async () => {
+    const r = await t.eval(async (d1) => {
+      smsChannel = {loaded: true, ready: true, trial: true, from: '+14155550100', message: ''};
+      const l = {id: uid('LEAD'), firstName: 'ZZ', lastName: 'Preview Lead', mobile: '9000000203', email: '', assignedTo: currentUser, createdAt: new Date().toISOString(), createdBy: currentUser};
+      initState('LMS', l); l.status = 'qualified'; DB.leads.push(l); await save('leads');
+      const tr = availableTransitions('LMS', 'qualified', 'forward', l).find(x => MEETING_SCHEDULE_TRANSITIONS.has(x.id));
+      openScheduleMeetingModal('LMS', l.id, tr.id);
+      await new Promise(z => setTimeout(z, 300));
+      const before = document.getElementById('schedSmsPreview').innerHTML;
+      const when = document.getElementById('f_schedWhen');
+      when.value = d1 + 'T15:30';
+      const tick = document.getElementById('f_sendSms'); tick.checked = true; tick.dispatchEvent(new Event('change'));
+      await new Promise(z => setTimeout(z, 100));
+      const first = document.getElementById('schedSmsPreview').innerText;
+      when.value = d1 + 'T17:00'; when.dispatchEvent(new Event('change'));
+      await new Promise(z => setTimeout(z, 100));
+      const second = document.getElementById('schedSmsPreviewText').innerText;
+      return {before, first, second, want: fmtDate(d1)};
+    }, d1);
+    if(process.env.SHOT){ await t.eval(() => document.getElementById('schedSmsPreview').scrollIntoView({block: 'center'})); await t.page.screenshot({path: process.env.SHOT + '/sms-preview.png'}); }
+    await t.eval(() => closeModal());
+    if(r.before) throw new Error('preview shown before SMS was ticked');
+    if(!/^Dear ZZ Preview Lead, your meeting with .+ is scheduled on /.test(r.second) || r.second.indexOf(r.want + ' at 5:00 PM') < 0) throw new Error('text ' + r.second);
+    if(!/3:30 PM/.test(r.first) || !/to 9000000203/.test(r.first) || !/\d+ characters · 1 SMS/.test(r.first) || !/Twilio trial mode/.test(r.first)) throw new Error('preview ' + r.first);
+    return r.second;
+  });
+
+  await t.step('1c. Setup test box: the invitation template filled in for an example lead, usable as the test text', async () => {
+    const r = await t.eval(() => { smsTest.to = '9000000204'; const h = smsTestInvitePreviewHtml(); return {h, t: smsTestInviteText()}; });
+    if(!/^Dear Ramesh Kumar, your meeting with .+ at 11:00 AM\. https:\/\/meet\.google\.com\/abc-defg-hij$/.test(r.t) || r.h.indexOf('Your meeting invitation SMS') < 0) throw new Error(JSON.stringify(r));
   });
 
   await t.step('2. the gateway not ready: nothing sent, the reason said, the meeting scheduled anyway', async () => {

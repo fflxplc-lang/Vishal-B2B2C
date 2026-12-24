@@ -18562,8 +18562,9 @@ function openScheduleMeetingModal(module, recordId, transitionId){
       <div class="row">
         <label style="font-size:12.5px"><input type="checkbox" id="f_sendWhatsapp" style="width:auto;margin-right:4px">WhatsApp</label>
         <label style="font-size:12.5px"><input type="checkbox" id="f_sendEmail" style="width:auto;margin-right:4px" ${email? 'checked':''} onchange="meetingEmailToggled('${module}','${recordId}')">Email</label>
-        <label style="font-size:12.5px"><input type="checkbox" id="f_sendSms" style="width:auto;margin-right:4px">SMS</label>
+        <label style="font-size:12.5px"><input type="checkbox" id="f_sendSms" style="width:auto;margin-right:4px" onchange="meetingSmsPreview('${module}','${recordId}')">SMS</label>
       </div>
+      <div id="schedSmsPreview"></div>
       <div id="schedEmailWrap">
         <div class="field" style="margin-top:8px"><label>Email Address <span class="req">*</span></label>
           <input type="text" id="f_schedEmail" value="${esc(email)}" placeholder="name@example.com">
@@ -18572,6 +18573,7 @@ function openScheduleMeetingModal(module, recordId, transitionId){
     </div>
   `, `<button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="submitScheduleMeeting('${module}','${recordId}','${transitionId}')">Continue</button>`);
   meetingPlatformChosen();
+  meetingSmsPreviewWire(module, recordId);
 }
 /* A meeting held in person has no link, so the field is not there to be filled
    in or left blank; every other mode is online, and an online meeting nobody
@@ -90160,8 +90162,27 @@ function smsTestBoxHtml(){
       <div class="field"><label>Mobile</label><input type="text" id="smsTestTo" value="${esc(smsTest.to)}" placeholder="98XXXXXXXX or +91…"></div>
       <div class="field"><label>Message</label><input type="text" id="smsTestBody" value="${esc(smsTest.body)}" placeholder="the text of a registered template"></div>
     </div>
-    <div class="row" style="gap:8px"><button class="btn sm" ${smsTest.busy?'disabled':''} onclick="smsTestSend()">${smsTest.busy?'Sending…':'Send test SMS'}</button></div>
+    <div class="row" style="gap:8px"><button class="btn sm" ${smsTest.busy?'disabled':''} onclick="smsTestSend()">${smsTest.busy?'Sending…':'Send test SMS'}</button>
+      <button class="btn ghost sm" onclick="smsTestUseInvite()">Use my meeting invitation text</button></div>
+    ${smsTestInvitePreviewHtml()}
     <div id="smsTestOut" class="small-note" style="margin-top:6px">${smsTest.out}</div>`;
+}
+/* The invitation template filled in for an example lead, so its wording can be read (and sent as the test). */
+function smsTestInviteText(){
+  const d = new Date(Date.now() + 864e5);
+  return meetingInviteSmsText('LMS', {firstName:'Ramesh', lastName:'Kumar', mobile: smsTest.to || ''},
+    {meetingType:'Intro Meeting', scheduledDate: d.toISOString().slice(0,10), scheduledTime:'11:00', meetingLink:'https://meet.google.com/abc-defg-hij'}).body;
+}
+function smsTestInvitePreviewHtml(){
+  if(typeof DB === 'undefined' || !DB.config) return '';
+  const t = smsTestInviteText(), p = smsParts(t);
+  return `<div class="small-note" style="margin-top:8px"><b>Your meeting invitation SMS</b>, filled in for an example lead (${p.chars} characters, ${p.parts} SMS${p.parts>1?' parts':''}):</div>
+    <div id="smsTestInvitePreview" style="white-space:pre-wrap;font-size:13px;border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-top:4px">${esc(t)}</div>`;
+}
+function smsTestUseInvite(){
+  smsTest.to = (document.getElementById('smsTestTo')||{}).value || '';
+  smsTest.body = smsTestInviteText();
+  connRedraw();
 }
 async function smsTestSend(){
   smsTest.to = (document.getElementById('smsTestTo')||{}).value || '';
@@ -110088,15 +110109,67 @@ async function smsSendNow(to, body){
     return r.ok ? r : {ok:false, message: r.message || 'Twilio refused it.'};
   }catch(e){ return {ok:false, message:'Could not reach the SMS service — '+e.message}; }
 }
-/* The meeting invitation by SMS, to the lead's or client's mobile, recorded on the record either way. */
-async function sendMeetingInviteSms(module, record, meeting){
-  if(!smsChannel.loaded) await loadSmsChannel();
+/* The meeting invitation SMS, filled in for one lead or client: who it goes to and the exact text. */
+const MEETING_INVITE_SMS_DEFAULT = 'Dear {Name}, your meeting with {FirmName} is scheduled on {Date} at {Time}. {MeetingLink}';
+function meetingInviteSmsText(module, record, meeting){
   const client = module==='LMS' ? null : record.clientId ? recById(DB.clients, record.clientId) : record;
   const who = module==='LMS' ? ((record.firstName||'')+' '+(record.lastName||'')).trim() : (client && client.cmsName) || meeting.withName || '';
   const to = module==='LMS' ? (record.mobile||'') : ((client && client.mobile) || record.mobile || '');
-  const tpl = (DB.config.mailTemplates||{}).meetingInviteSms || {body:'Dear {Name}, your meeting with {FirmName} is scheduled on {Date} at {Time}. {MeetingLink}'};
-  const body = fillTemplate(tpl.body, {Name: who, MeetingType: meeting.meetingType||'Meeting', Date: fmtDate(meeting.scheduledDate), Time: clockLabel(meeting.scheduledTime),
+  const tpl = (DB.config.mailTemplates||{}).meetingInviteSms || {body: MEETING_INVITE_SMS_DEFAULT};
+  const body = fillTemplate(tpl.body || MEETING_INVITE_SMS_DEFAULT, {Name: who, MeetingType: meeting.meetingType||'Meeting',
+    Date: meeting.scheduledDate ? fmtDate(meeting.scheduledDate) : '', Time: meeting.scheduledTime ? clockLabel(meeting.scheduledTime) : '',
     Platform: meeting.platform||'', MeetingLink: meeting.meetingLink||'', RMName: teamName(currentUser), FirmName: (DB.config.company||{}).name||''}).replace(/\s+$/,'');
+  return {client, who, to, body};
+}
+/* How many SMS a text costs: 160 / 153 characters a part in plain GSM letters, 70 / 67 once any other character
+   (an emoji, a ₹, a Hindi letter) is in it. */
+function smsParts(text){
+  const t = String(text||'');
+  const gsm = /^[A-Za-z0-9 \r\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!"#¤%&'()*+,\-./:;<=>?¡ÄÖÑÜ§¿äöñüà^{}\\\[~\]|€]*$/.test(t);
+  const one = gsm ? 160 : 70, many = gsm ? 153 : 67;
+  return {chars: t.length, parts: t.length <= one ? 1 : Math.ceil(t.length / many), gsm};
+}
+/* The preview under SMS on the scheduling form: exactly what the lead or client will read, with today's choices. */
+function meetingSmsPreviewHtml(module, record, meeting){
+  const m = meetingInviteSmsText(module, record, meeting), p = smsParts(m.body);
+  const note = !smsChannel.loaded ? ''
+    : !smsChannel.ready ? '<div class="small-note" style="color:var(--danger)">Not sent while the SMS Gateway is not ready: '+esc(smsChannel.message||'')+'</div>'
+    : smsChannel.trial ? '<div class="small-note"><b>Twilio trial mode:</b> the phone receives Twilio’s own appointment-reminder sample instead, and only if the number is verified in Twilio. This text is what goes once the account is upgraded and trial mode is unticked; it is kept on the record either way.</div>'
+    : '';
+  return `<div class="sms-preview" style="margin-top:8px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-soft,rgba(0,0,0,.03))">
+    <div class="small-note" style="margin:0 0 6px"><b>SMS preview</b> · to ${m.to ? esc(m.to) : '<span style="color:var(--danger)">no mobile number on this record</span>'} · ${p.chars} characters · ${p.parts} SMS${p.parts>1?' parts':''}${p.gsm?'':' (contains special characters)'}</div>
+    <div id="schedSmsPreviewText" style="white-space:pre-wrap;font-size:13px;line-height:1.45">${esc(m.body)}</div>
+    ${note}
+    <div class="small-note" style="margin-top:6px">The wording is the “Meeting invitation — SMS” template in Setup › Forms &amp; Mail Templates.</div>
+  </div>`;
+}
+async function meetingSmsPreview(module, recordId){
+  const box = document.getElementById('schedSmsPreview'), tick = document.getElementById('f_sendSms');
+  if(!box) return;
+  if(!tick || !tick.checked){ box.innerHTML = ''; return; }
+  const record = (DB[RECORD_DB[module]]||[]).find(r=>r.id===recordId);
+  if(!record){ box.innerHTML = ''; return; }
+  if(!smsChannel.loaded) await loadSmsChannel();
+  const v = id => (document.getElementById(id)||{}).value || '';
+  const when = splitMeetingWhen(v('f_schedWhen'));
+  const wrap = document.getElementById('schedLinkWrap');
+  const online = !wrap || wrap.style.display !== 'none';
+  box.innerHTML = meetingSmsPreviewHtml(module, record, {meetingType: v('f_schedMeetingType'), platform: v('f_schedPlatform'),
+    scheduledDate: when.date, scheduledTime: when.time, meetingLink: online ? v('f_schedLink') : ''});
+}
+/* The preview follows the form: the date and time, the meeting type, the platform and its link. A link the
+   platform makes arrives a moment after the platform is chosen, so that one is looked at again shortly after. */
+function meetingSmsPreviewWire(module, recordId){
+  const again = () => { meetingSmsPreview(module, recordId); setTimeout(()=>meetingSmsPreview(module, recordId), 600); };
+  ['f_schedWhen','f_schedLink','f_schedMeetingType','f_schedPlatform'].forEach(id=>{
+    const el = document.getElementById(id); if(!el) return;
+    el.addEventListener('input', again); el.addEventListener('change', again);
+  });
+}
+/* The meeting invitation by SMS, to the lead's or client's mobile, recorded on the record either way. */
+async function sendMeetingInviteSms(module, record, meeting){
+  if(!smsChannel.loaded) await loadSmsChannel();
+  const {client, to, body} = meetingInviteSmsText(module, record, meeting);
   const r = !to ? {ok:false, message:'There is no mobile number on this record.'}
     : !smsChannel.ready ? {ok:false, message: smsChannel.message || 'The SMS Gateway is not ready.'}
     : await smsSendNow(to, body);

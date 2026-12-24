@@ -41,6 +41,11 @@ Twilio whether it was delivered.
 
 ## What sends
 
+- **SMS preview**: ticking SMS on the scheduling form shows the exact text the lead or client will read, filled in
+  with the date, time and link as you choose them, its length and how many SMS it costs. In Twilio trial mode it
+  says the phone gets Twilio's sample instead. The Setup test box shows the invitation template filled in for an
+  example lead; "Use my meeting invitation text" puts it in the test message.
+
 - **Meeting invitations**: tick SMS under "Send Meeting Invitation Via". The SMS goes to the lead's or client's
   mobile. The record's history says Sent, or Not Sent with the reason; the meeting is scheduled either way.
 - **Campaigns and drip journeys** with the SMS channel: each recipient's SMS is sent and recorded Delivered
