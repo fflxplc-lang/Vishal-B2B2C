@@ -35,6 +35,7 @@ const WHY = {
   21614: 'That number is not a mobile number.',
   21659: 'The “From” number is not a Twilio number on this account.',
   21703: 'The Messaging Service has no sender in it. Add a number or sender ID to it in the Twilio Console.',
+  572006: 'A Twilio trial account can send only Twilio’s own sample messages, not your text. Upgrade the account (Twilio Console › Admin › Account billing › Upgrade) to send real SMS.',
   30003: 'The phone was unreachable (switched off or out of coverage).',
   30004: 'The message was blocked by the recipient or their operator (DND).',
   30005: 'The number does not exist on the operator’s network.',
@@ -114,6 +115,7 @@ function install(o) {
       return { ok: true, to: num, sid: j.sid || '', status: j.status || 'queued', segments: Number(j.num_segments) || 1 };
     }
     const j = r.json || {};
+    if (/trial accounts? can only use predefined/i.test(String(j.message || ''))) j.code = 572006;
     if (!r.status) return { ok: false, to: num, message: 'Could not reach Twilio — ' + (r.error || 'no answer') };
     return { ok: false, to: num, code: j.code, message: explain(j.code, (j.message ? 'Twilio: ' + j.message : 'Twilio answered ' + r.status)) };
   }

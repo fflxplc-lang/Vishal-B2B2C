@@ -130,7 +130,10 @@ async function step(name, fn) {
       const a = await api.post('/api/sms/send', { to: '9000000101', body: 'ZZ' });
       refuse = 21608;
       const b = await api.post('/api/sms/send', { to: '9000000101', body: 'ZZ' });
+      refuse = 572006;
+      const c = await api.post('/api/sms/send', { to: '9000000101', body: 'ZZ' });
       refuse = null;
+      if (c.json.ok || !/trial account can send only/.test(c.json.message)) throw new Error('572006 ' + c.text);
       if (a.json.ok || !/Geo permissions/.test(a.json.message)) throw new Error('21408 ' + a.text);
       if (b.json.ok || !/trial account/.test(b.json.message)) throw new Error('21608 ' + b.text);
     });

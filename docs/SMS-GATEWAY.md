@@ -22,7 +22,7 @@ Twilio whether it was delivered.
 ## Before an SMS reaches an Indian number
 
 1. **Geo permissions**: Twilio Console › Messaging › Settings › Geo permissions: tick India. Otherwise error 21408.
-2. **Trial account**: a trial sends only to numbers verified in the console (error 21608). Upgrade to send to clients.
+2. **Trial account**: a trial sends only Twilio's own sample messages (error 572006, "Invalid template name") and only to verified numbers (error 21608). Upgrade the account (add billing) to send BOSS's own text.
 3. **DLT**: Indian operators deliver only from a sender ID registered on a DLT portal (Jio, Vodafone Idea, Airtel…),
    with a text that matches a registered template. Register the sender ID (6 letters, e.g. FLXSMS) and the
    templates. Then put the sender ID in a Twilio Messaging Service (or ask Twilio support to map it), and put the
