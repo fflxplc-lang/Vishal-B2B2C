@@ -16,6 +16,18 @@ for one agent in particular. Every run follows the same controlled cycle:
                   level 3 or above (prepare / execute / sensitive);
   7. history      every run, step, error and approval, kept for audit.
 
+A PLANNER agent ("planner": true, 26-12-2026) does 2–4 differently: instead of
+running its tools in a fixed order, it asks the model, turn by turn, which one
+of its tools to use next and with what — given the request and everything
+found so far — until the model answers. Everything else is the same cycle: a
+tool must be one of the agent's own, switched on and within its level; the
+values the model may give are only the plain ones a tool marks "ask" (a name,
+a date, a time, a text) — a client, a lead or a draft always comes from the
+step that produced it, never from the model; a step at level 3 or above
+still waits for an approval Node issues; and Node still runs every BOSS tool
+as the person who asked. Without a connected model a planner request goes to
+the specialist agents instead.
+
 This service never reaches BOSS data itself and never executes a BOSS action:
 it returns requests ({type: tool | model}) and the Node server carries them
 out — and refuses a level 3+ tool unless it issued the approval itself.
@@ -145,7 +157,14 @@ class Orchestrator:
         return self.begin(run, agent, why)
 
     def begin(self, run, agent, why):
-        run['agent'] = {k: agent.get(k) for k in ('id', 'name', 'maxLevel', 'model', 'instructions', 'useModel', 'limits')}
+        if agent.get('planner') and not run['cfg'].get('modelsAvailable'):
+            others = dict(run['cfg'], agents=[a for a in run['cfg'].get('agents') or [] if not a.get('planner')])
+            alt, why2 = self.route(others, run['message'])
+            self.event(run, 'planner unavailable', 'no AI model is connected')
+            if alt:
+                return self.begin(run, alt, why2 + '; the planner needs an AI model')
+            return self.finish(run, 'no_agent', {'text': '%s needs a connected AI model to plan its steps, and none is connected (Setup › Integrations › AI). No specialist agent handles this request either.' % agent.get('name')})
+        run['agent'] = {k: agent.get(k) for k in ('id', 'name', 'maxLevel', 'model', 'instructions', 'useModel', 'limits', 'planner')}
         run['route'] = why
         run['ctx'] = entities(run['message'], run['context'])
         run['ctx']['_who'] = (run['user'] or {}).get('name') or ''
@@ -153,6 +172,10 @@ class Orchestrator:
             run['ctx']['period'], run['ctx']['prevPeriod'] = last_month()
             run['ctx']['assumed'] = 'No period was named, so last month was used.'
         run['ctx']['policy'] = run['policy']
+        if agent.get('planner'):
+            run['steps'], run['plan'] = [], {'turns': 0, 'tools': self.planner_tools(run['cfg'], agent)}
+            self.event(run, 'planned', '%s via %s: the model chooses from %s' % (agent.get('name'), why, ', '.join(t['id'] for t in run['plan']['tools'])))
+            return self.plan_next(run)
         run['steps'], notes = self.plan(run['cfg'], agent)
         self.event(run, 'planned', '%s via %s: %s' % (agent.get('name'), why, ', '.join(s['tool'] for s in run['steps'] if s['status'] == 'planned')))
         for n in notes:
@@ -180,11 +203,12 @@ class Orchestrator:
                 continue
             t = TOOLS[step['tool']]
             if t.get('when') and not dig(ctx, t['when']):
-                step['status'], step['note'] = 'skipped', 'not needed here'
+                step['status'], step['note'] = 'skipped', ('needs %s first' % t['when']) if run.get('plan') else 'not needed here'
                 continue
             args, missing = {}, []
+            given = step.get('args') or {}
             for i in t.get('inputs') or []:
-                v = ctx.get(i['from'])
+                v = given[i['name']] if i.get('ask') and given.get(i['name']) not in (None, '') else ctx.get(i['from'])
                 if v in (None, '', [], {}) and i.get('required'):
                     missing.append(i['name'])
                 args[i['name']] = v
@@ -211,7 +235,124 @@ class Orchestrator:
                                 'level': step['level'], 'approvalId': step.get('approvalId') or ''}]
             run['status'] = 'working'
             return self.save(run)
-        return self.compose_final(run)
+        return self.after(run)
+
+    def after(self, run):
+        """What comes once the planned steps are run: the planner's next turn, or the answer."""
+        return self.plan_next(run) if run.get('plan') else self.compose_final(run)
+
+    # ------------------------------------------------------------ the planner --
+    def planner_tools(self, cfg, agent):
+        out = []
+        for tid in agent.get('tools') or []:
+            t = TOOLS.get(tid)
+            if not t:
+                continue
+            s = self.tool_setting(cfg, tid)
+            if not s['enabled'] or s['level'] > int(agent.get('maxLevel') or 2):
+                continue
+            out.append({'id': tid, 'level': s['level'], 'approver': s['approver']})
+        return out
+
+    @staticmethod
+    def producer(key):
+        return next((t['id'] for t in CATALOG['tools'] if key in (t.get('outputs') or [])), '')
+
+    def plan_prompt(self, run):
+        a = run.get('agent') or {}
+        lines = []
+        for x in run['plan']['tools']:
+            t = TOOLS[x['id']]
+            ask = ['%s%s' % (i['name'], ' (required)' if i.get('required') else '') for i in t.get('inputs') or [] if i.get('ask')]
+            need = ['%s (from %s)' % (i['from'], self.producer(i['from']) or 'the request') for i in t.get('inputs') or [] if not i.get('ask') and i.get('required')]
+            lines.append('- %s — %s%s. %s%s%s' % (x['id'], t['label'], ' [L%d: runs only after %s]' % (x['level'], CATALOG['approvers'].get(x['approver'], x['approver'])) if x['level'] >= 3 else '',
+                                                 t.get('description') or '', (' Args you may give: ' + ', '.join(ask) + '.') if ask else '', (' Needs: ' + ', '.join(need) + '.') if need else ''))
+        outs = {o for t in CATALOG['tools'] for o in t.get('outputs') or []}
+        facts = {}
+        for k, v in run['ctx'].items():
+            if k in outs and v not in (None, '', [], {}):
+                txt = json.dumps(v, ensure_ascii=False, default=str)
+                facts[k] = v if len(txt) <= 2500 else txt[:2500] + '…'
+        done = ['%d. %s %s%s%s' % (i + 1, s['tool'], s['status'], (' — ' + (s.get('error') or s.get('note'))) if (s.get('error') or s.get('note')) else '',
+                                   (' (args %s)' % json.dumps(s.get('args'), ensure_ascii=False)) if s.get('args') else '') for i, s in enumerate(run['steps'])]
+        today = time.strftime('%Y-%m-%d', time.gmtime(time.time() + 19800))
+        system = ((a.get('instructions') or '') + '\n\n' if a.get('instructions') else '') + (
+            'You are the planner of a CRM assistant for an Indian wealth-management (RIA) firm. Each turn you choose ONE tool, or you finish.\n'
+            'Reply with JSON only, one of:\n'
+            '{"call": "<tool id>", "args": {...}, "why": "<a few words>"}\n'
+            '{"answer": "<the reply to the person, from the facts found>"}\n'
+            '{"ask": "<one question, when the request is missing something only the person can say>"}\n'
+            'Rules: use only the tools listed. Find a client or lead with its resolve tool before acting on them. Prepare before you act: '
+            'an action tool runs only on what its prepare tool produced, and BOSS asks the person to approve it first. Never invent a name, id, '
+            'number or figure: everything in your answer comes from the facts. Do not repeat a step that is done. Dates are YYYY-MM-DD, times HH:MM '
+            '(24-hour, India time). When a step failed or was refused, say so plainly in the answer instead of trying around it. '
+            'Investment advice is prepared for the advisor to approve, never given as final.')
+        prompt = ('Today: %s\nAsked by: %s\nRequest: %s\n\nTools:\n%s\n\nSteps so far:\n%s\n\nFacts found (JSON):\n%s\n\nYour JSON:' % (
+            today, run['ctx'].get('_who') or 'a BOSS user', run['message'], '\n'.join(lines), '\n'.join(done) or '(none yet)',
+            json.dumps(facts, ensure_ascii=False, default=str)[:9000] if facts else '{}'))
+        return {'system': system, 'prompt': prompt, 'maxTokens': 600}
+
+    def plan_next(self, run):
+        lim = self.limits(run)
+        p = run['plan']
+        if p['turns'] >= min(lim['maxSteps'], 12) or (now() - run['at']) * 1000 > lim['timeoutMs']:
+            run['errors'].append('The assistant stopped after %d steps without finishing.' % len(run['steps']))
+            return self.finish(run, 'done' if run['steps'] else 'error', self.compose(run))
+        p['turns'] += 1
+        return self.ask_model(run, 'plan', {'id': 'm-plan-%d' % p['turns']}, self.plan_prompt(run))
+
+    @staticmethod
+    def parse_plan(text):
+        t = str(text or '').strip()
+        t = re.sub(r'^```(?:json)?\s*|\s*```$', '', t)
+        m = re.search(r'\{.*\}', t, re.S)
+        if not m:
+            return None
+        try:
+            v = json.loads(m.group(0))
+        except ValueError:
+            return None
+        return v if isinstance(v, dict) else None
+
+    def plan_result(self, run, r):
+        data = r.get('data') or {}
+        if not r.get('ok') or not data.get('text'):
+            run['errors'].append('The AI model did not answer (%s), so the assistant stopped here.' % (r.get('error') or 'no answer'))
+            return self.finish(run, 'done' if any(s['status'] == 'done' for s in run['steps']) else 'error', self.compose(run))
+        run['plan']['model'] = data.get('connector')
+        v = self.parse_plan(data['text'])
+        if v is None:
+            run['plan']['bad'] = run['plan'].get('bad', 0) + 1
+            self.event(run, 'plan unreadable', str(data['text'])[:200])
+            if run['plan']['bad'] >= 2:
+                run['errors'].append('The AI model’s plan could not be read, so the assistant stopped here.')
+                return self.finish(run, 'error', self.compose(run))
+            return self.plan_next(run)
+        if v.get('answer') is not None or v.get('ask') is not None:
+            ans = self.compose(run)
+            if v.get('ask'):
+                ans['text'] = str(v['ask'])[:1000]
+                ans['model'] = data.get('connector')
+                return self.finish(run, 'needs_input', ans)
+            ans['narrative'] = str(v['answer'])[:6000]
+            ans['model'] = data.get('connector')
+            return self.finish(run, 'done', ans)
+        tid = str(v.get('call') or '')
+        allowed = {x['id']: x for x in run['plan']['tools']}
+        if tid not in allowed:
+            run['steps'].append({'id': 'p%d' % (len(run['steps']) + 1), 'tool': tid[:60] or '(none)', 'label': tid[:60] or 'no tool', 'runs': '', 'level': 0, 'approver': 'none',
+                                 'status': 'refused', 'error': 'not one of this assistant’s tools', 'attempts': 0, 'ms': 0, 'why': str(v.get('why') or '')[:200]})
+            self.event(run, 'refused', 'the model asked for “%s”, which this agent does not have' % tid[:60])
+            return self.plan_next(run)
+        t = TOOLS[tid]
+        asked = {i['name'] for i in t.get('inputs') or [] if i.get('ask')}
+        given = v.get('args') if isinstance(v.get('args'), dict) else {}
+        args = {k: (str(x)[:1000] if isinstance(x, str) else x) for k, x in given.items() if k in asked and isinstance(x, (str, int, float, bool))}
+        x = allowed[tid]
+        run['steps'].append({'id': 'p%d' % (len(run['steps']) + 1), 'tool': tid, 'label': t['label'], 'runs': t['runs'], 'level': x['level'], 'approver': x['approver'],
+                             'status': 'planned', 'attempts': 0, 'ms': 0, 'args': args, 'why': str(v.get('why') or '')[:200]})
+        self.event(run, 'plan', '%s%s' % (tid, (' — ' + str(v.get('why'))[:120]) if v.get('why') else ''))
+        return self.advance(run)
 
     @staticmethod
     def clean(args):
@@ -256,8 +397,10 @@ class Orchestrator:
                     step['status'], step['error'] = 'refused', data.get('message')
                     self.event(run, 'refused', '%s: %s' % (step['tool'], data.get('message')))
                     run['errors'].append(data.get('message') or 'Not allowed.')
-                    if step['level'] >= 3 or data.get('stop'):
+                    if step['level'] >= 3:
                         return self.compose_final(run)
+                    if data.get('stop'):
+                        return self.after(run)
                     continue
                 run['ctx'].update(data)
                 step['status'] = 'done'
@@ -321,6 +464,8 @@ class Orchestrator:
             if not agent:
                 return self.finish(run, 'no_agent', {'text': 'No LEXI agent handles this request.'})
             return self.begin(run, agent, 'chosen by the model')
+        if purpose == 'plan':
+            return self.plan_result(run, r)
         if purpose == 'compose':
             ans = run.get('answer') or self.compose(run)
             if r.get('ok') and (r.get('data') or {}).get('text'):
@@ -338,7 +483,7 @@ class Orchestrator:
         o = run['cfg'].get('orchestrator') or {}
         a = run.get('agent') or {}
         facts = self.facts(run)
-        if o.get('modelCompose', True) is not False and run['cfg'].get('modelsAvailable') and a.get('useModel') is not False and facts and run.get('modelCalls', 0) < 2:
+        if not a.get('planner') and o.get('modelCompose', True) is not False and run['cfg'].get('modelsAvailable') and a.get('useModel') is not False and facts and run.get('modelCalls', 0) < 2:
             run['answer'] = ans
             return self.ask_model(run, 'compose', {'id': 'm-compose'}, {
                 'system': (a.get('instructions') or '') + '\nWrite the answer for the person who asked, from these facts only. Do not add figures. Keep it short.',
@@ -347,7 +492,7 @@ class Orchestrator:
         return self.finish(run, status, ans)
 
     def facts(self, run):
-        keep = ['client', 'access', 'accessRequest', 'comparison', 'analysis', 'health', 'market', 'recommendations', 'compliance', 'summary', 'draft', 'taskDraft', 'task', 'recommendationTask', 'report', 'research', 'passages']
+        keep = ['lead', 'meetingDraft', 'meeting', 'smsDraft', 'sms', 'client', 'access', 'accessRequest', 'comparison', 'analysis', 'health', 'market', 'recommendations', 'compliance', 'summary', 'draft', 'taskDraft', 'task', 'recommendationTask', 'report', 'research', 'passages']
         out = {}
         for k in keep:
             v = run['ctx'].get(k)
@@ -392,6 +537,13 @@ class Orchestrator:
         if tid == 'boss.recommendation_approve':
             return [['Client', (args.get('client') or {}).get('name')], ['Recommendations', len((args.get('recommendations') or {}).get('items') or [])],
                     ['Compliance', ((args.get('compliance') or {}).get('status') or 'not run')]]
+        if tid == 'boss.meeting_schedule':
+            d = args.get('meetingDraft') or {}
+            return [['With', d.get('withName')], ['When', '%s %s' % (d.get('dateLabel') or d.get('date') or '', d.get('timeLabel') or d.get('time') or '')], ['Meeting', d.get('meetingType')],
+                    ['Platform', d.get('platform') or '—'], ['Invitation SMS', ('to %s: %s' % (d.get('smsTo'), d.get('smsText'))) if d.get('sendSms') else 'no']]
+        if tid == 'boss.sms_send':
+            d = args.get('smsDraft') or {}
+            return [['To', '%s (%s)' % (d.get('toName'), d.get('to'))], ['Message', d.get('body')]] + ([['Twilio trial', d.get('trialNote')]] if d.get('trial') else [])
         if tid == 'boss.notify':
             n = args.get('notify') or {}
             return [['To', n.get('toName')], ['Message', n.get('title')]]
@@ -504,6 +656,27 @@ class Orchestrator:
                 lines.append('Prepared: **%s** for %s, assigned to **%s**, due %s.' % (td.get('title'), td.get('clientName'), td.get('assignToName'), td.get('dueDate')))
             else:
                 lines.append('The task could not be prepared: %s' % '; '.join(td.get('problems') or ['unknown reason']))
+        if c.get('lead') and not c.get('client'):
+            ld = c['lead']
+            lines.append('**%s** — lead%s' % (ld.get('name'), (', stage ' + ld['stage']) if ld.get('stage') else ''))
+        if c.get('meetingDraft') and not c.get('meeting'):
+            md = c['meetingDraft']
+            if md.get('valid'):
+                lines.append('Prepared: **%s** with %s on %s at %s%s.' % (md.get('meetingType'), md.get('withName'), md.get('dateLabel'), md.get('timeLabel'), ', with an invitation SMS' if md.get('sendSms') else ''))
+            else:
+                lines.append('The meeting could not be prepared: %s' % '; '.join(md.get('problems') or ['unknown reason']))
+        if c.get('meeting'):
+            mt = c['meeting']
+            lines.append('✅ BOSS scheduled meeting **%s** — %s with %s, %s at %s.' % (mt.get('id'), mt.get('meetingType'), mt.get('withName'), mt.get('dateLabel'), mt.get('timeLabel')))
+            if mt.get('sms'):
+                lines.append(('📱 Invitation SMS accepted by Twilio (%s).' % mt['sms'].get('sid')) if mt['sms'].get('ok') else ('⚠ The invitation SMS was not sent: %s' % mt['sms'].get('message')))
+        if c.get('smsDraft') and not c.get('sms'):
+            sd = c['smsDraft']
+            if not sd.get('valid'):
+                lines.append('The SMS could not be prepared: %s' % '; '.join(sd.get('problems') or ['unknown reason']))
+        if c.get('sms'):
+            sm = c['sms']
+            lines.append(('📱 SMS to %s accepted by Twilio (%s).%s' % (sm.get('toName'), sm.get('sid'), (' ' + sm['note']) if sm.get('note') else '')) if sm.get('ok') else ('⚠ The SMS to %s was not sent: %s' % (sm.get('toName'), sm.get('message'))))
         if c.get('task'):
             tk = c['task']
             lines.append('✅ BOSS created task **%s** — %s, assigned to %s, due %s.' % (tk.get('id'), tk.get('title'), tk.get('assignToName'), tk.get('dueDate')))

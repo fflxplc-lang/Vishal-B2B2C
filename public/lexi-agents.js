@@ -114,7 +114,7 @@ function turnHtml(t, ti){
       <div class="row" style="gap:6px">${mayDecide(run) ? `<button class="btn primary sm" ${LX.busy ? 'disabled' : ''} onclick="Lexi.decide(${ti},'approve')">Approve</button>` : `<span class="small-note">Sent to whoever may approve it; it will be carried out when they do.</span>`}
         <button class="btn sm" ${LX.busy ? 'disabled' : ''} onclick="Lexi.decide(${ti},'reject')">${mayDecide(run) ? 'Reject' : 'Withdraw'}</button></div></div>` : ''}
     ${(a.validation || []).length ? `<div class="lx-val">${a.validation.map(v => `<div class="lx-v lx-v-${e(v.level)}">${v.level === 'error' ? '⚠' : v.level === 'warn' ? '△' : 'ℹ'} ${e(v.text)}</div>`).join('')}</div>` : ''}
-    ${steps.length ? `<details class="lx-steps"><summary>${steps.length} step(s) · ${e(run.route || '')} · ${e(run.id)}</summary>${steps.map(x => `<div class="lx-step lx-s-${e(x.status)}">${STEP_ICON[x.status] || '·'} ${e(x.label)}
+    ${steps.length ? `<details class="lx-steps"><summary>${steps.length} step(s) · ${e(run.route || '')} · ${e(run.id)}</summary>${steps.map(x => `<div class="lx-step lx-s-${e(x.status)}">${STEP_ICON[x.status] || '·'} ${e(x.label)}${x.why ? ' <span class="small-note">— ' + e(x.why) + '</span>' : ''}
       <span class="small-note">${e(x.tool)} · L${e(x.level)}${x.ms ? ' · ' + e(x.ms) + 'ms' : ''}${x.note ? ' · ' + e(x.note) : ''}${x.error ? ' · ' + e(x.error) : ''}</span></div>`).join('')}</details>` : ''}
   </div></div>`;
 }
@@ -230,6 +230,7 @@ function editorHtml(){
     <div>${(C.audience || []).map(x => chk('lxA_role_' + x.key.replace(':', '_'), (a.roles || []).indexOf(x.key) >= 0, x.label)).join('')}</div>
     <div class="section-title">Model and instructions</div>
     ${chk('lxA_useModel', a.useModel !== false, 'Use a model to word the answer')}
+    ${chk('lxA_planner', a.planner === true, 'Plans its own steps — the model chooses which of its tools to use for each request (needs a connected AI model; actions still wait for approval)')}
     <div>${(C.models || []).map(m => chk('lxA_model_' + m.id.replace(/[^a-z0-9]/gi, '_'), (a.model || []).indexOf(m.id) >= 0, m.name + (m.usable ? '' : ' — not ready'))).join('') || '<span class="small-note">No model is connected (Setup › AI Control Center › Models). Answers are BOSS’s own.</span>'}</div>
     <div class="small-note" style="margin:2px 0 6px">Ticked models are tried first, in this order, then the gateway.</div>
     <div class="field"><label>Instructions</label><textarea id="lxA_ins" rows="4">${e(a.instructions || '')}</textarea></div>
@@ -255,7 +256,7 @@ function capture(){
   a.description = val('lxA_desc'); a.enabled = val('lxA_on');
   a.routing = {keywords: String(val('lxA_kw') || '').split(',').map(x => x.trim()).filter(Boolean), patterns: String(val('lxA_pat') || '').split('\n').map(x => x.trim()).filter(Boolean)};
   a.roles = (C.audience || []).filter(x => val('lxA_role_' + x.key.replace(':', '_'))).map(x => x.key);
-  a.useModel = val('lxA_useModel');
+  a.useModel = val('lxA_useModel'); a.planner = val('lxA_planner') === true;
   const keep = (a.model || []).filter(m => val('lxA_model_' + m.replace(/[^a-z0-9]/gi, '_')));
   a.model = keep.concat((C.models || []).map(m => m.id).filter(m => keep.indexOf(m) < 0 && val('lxA_model_' + m.replace(/[^a-z0-9]/gi, '_'))));
   a.instructions = val('lxA_ins');

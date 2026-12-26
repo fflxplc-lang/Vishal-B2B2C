@@ -278,7 +278,7 @@ function validate(section, v, ctx) {
       const kn = isObj(a.knowledge) ? a.knowledge : {};
       out.list.push({ id, name: name || id, enabled: a.enabled !== false, description: str(a.description, 300), purpose: str(a.purpose, 600),
         tools, routing: { keywords, patterns }, roles: [...new Set((Array.isArray(a.roles) ? a.roles : []).filter((x) => AUDIENCE.includes(x)))],
-        maxLevel: Math.max(1, Math.min(5, Math.round(maxLevel) || 2)), model, useModel: a.useModel !== false, instructions: str(a.instructions, 4000),
+        maxLevel: Math.max(1, Math.min(5, Math.round(maxLevel) || 2)), model, useModel: a.useModel !== false, planner: a.planner === true, instructions: str(a.instructions, 4000),
         fallback: str(a.fallback, 40), priority: Math.max(1, Math.min(999, Number(a.priority) || 100)),
         knowledge: { categories: (Array.isArray(kn.categories) ? kn.categories : []).filter((c) => KB_CATEGORIES.includes(c)), builtinSops: kn.builtinSops !== false },
         limits: { timeoutMs: n('timeoutMs', 5000, 600000), retries: n('retries', 0, 3), maxSteps: n('maxSteps', 1, 20), dailyRunsPerUser: n('dailyRunsPerUser', 0, 10000) } });

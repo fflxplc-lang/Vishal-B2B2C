@@ -89,9 +89,9 @@ suite(async t => {
   });
 
   t.section('the service and the agents offered');
-  await t.step('status lists the twelve agents for an administrator', async () => {
+  await t.step('status lists the thirteen agents (the RIA Assistant planner since 26-12-2026) for an administrator', async () => {
     const r = await api(t, 'GET', '/api/lexi/status');
-    if(r.status !== 200 || r.json.agents.length !== 12) throw new Error(JSON.stringify(r.json).slice(0, 300));
+    if(r.status !== 200 || r.json.agents.length !== 13) throw new Error(JSON.stringify(r.json).slice(0, 300));
     return r.json.agents.map(a => a.id).join(', ');
   });
   await t.step('a partner L1 is not offered the business agent, and is refused it by name', async () => {
@@ -267,6 +267,13 @@ suite(async t => {
     if(after.status !== 'done' || !id) throw new Error(JSON.stringify(after).slice(0, 300));
     return id + ' shown after approval';
   });
+  await t.step('a meeting with an SMS asked in the chat reaches the RIA Assistant (no AI model here: it says it needs one)', async () => {
+    const g = await t.eval(async () => (await Lexi.intent('Schedule a meeting with ZZ Kabir Lexitwo tomorrow at 11 am and SMS him the invitation') || {}).guess);
+    if(g !== 'assistant') throw new Error('routed to ' + g);
+    const r = await chat('Schedule a meeting with ZZ Kabir Lexitwo tomorrow at 11 am and SMS him the invitation');
+    if(r.kind !== 'lexi' || r.status !== 'no_agent' || !/needs a connected AI model/.test(r.text)) throw new Error(JSON.stringify(r).slice(0, 400));
+    return 'card: ' + r.text.slice(0, 90);
+  });
   await t.step('an ordinary question is not taken by an agent', async () => {
     const r = await t.eval(async () => { const s = await Lexi.status(true); return [await Lexi.intent('what is a mutual fund'), await Lexi.intent('total AUM'), s.agents.length]; });
     if(r[0] || r[1]) throw new Error(JSON.stringify(r));
@@ -300,7 +307,7 @@ suite(async t => {
         openSetupScreen(k);
         for(let i = 0; i < 60; i++){ await new Promise(r => setTimeout(r, 100)); const tx = document.body.textContent; if(!/Loading/.test((document.querySelector('.card:nth-of-type(2)') || {}).textContent || '') && /Agents \(|Save tools|Save rules|By agent/.test(tx)) break; }
         const tx = document.body.textContent;
-        out[k] = {lxagents: /Agents \(12\)/, lxtools: /Save tools/, lxapprovals: /Save rules/, lxmonitor: /By agent/}[k].test(tx);
+        out[k] = {lxagents: /Agents \(13\)/, lxtools: /Save tools/, lxapprovals: /Save rules/, lxmonitor: /By agent/}[k].test(tx);
       }
       return out;
     });

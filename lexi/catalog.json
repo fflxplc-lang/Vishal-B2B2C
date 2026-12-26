@@ -36,7 +36,7 @@
       "label": "Find the client",
       "runs": "boss",
       "level": 1,
-      "description": "Finds the client (and their family) named in the request, among the clients this person may see.",
+      "description": "Finds the client (and their family) named in the request, among the clients this person may see. A planner may give the name to look for.",
       "inputs": [
         {
           "name": "text",
@@ -46,6 +46,11 @@
         {
           "name": "clientId",
           "from": "contextClientId"
+        },
+        {
+          "name": "name",
+          "from": "personName",
+          "ask": true
         }
       ],
       "outputs": [
@@ -212,11 +217,13 @@
         },
         {
           "name": "date",
-          "from": "date"
+          "from": "date",
+          "ask": true
         },
         {
           "name": "title",
-          "from": "title"
+          "from": "title",
+          "ask": true
         },
         {
           "name": "text",
@@ -535,6 +542,146 @@
       ],
       "outputs": [
         "research"
+      ]
+    },
+    {
+      "id": "boss.resolve_lead",
+      "label": "Find the lead",
+      "runs": "boss",
+      "level": 1,
+      "description": "Finds a lead by name among the leads the asking person may see, with its stage and whether a mobile number and email are on it. Asks which one when the name matches more than one.",
+      "inputs": [
+        {
+          "name": "text",
+          "from": "text",
+          "required": true
+        },
+        {
+          "name": "name",
+          "from": "personName",
+          "ask": true
+        }
+      ],
+      "outputs": [
+        "lead"
+      ]
+    },
+    {
+      "id": "boss.meeting_prepare",
+      "label": "Prepare a meeting",
+      "runs": "boss",
+      "level": 1,
+      "description": "Checks and drafts a meeting with a client or a lead: the date and time (not in the past), the meeting type and platform, the asking person's right to schedule, and — when an invitation SMS is wanted — the mobile number and the exact text from the Meeting invitation SMS template. Nothing is saved.",
+      "inputs": [
+        {
+          "name": "client",
+          "from": "client"
+        },
+        {
+          "name": "lead",
+          "from": "lead"
+        },
+        {
+          "name": "date",
+          "from": "date",
+          "ask": true,
+          "required": true
+        },
+        {
+          "name": "time",
+          "from": "time",
+          "ask": true
+        },
+        {
+          "name": "meetingType",
+          "from": "meetingType",
+          "ask": true
+        },
+        {
+          "name": "platform",
+          "from": "platform",
+          "ask": true
+        },
+        {
+          "name": "link",
+          "from": "meetingLink",
+          "ask": true
+        },
+        {
+          "name": "agenda",
+          "from": "agenda",
+          "ask": true
+        },
+        {
+          "name": "sendSms",
+          "from": "sendSms",
+          "ask": true
+        }
+      ],
+      "outputs": [
+        "meetingDraft"
+      ]
+    },
+    {
+      "id": "boss.meeting_schedule",
+      "label": "Schedule the meeting in BOSS",
+      "runs": "boss",
+      "level": 4,
+      "description": "Saves the prepared meeting in BOSS (Meetings, the person's DWT and DJT) and, if it was asked for, sends the invitation SMS through the SMS Gateway. Only after confirmation, and only what BOSS saved is reported. It does not move the lead's or client's journey stage.",
+      "when": "meetingDraft.valid",
+      "inputs": [
+        {
+          "name": "meetingDraft",
+          "from": "meetingDraft",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "meeting"
+      ]
+    },
+    {
+      "id": "boss.sms_prepare",
+      "label": "Prepare an SMS",
+      "runs": "boss",
+      "level": 1,
+      "description": "Checks and drafts an SMS to a client or a lead: the mobile number on the record, the SMS Gateway being ready, the text's length. Nothing is sent.",
+      "inputs": [
+        {
+          "name": "client",
+          "from": "client"
+        },
+        {
+          "name": "lead",
+          "from": "lead"
+        },
+        {
+          "name": "body",
+          "from": "smsBody",
+          "ask": true,
+          "required": true
+        }
+      ],
+      "outputs": [
+        "smsDraft"
+      ]
+    },
+    {
+      "id": "boss.sms_send",
+      "label": "Send the SMS",
+      "runs": "boss",
+      "level": 4,
+      "description": "Sends the prepared SMS through the SMS Gateway (Twilio) and records it on the client's communications and the record's history. Only after confirmation.",
+      "when": "smsDraft.valid",
+      "inputs": [
+        {
+          "name": "smsDraft",
+          "from": "smsDraft",
+          "required": true
+        }
+      ],
+      "outputs": [
+        "sms"
       ]
     }
   ],
@@ -965,6 +1112,63 @@
       ],
       "maxLevel": 2,
       "instructions": "Present ranges as probabilities, state the confidence and limitations, and the disclosure; no personal advice."
+    },
+    {
+      "id": "assistant",
+      "name": "RIA Assistant (plans its own steps)",
+      "maxLevel": 4,
+      "planner": true,
+      "description": "Understands the request, decides which steps it needs and carries them out: finds the client or lead, reads what is needed, prepares meetings, SMS and tasks — anything that changes BOSS waits for your Approve.",
+      "purpose": "Answer, decide and act on a request in one go, choosing its own steps from its tools — and say only what BOSS confirmed.",
+      "tools": [
+        "boss.resolve_client",
+        "boss.resolve_lead",
+        "boss.client_bundle",
+        "py.portfolio_analysis",
+        "py.financial_health",
+        "market.snapshot",
+        "kb.search",
+        "boss.daily_summary",
+        "boss.meeting_prepare",
+        "boss.meeting_schedule",
+        "boss.sms_prepare",
+        "boss.sms_send",
+        "boss.task_prepare",
+        "boss.task_create"
+      ],
+      "routing": {
+        "keywords": [
+          "schedule a meeting",
+          "book a meeting",
+          "set up a meeting",
+          "fix a meeting",
+          "send sms",
+          "send an sms",
+          "send a text",
+          "sms him",
+          "sms her",
+          "text him",
+          "text her",
+          "@assistant"
+        ],
+        "patterns": [
+          "\\b(schedule|book|fix|arrange|set up)\\b.*\\b(meeting|call|review|appointment)\\b",
+          "\\b(send|drop)\\b.*\\b(sms|text message)\\b",
+          "\\b(and then|and also)\\b.*\\b(sms|meeting|task|remind)\\b"
+        ]
+      },
+      "roles": [
+        "admins",
+        "employees",
+        "staff",
+        "partner:L3",
+        "partner:L4",
+        "partner:L5",
+        "partner:L6",
+        "partner:L7"
+      ],
+      "priority": 10,
+      "instructions": "Never claim an action happened until BOSS confirms it; give the record ID it returns. Keep answers short and plain."
     }
   ]
 }

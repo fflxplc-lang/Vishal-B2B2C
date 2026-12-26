@@ -67,7 +67,7 @@ const n2 = (v) => { const x = parseFloat(String(v == null ? '' : v).replace(/[,�
 const words = (s) => ' ' + String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
 const id6 = (p) => p + '-' + crypto.randomBytes(3).toString('hex').toUpperCase() + Date.now().toString().slice(-4);
 
-function install({ app, checkApiKey, signedInUser, access, storeList, saveList, notify, dataDir, platform, ria, aiRoute, aiUsable, modelsUsable, knowledge, market }) {
+function install({ app, checkApiKey, signedInUser, access, storeList, saveList, notify, dataDir, platform, ria, aiRoute, aiUsable, modelsUsable, knowledge, market, config, sms }) {
   const ROOT = __dirname;
   const DATA = process.env.CRM_LEXI_DATA_DIR || path.join(dataDir, 'lexi-data');
   const AUDIT = process.env.CRM_LEXI_AUDIT_FILE || path.join(dataDir, 'lexi-audit.log');
@@ -280,6 +280,68 @@ function install({ app, checkApiKey, signedInUser, access, storeList, saveList, 
   }
   const refuse = (message, stop) => ({ refused: true, message, stop: !!stop });
 
+  /* ---- people the planner acts on: a client or a lead, as this person may see them (26-12-2026) ---- */
+  const leadName = (l) => (String(l.firstName || '') + ' ' + String(l.lastName || '')).trim() || String(l.name || l.fullName || l.id);
+  const digits = (v) => String(v || '').replace(/\D/g, '');
+  const masked = (v) => { const d = digits(v); return d.length >= 4 ? 'xxxxxx' + d.slice(-4) : ''; };
+  const visibleLeads = (who) => (ria.visibleRows ? ria.visibleRows(who.w, 'leads') : []).filter((l) => l && l.id && !l.deletedAt);
+  function leadRef(who, l) {
+    return { id: l.id, name: leadName(l), stage: String(l.stageLabel || l.status || ''), hasMobile: digits(l.mobile).length >= 10, mobile: masked(l.mobile),
+      hasEmail: !!l.email, owner: teamName(l.assignedTo) };
+  }
+  /* The record an action is for: the lead, else the client — re-read from what the person may see, never taken on trust. */
+  function targetOf(who, a) {
+    if (a.lead && a.lead.id) {
+      const l = visibleLeads(who).find((x) => x.id === a.lead.id);
+      return l ? { module: 'LMS', id: l.id, name: leadName(l), mobile: l.mobile || '', email: l.email || '', row: l } : null;
+    }
+    if (a.client && a.client.id) {
+      const c = ria.visibleClients(who.w).find((x) => x.id === a.client.id);
+      return c ? { module: 'CMS', id: c.id, name: ria.clientName(c), mobile: c.mobile || '', email: c.email || '', row: c } : null;
+    }
+    return null;
+  }
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dateLabel = (d) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || '')); return m ? Number(m[3]) + ' ' + MONTHS[Number(m[2]) - 1] + ' ' + m[1] : String(d || ''); };
+  /* "11:00", "11 am", "4:30pm", "16.30" -> "HH:MM", or "" */
+  function hhmm(v) {
+    const m = /^\s*(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?\s*m?\.?\s*$/i.exec(String(v || ''));
+    if (!m) return '';
+    let h = Number(m[1]); const mi = Number(m[2] || 0), ap = (m[3] || '').toLowerCase();
+    if (ap === 'p' && h < 12) h += 12;
+    if (ap === 'a' && h === 12) h = 0;
+    return h < 24 && mi < 60 ? String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0') : '';
+  }
+  const timeLabel = (t) => { const [h, m] = String(t || '').split(':').map(Number); if (!isFinite(h)) return ''; return ((h % 12) || 12) + ':' + String(m || 0).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };
+  const yes = (v) => v === true || /^(true|yes|y|1)$/i.test(String(v || ''));
+  const cfgObj = () => (config ? config() : {}) || {};
+  const INVITE_SMS = 'Dear {Name}, your meeting with {FirmName} is scheduled on {Date} at {Time}. {MeetingLink}';
+  const fill = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (m0, k) => (vars[k] !== undefined ? String(vars[k]) : m0));
+  const smsGw = () => (sms ? sms() : null);
+  function smsReady() {
+    const g = smsGw();
+    if (!g) return { ready: false, why: 'SMS is not available on this server.' };
+    const k = g.conf();
+    return { ready: k.ready, why: k.why, trial: !!k.trial };
+  }
+  const TRIAL_NOTE = 'Twilio trial mode: the phone receives Twilio’s appointment-reminder sample, not this text, and only on a number verified in Twilio.';
+  function recordAudit(who, module, recordId, action, details) {
+    const list = storeList('auditLog');
+    list.push({ id: id6('AUD'), at: new Date().toISOString(), by: who.member.id || who.id, module, recordId, action,
+      details: (details || []).map(([field, v]) => ({ field, oldValue: '', newValue: String(v == null ? '' : v).slice(0, 300) })) });
+    saveList('auditLog', list);
+  }
+  function recordSms(who, t, subject, body, r, ref) {
+    if (t.module === 'CMS') {
+      const list = storeList('communications');
+      list.push({ id: id6('COM'), clientId: t.id, leadId: null, channel: 'SMS', direction: 'Outbound', status: r.ok ? 'Sent' : 'Not Sent',
+        statusNote: r.ok ? (r.trial ? 'Twilio trial: ' + (r.sent || 'sample sent') : '') : String(r.message || ''), subject, body, address: t.mobile, refId: ref || '',
+        at: new Date().toISOString(), by: who.member.id || who.id, via: 'LEXI' });
+      saveList('communications', list);
+    }
+    recordAudit(who, t.module, t.id, subject + ' SMS — ' + (r.ok ? 'Sent' : 'Not Sent') + ' (LEXI)', [['To', masked(t.mobile)], ['Message', body], ['Result', r.ok ? 'Accepted by Twilio (' + r.sid + ')' + (r.trial ? ' — trial sample' : '') : r.message]]);
+  }
+
   const HANDLERS = {
     'boss.resolve_client'(who, a) {
       const clients = ria.visibleClients(who.w);
@@ -287,7 +349,7 @@ function install({ app, checkApiKey, signedInUser, access, storeList, saveList, 
         const c = clients.find((x) => x.id === a.clientId);
         return c ? { client: clientRef(who, c) } : refuse('That client is not one you may see.', true);
       }
-      const q = words(a.text);
+      const q = words(a.name || a.text);
       let best = [], top = 0;
       clients.forEach((c) => {
         const nm = words(ria.clientName(c)).trim();
@@ -308,6 +370,111 @@ function install({ app, checkApiKey, signedInUser, access, storeList, saveList, 
           options: best.slice(0, 8).map((c) => ({ id: c.id, label: ria.clientName(c) + (c.mailingCity ? ' — ' + c.mailingCity : '') + (c.rmName ? ' (RM ' + teamName(c.rmName) + ')' : '') })) };
       }
       return { client: clientRef(who, best[0]) };
+    },
+    'boss.resolve_lead'(who, a) {
+      const leads = visibleLeads(who);
+      if (!leads.length) return refuse('You have no leads you may see.', true);
+      const q = words(a.name || a.text);
+      let best = [], top = 0;
+      leads.forEach((l) => {
+        const nm = words(leadName(l)).trim();
+        if (nm.length < 3) return;
+        let sc = 0;
+        if (q.indexOf(' ' + nm + ' ') >= 0) sc = 10 + nm.length;
+        else {
+          const parts = nm.split(' ').filter((p) => p.length >= 3);
+          const hit = parts.filter((p) => q.indexOf(' ' + p + ' ') >= 0).length;
+          if (hit && hit === parts.length) sc = 6 + hit;
+          else if (hit && q.indexOf(' ' + parts[0] + ' ') >= 0) sc = 2 + hit;
+        }
+        if (sc > top) { top = sc; best = [l]; } else if (sc && sc === top) best.push(l);
+      });
+      if (!best.length) return refuse('No lead you may see is called that.');
+      if (best.length > 1) {
+        return { clarify: true, message: 'Which ' + leadName(best[0]).split(' ')[0] + ' do you mean?',
+          options: best.slice(0, 8).map((l) => ({ id: l.id, label: leadName(l) + (l.city ? ' — ' + l.city : '') + (l.status ? ' (' + l.status + ')' : '') })) };
+      }
+      return { lead: leadRef(who, best[0]) };
+    },
+    'boss.meeting_prepare'(who, a) {
+      const t = targetOf(who, a);
+      if (!t) return refuse(a.lead || a.client ? 'That record is not one you may see.' : 'Say which client or lead the meeting is with (find them first).');
+      const problems = [];
+      if (!mayDo(who, 'Meetings', 'create')) problems.push('your role may not schedule meetings (Meetings · Create)');
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(a.date || '')) ? String(a.date) : '';
+      if (!date) problems.push('no date was given');
+      else if (date < today()) problems.push('the date ' + dateLabel(date) + ' is in the past');
+      const time = hhmm(a.time);
+      if (!time) problems.push(a.time ? '“' + String(a.time).slice(0, 20) + '” is not a time' : 'no time was given');
+      const meetingType = String(a.meetingType || 'Meeting').slice(0, 60), platform = String(a.platform || '').slice(0, 40);
+      const link = /^https?:\/\/\S+$/i.test(String(a.link || '').trim()) ? String(a.link).trim().slice(0, 300) : '';
+      const blocking = problems.slice();
+      const d = { module: t.module, recordId: t.id, withName: t.name, date, dateLabel: dateLabel(date), time, timeLabel: timeLabel(time), meetingType, platform, link,
+        agenda: String(a.agenda || '').slice(0, 300), sendSms: false };
+      if (yes(a.sendSms)) {
+        const st = smsReady();
+        const c = cfgObj();
+        const tpl = ((c.mailTemplates || {}).meetingInviteSms || {}).body || INVITE_SMS;
+        const text = fill(tpl, { Name: t.name, MeetingType: meetingType, Date: d.dateLabel, Time: d.timeLabel, Platform: platform, MeetingLink: link,
+          RMName: who.name, FirmName: (c.company || {}).name || '' }).replace(/\s+$/, '');
+        if (digits(t.mobile).length < 10) problems.push('there is no mobile number on ' + t.name + ', so no invitation SMS — the meeting can still be scheduled');
+        else if (!st.ready) problems.push('the invitation SMS cannot go: ' + st.why + ' — the meeting can still be scheduled');
+        else Object.assign(d, { sendSms: true, smsTo: masked(t.mobile), smsText: text, trial: st.trial, trialNote: st.trial ? TRIAL_NOTE : '' });
+      }
+      d.valid = !blocking.length;
+      d.problems = problems;
+      return { meetingDraft: d };
+    },
+    'boss.meeting_schedule'(who, a, ctx) {
+      const d = a.meetingDraft || {};
+      if (!d.valid) return refuse('The meeting was not valid, so it was not scheduled.', true);
+      if (!mayDo(who, 'Meetings', 'create')) return refuse('Your role may not schedule meetings (Meetings · Create).', true);
+      const t = targetOf(who, d.module === 'LMS' ? { lead: { id: d.recordId } } : { client: { id: d.recordId } });
+      if (!t) return refuse('That record is not one you may see.', true);
+      if (d.date < today()) return refuse('The date ' + dateLabel(d.date) + ' is now in the past.', true);
+      const me = who.member.id || who.id, now = new Date().toISOString();
+      const m = { id: id6('MTG'), subject: d.meetingType + ' — ' + t.name, clientId: t.module === 'CMS' ? t.id : undefined, withName: t.module === 'LMS' ? t.name : undefined,
+        meetingType: d.meetingType, meetingKind: d.meetingType, platform: d.platform, agenda: d.agenda, meetingLink: d.link, scheduledDate: d.date, scheduledTime: d.time,
+        durationMin: 60, assignTo: me, status: 'Scheduled', createdAt: now, createdBy: me, linkedModule: t.module, linkedRecordId: t.id,
+        via: 'LEXI', lexiRun: ctx.runId, lexiApproval: ctx.approvalId };
+      const list = storeList('meetings');
+      list.push(m);
+      saveList('meetings', list);
+      if (!storeList('meetings').some((x) => x.id === m.id)) return { _error: 'BOSS did not confirm the meeting.', final: true };
+      recordAudit(who, t.module, t.id, 'Meeting Scheduled (LEXI)', [['Meeting', d.meetingType], ['When', d.dateLabel + ' ' + d.timeLabel], ['Approved by', ctx.approvedBy], ['Meeting id', m.id]]);
+      const out = { id: m.id, meetingType: d.meetingType, withName: t.name, dateLabel: d.dateLabel, timeLabel: d.timeLabel };
+      if (!d.sendSms) return { meeting: out };
+      const gw = smsGw();
+      return Promise.resolve(gw ? gw.send(t.mobile, d.smsText) : { ok: false, message: 'SMS is not available on this server.' }).then((r) => {
+        recordSms(who, t, 'Meeting Invitation', d.smsText, r, m.id);
+        out.sms = r.ok ? { ok: true, sid: r.sid, trial: !!r.trial } : { ok: false, message: r.message };
+        return { meeting: out };
+      });
+    },
+    'boss.sms_prepare'(who, a) {
+      const t = targetOf(who, a);
+      if (!t) return refuse(a.lead || a.client ? 'That record is not one you may see.' : 'Say which client or lead the SMS is for (find them first).');
+      const body = String(a.body || '').trim();
+      const problems = [];
+      if (digits(t.mobile).length < 10) problems.push('there is no mobile number on ' + t.name);
+      const st = smsReady();
+      if (!st.ready) problems.push(st.why);
+      if (!body) problems.push('the message is empty');
+      if (body.length > 1600) problems.push('the message is ' + body.length + ' characters; an SMS can be at most 1600');
+      return { smsDraft: { valid: !problems.length, problems, module: t.module, recordId: t.id, toName: t.name, to: masked(t.mobile), body: body.slice(0, 1600), chars: body.length,
+        trial: st.trial, trialNote: st.trial ? TRIAL_NOTE : '' } };
+    },
+    'boss.sms_send'(who, a) {
+      const d = a.smsDraft || {};
+      if (!d.valid) return refuse('The SMS was not valid, so it was not sent.', true);
+      const t = targetOf(who, d.module === 'LMS' ? { lead: { id: d.recordId } } : { client: { id: d.recordId } });
+      if (!t) return refuse('That record is not one you may see.', true);
+      const gw = smsGw();
+      if (!gw) return refuse('SMS is not available on this server.', true);
+      return Promise.resolve(gw.send(t.mobile, d.body)).then((r) => {
+        recordSms(who, t, 'Message', d.body, r, '');
+        return { sms: r.ok ? { ok: true, sid: r.sid, toName: t.name, note: r.trial ? TRIAL_NOTE : '' } : { ok: false, toName: t.name, message: r.message } };
+      });
     },
     'boss.resolve_member'(who, a) {
       const q = words(a.text);

@@ -49,6 +49,7 @@ class Drive:
                     out = {'id': req['id'], 'ok': True, 'data': res or {}}
             else:
                 ans = self.answers.get('model:' + req['purpose'])
+                ans = ans(req) if callable(ans) else ans
                 out = {'id': req['id'], 'type': 'model', 'ok': bool(ans), 'data': {'text': ans or ''}, 'error': '' if ans else 'no model'}
             run = lx.results(run['id'], [out])
         self.t.fail('did not settle')
@@ -218,6 +219,82 @@ class LexiTest(unittest.TestCase):
         self.assertTrue(any(t['tool'] == 'py.compare_groups' for t in m['tools']))
 
     # ---------------------------------------------------------- analytics --
+    # ---- the planner agent (26-12-2026) ----
+    def plans(self, *turns):
+        """The model's planning replies, one per turn, as JSON."""
+        seq = list(turns)
+        return lambda req: json.dumps(seq.pop(0)) if seq else json.dumps({'answer': 'nothing more'})
+
+    def test_planner_schedules_a_meeting_with_sms_only_after_approval(self):
+        c = cfg(modelsAvailable=True)
+        seen = {}
+        def prep(req):
+            seen['prep'] = req['args']
+            return {'meetingDraft': {'valid': True, 'problems': [], 'module': 'CMS', 'recordId': 'C1', 'withName': 'Ravi', 'date': '2027-01-02', 'dateLabel': '2 Jan 2027',
+                                     'time': '11:00', 'timeLabel': '11:00 AM', 'meetingType': 'Review Meeting', 'sendSms': True, 'smsTo': 'xxxxxx0101', 'smsText': 'Dear Ravi, ...'}}
+        answers = {'boss.resolve_client': lambda req: seen.setdefault('resolve', req['args']) and {'client': {'id': 'C1', 'name': 'Ravi', 'family': []}},
+                   'boss.meeting_prepare': prep,
+                   'boss.meeting_schedule': lambda req: seen.setdefault('approvalId', req['approvalId']) and {'meeting': {'id': 'MTG-1', 'meetingType': 'Review Meeting', 'withName': 'Ravi',
+                                                                                                                         'dateLabel': '2 Jan 2027', 'timeLabel': '11:00 AM', 'sms': {'ok': True, 'sid': 'SM1'}}},
+                   'model:plan': self.plans({'call': 'boss.resolve_client', 'args': {'name': 'Ravi', 'client': {'id': 'C9'}}, 'why': 'find him'},
+                                            {'call': 'boss.meeting_prepare', 'args': {'date': '2027-01-02', 'time': '11:00', 'meetingType': 'Review Meeting', 'sendSms': True, 'client': {'id': 'C9'}}},
+                                            {'call': 'boss.meeting_schedule', 'args': {}},
+                                            {'answer': 'Scheduled MTG-1 with Ravi on 2 Jan 2027 at 11:00 AM; the invitation SMS was accepted.'})}
+        d = Drive(self, answers)
+        run = d.run(self.lx, self.lx.start({'user': USER, 'message': 'Schedule a review meeting with Ravi on 2 Jan at 11 and SMS him the invitation', 'config': c}))
+        self.assertEqual(run['agent']['id'], 'assistant')
+        self.assertEqual(run['status'], 'needs_approval')
+        self.assertEqual(run['pending']['tool'], 'boss.meeting_schedule')
+        self.assertIn(['Invitation SMS', 'to xxxxxx0101: Dear Ravi, ...'], run['pending']['preview'])
+        self.assertEqual(seen['resolve'].get('name'), 'Ravi')
+        self.assertNotIn('client', seen['resolve'])                       # the model cannot hand in a client
+        self.assertEqual(seen['prep']['client']['id'], 'C1')              # it comes from the step that found him
+        self.assertEqual((seen['prep']['date'], seen['prep']['time'], seen['prep']['sendSms']), ('2027-01-02', '11:00', True))
+        self.assertNotIn('boss.meeting_schedule', d.seen)                 # nothing scheduled yet
+        run = self.lx.approval(run['id'], {'decision': 'approve', 'approvalId': 'AP-1', 'approver': {'name': 'Asha'}})
+        run = d.run(self.lx, run)
+        self.assertEqual(seen['approvalId'], 'AP-1')
+        self.assertEqual(run['status'], 'done')
+        self.assertIn('MTG-1', run['answer']['narrative'])
+        self.assertIn('BOSS scheduled meeting **MTG-1**', run['answer']['text'])
+        self.assertEqual(d.seen, ['model:plan', 'boss.resolve_client', 'model:plan', 'boss.meeting_prepare', 'model:plan', 'boss.meeting_schedule', 'model:plan'])
+
+    def test_planner_rejected_unknown_tool_and_action_before_prepare(self):
+        c = cfg(modelsAvailable=True)
+        d = Drive(self, {'boss.resolve_client': {'client': {'id': 'C1', 'name': 'Ravi', 'family': []}},
+                         'model:plan': self.plans({'call': 'boss.notify', 'args': {}}, {'call': 'boss.sms_send', 'args': {}},
+                                                  {'answer': 'I could not send it.'})})
+        run = d.run(self.lx, self.lx.start({'user': USER, 'message': 'send an sms to Ravi', 'config': c}))
+        self.assertEqual(run['status'], 'done')
+        st = {s['tool']: s for s in run['steps']}
+        self.assertEqual(st['boss.notify']['status'], 'refused')
+        self.assertEqual((st['boss.sms_send']['status'], st['boss.sms_send']['note']), ('skipped', 'needs smsDraft.valid first'))
+        self.assertNotIn('boss.sms_send', d.seen)
+        # rejected at approval: not carried out
+        d2 = Drive(self, {'boss.resolve_client': {'client': {'id': 'C1', 'name': 'Ravi', 'family': []}},
+                          'boss.sms_prepare': {'smsDraft': {'valid': True, 'problems': [], 'toName': 'Ravi', 'to': 'xxxxxx0101', 'body': 'Hello'}},
+                          'model:plan': self.plans({'call': 'boss.resolve_client', 'args': {'name': 'Ravi'}}, {'call': 'boss.sms_prepare', 'args': {'body': 'Hello'}},
+                                                   {'call': 'boss.sms_send'})})
+        run = d2.run(self.lx, self.lx.start({'user': USER, 'message': 'send an sms to Ravi saying Hello', 'config': c}))
+        self.assertEqual((run['status'], run['pending']['tool']), ('needs_approval', 'boss.sms_send'))
+        run = self.lx.approval(run['id'], {'decision': 'reject', 'approver': {'name': 'Asha'}})
+        self.assertNotIn('boss.sms_send', d2.seen)
+        self.assertIn('Not carried out', run['answer']['text'])
+
+    def test_planner_without_a_model_and_unreadable_plans(self):
+        run = self.lx.start({'user': USER, 'message': 'schedule a meeting and create a task for Ravi tomorrow', 'config': cfg(modelsAvailable=False)})
+        self.assertNotEqual((run.get('agent') or {}).get('id'), 'assistant')
+        self.assertIn('planner needs an AI model', run['route'])
+        only = cfg(modelsAvailable=False, agents=[dict(a, enabled=True) for a in CATALOG['agents'] if a['id'] == 'assistant'])
+        run = self.lx.start({'user': USER, 'message': 'send an sms to Ravi', 'config': only})
+        self.assertEqual(run['status'], 'no_agent')
+        self.assertIn('needs a connected AI model', run['answer']['text'])
+        d = Drive(self, {'model:plan': lambda req: 'I think we should call someone'})
+        run = d.run(self.lx, self.lx.start({'user': USER, 'message': 'send an sms to Ravi', 'config': cfg(modelsAvailable=True)}))
+        self.assertEqual(run['status'], 'error')
+        self.assertIn('could not be read', run['answer']['text'])
+        self.assertEqual(d.seen, ['model:plan', 'model:plan'])
+
     def test_portfolio_maths(self):
         a = analytics.portfolio_analysis(BUNDLE, {'targets': {'Conservative': {'mix': [28, 61, 11], 'eq': [10, 40]}}})
         self.assertEqual(a['value'], 864000)
