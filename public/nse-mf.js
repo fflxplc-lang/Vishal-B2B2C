@@ -125,6 +125,7 @@ function inBoss(r){ return r.txnId ? `<a href="#" onclick="NseMf.openTxn('${e(r.
 function overview(){
   const o = S.ov, sm = o.summary, st = o.settings, lp = sm.lastPull;
   const conn = st.lastTestOk ? `<span class="nse-ok">● Connected</span>` : st.lastTestAt ? `<span class="nse-bad">● Not connected</span>` : '○ Not tested yet';
+  const names = Object.assign({orders: 'Orders', sips: 'SIPs', nav: 'NAV'}, ...(sm.reports || []).map(r => ({[r.key]: r.label})));
   const kpi = (v, l) => `<div class="nse-kpi"><b>${e(v)}</b><span>${e(l)}</span></div>`;
   return (st.lastTestOk && st.enabled ? '' : setupSteps(st))
     + `<div class="nse-kpis">${kpi(nf(sm.orders), 'Orders')}${kpi(nf(sm.invalidOrders), 'Invalid / rejected orders')}${kpi(nf(sm.sips), 'SIP / XSIP registrations')}
@@ -145,7 +146,7 @@ function overview(){
     <div class="card"><div class="section-title" style="margin-top:0">Recent pulls</div>
       ${o.pulls.length ? `<div class="nse-scroll"><table><thead><tr><th>When</th><th>By</th><th>Range</th><th>What</th><th>Calls</th><th>Result</th></tr></thead><tbody>
       ${o.pulls.map(p => `<tr><td>${e(when(p.at))}</td><td>${e(p.by)}</td><td>${e(dmy(p.from))} – ${e(dmy(p.to))}</td><td>${e((p.what || []).join(', '))}</td><td class="num">${nf(p.calls)}</td>
-        <td style="white-space:normal">${p.ok ? '<span class="nse-ok">OK</span>' : '<span class="nse-bad">Problem</span>'} ${e(Object.entries(p.counts || {}).map(([k, c]) => k + ': ' + (c.schemes != null ? c.schemes + ' schemes' : c.new + ' new, ' + c.changed + ' changed')).join(' · '))}
+        <td style="white-space:normal">${p.ok ? '<span class="nse-ok">OK</span>' : '<span class="nse-bad">Problem</span>'} ${e(Object.entries(p.counts || {}).map(([k, c]) => (names[k] || k) + ': ' + (c.schemes != null ? c.schemes + ' schemes' : c.new + ' new, ' + c.changed + ' changed')).join(' · '))}
         ${(p.errors || []).length ? '<div class="nse-bad nse-note">' + e(p.errors.join(' · ')) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="nse-note">Nothing pulled yet.</p>'}</div>`;
 }

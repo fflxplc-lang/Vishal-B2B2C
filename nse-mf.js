@@ -71,7 +71,8 @@ const REPORTS = [
     status: (r) => r.primary_holder_authentication_status, email: (r) => r.primary_holder_email, mobile: (r) => r.primary_holder_mobile,
     cols: [['product_type', 'Product'], ['product_id', 'Order / reg. id'], ['folio_no', 'Folio'], ['primary_holder_authentication_status', 'First holder'], ['primary_holder_authentication_datetime', 'Authenticated'],
       ['second_holder_authentication_status', 'Second holder'], ['third_holder_authentication_status', 'Third holder']] },
-  { key: 'CLIENT_AUTHORIZATION', label: 'Client authorisation', desk: 'NSE Client Authorization Report', window: 7,
+  // NSE takes longer than a minute over this one (seen on Live, 26-12-2026), so it is given three.
+  { key: 'CLIENT_AUTHORIZATION', label: 'Client authorisation', desk: 'NSE Client Authorization Report', window: 7, wait: 3,
     body: (a, b) => ({ from_date: a, to_date: b, client_code: '', auth_status: '', date_type: 'AUTH_SENT_DATE' }),
     id: (r) => r.client_code, code: (r) => r.client_code, name: (r) => r.primary_holder_name, date: (r) => r.created_at, status: (r) => r.auth_status,
     email: (r) => r.first_holder_email, mobile: (r) => r.first_holder_mobile_no,
@@ -107,6 +108,9 @@ const REPORTS = [
     cols: [['swp_registration_no', 'SWP reg. no.'], ['scheme_name', 'Scheme'], ['frequency_type', 'Frequency'], ['withdrawl_amount', 'Amount ₹', 'num'], ['withdrawal_units', 'Units', 'num'],
       ['no_of_withdrawls', 'Withdrawals'], ['swp_start_date', 'Start'], ['swp_end_date', 'End'], ['folio_no', 'Folio']] },
 ];
+/* How long BOSS waits for NSE's answer to one request: a minute, or a report's `wait` minutes.
+   NSE_MF_WAIT_MS shortens the minute for the tests' stand-in NSE; production leaves it unset. */
+const WAIT_MS = Number(process.env.NSE_MF_WAIT_MS) > 0 ? Number(process.env.NSE_MF_WAIT_MS) : 60000;
 const REPORT = Object.fromEntries(REPORTS.map((r) => [r.key, r]));
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0';
 
@@ -204,12 +208,13 @@ function install(deps) {
     };
   }
   /* One POST to NSE. Resolves with what came back, whatever it was; rejects only when nothing did. */
-  function nseCall(c, report, body) {
+  function nseCall(c, report, body, wait) {
+    const ms = WAIT_MS * (wait || 1);
     const url = new URL(baseUrl(c.config) + '/nsemfdesk/api/v2/reports/' + report);
     const data = Buffer.from(JSON.stringify(body || {}), 'utf8');
     const lib = url.protocol === 'http:' ? http : https;
     return new Promise((resolve, reject) => {
-      const req = lib.request(url, { method: 'POST', headers: Object.assign(headers(c), { 'Content-Length': data.length }), timeout: 60000, minVersion: 'TLSv1.2' }, (res) => {
+      const req = lib.request(url, { method: 'POST', headers: Object.assign(headers(c), { 'Content-Length': data.length }), timeout: ms, minVersion: 'TLSv1.2' }, (res) => {
         const chunks = []; let size = 0;
         res.on('data', (d) => { size += d.length; if (size > 60 * 1024 * 1024) { req.destroy(new Error('NSE sent more than 60 MB')); return; } chunks.push(d); });
         res.on('end', () => {
@@ -226,7 +231,7 @@ function install(deps) {
           resolve({ status: res.statusCode, json, text, buf, type: String(res.headers['content-type'] || ''), disposition: String(res.headers['content-disposition'] || '') });
         });
       });
-      req.on('timeout', () => req.destroy(new Error('NSE did not answer within 60 seconds')));
+      req.on('timeout', () => req.destroy(new Error('NSE did not answer within ' + (ms >= 60000 ? Math.round(ms / 60000) + ' minute' + (ms >= 120000 ? 's' : '') : Math.round(ms / 1000) + ' seconds'))));
       req.on('error', reject);
       req.end(data);
     });
@@ -336,15 +341,21 @@ function install(deps) {
     const now = log.at;
     const note = (k, r) => { log.counts[k] = log.counts[k] || { new: 0, changed: 0, same: 0 }; if (r) log.counts[k][r]++; };
     const stopOnAuth = (rr) => { if (rr.auth) { log.errors.push(rr.message); throw Object.assign(new Error(rr.message), { auth: true }); } };
+    /* One request. When NSE does not answer, or the connection fails, that report's remaining windows are
+       skipped and the pull goes on to the next report (26-12-2026: one slow report used to end the whole pull).
+       A refused sign-in still ends it, as every other request would be refused too. */
+    const ask = async (report, body, wait) => {
+      log.calls++;
+      try { const rr = readReply(await nseCall(c, report, body, wait)); stopOnAuth(rr); return rr; }
+      catch (e) { if (e.auth) throw e; return { ok: false, lost: true, message: e.message }; }
+    };
     try {
       if (what.includes('orders')) {
         for (const report of ['PROV_ORDERS', 'ORDER_STATUS']) {
           for (const [a, b] of windows(from, to, ORDER_WINDOW)) {
-            log.calls++;
-            const rr = readReply(await nseCall(c, report, { from_date: a, to_date: b, trans_type: 'ALL', order_type: 'ALL', sub_order_type: 'ALL',
-              client_code: '', order_status: '', settlement_type: '', order_ids: '', member_unique_ids: '' }));
-            stopOnAuth(rr);
-            if (!rr.ok) { log.errors.push(report + ' ' + a + '…' + b + ': ' + rr.message); continue; }
+            const rr = await ask(report, { from_date: a, to_date: b, trans_type: 'ALL', order_type: 'ALL', sub_order_type: 'ALL',
+              client_code: '', order_status: '', settlement_type: '', order_ids: '', member_unique_ids: '' });
+            if (!rr.ok) { log.errors.push(report + ' ' + a + '…' + b + ': ' + rr.message + (rr.lost ? ' — the rest of this report was skipped' : '')); if (rr.lost) break; continue; }
             (rr.rows || []).forEach((row) => note('orders', keepOrder(row, report, now)));
           }
         }
@@ -352,12 +363,10 @@ function install(deps) {
       if (what.includes('sips')) {
         for (const [report, kind] of [['SIP_REG_REPORT', 'SIP'], ['XSIP_REG_REPORT', 'XSIP']]) {
           for (const [a, b] of windows(from, to, SIP_WINDOW)) {
-            log.calls++;
             const body = kind === 'XSIP' ? { xsip_reg_id: '', client_code: '', from_date: toDmy(a), to_date: toDmy(b), member_unique_ids: '' }
               : { sip_reg_id: '', client_code: '', from_date: toDmy(a), to_date: toDmy(b), member_unique_ids: '' };
-            const rr = readReply(await nseCall(c, report, body));
-            stopOnAuth(rr);
-            if (!rr.ok) { log.errors.push(report + ' ' + a + '…' + b + ': ' + rr.message); continue; }
+            const rr = await ask(report, body);
+            if (!rr.ok) { log.errors.push(report + ' ' + a + '…' + b + ': ' + rr.message + (rr.lost ? ' — the rest of this report was skipped' : '')); if (rr.lost) break; continue; }
             (rr.rows || []).forEach((row) => note('sips', keepSip(row, kind, now)));
           }
         }
@@ -366,10 +375,8 @@ function install(deps) {
         for (const def of REPORTS) {
           let got = 0, bad = 0;
           for (const [a, b] of windows(from, to, def.window)) {
-            log.calls++;
-            const rr = readReply(await nseCall(c, def.key, def.body(def.ymd ? a : toDmy(a), def.ymd ? b : toDmy(b))));
-            stopOnAuth(rr);
-            if (!rr.ok) { bad++; log.errors.push(def.desk + ' ' + a + '…' + b + ': ' + rr.message); continue; }
+            const rr = await ask(def.key, def.body(def.ymd ? a : toDmy(a), def.ymd ? b : toDmy(b)), def.wait);
+            if (!rr.ok) { bad++; log.errors.push(def.desk + ' ' + a + '…' + b + ': ' + rr.message + (rr.lost ? ' — the rest of this report was skipped; the other reports went on' : '')); if (rr.lost) break; continue; }
             (rr.rows || []).forEach((row) => { const k = keepReport(def, row, now); if (k) { got++; note(def.key, k); } });
           }
           if (!bad) { const box = db.reports[def.key] || (db.reports[def.key] = { rows: {}, at: '' }); box.at = now; }
@@ -378,8 +385,9 @@ function install(deps) {
       }
       if (what.includes('nav')) {
         log.calls++;
-        const r = await nseCall(c, 'MASTER_DOWNLOAD', { file_type: 'NAV' });
-        const rr = readReply(r);
+        let r = null, rr;
+        try { r = await nseCall(c, 'MASTER_DOWNLOAD', { file_type: 'NAV' }); rr = readReply(r); }
+        catch (e) { rr = { ok: false, message: e.message }; }
         stopOnAuth(rr);
         if (!rr.ok) log.errors.push('NAV: ' + rr.message);
         else if (!rr.file) log.errors.push('NAV: NSE sent no file' + (r.json && (r.json.response_status_remarks || r.json.error_remark) ? ': “' + (r.json.response_status_remarks || r.json.error_remark) + '”' : ''));

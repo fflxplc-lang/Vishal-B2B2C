@@ -73,7 +73,7 @@ worker(){
         CRM_IFSC_LOOKUP_URL="http://127.0.0.1:$(($PORT + 252))/ifsc/" \
         CRM_PJ_AUTORUN=off \
         CRM_NAV_URL="http://127.0.0.1:$(($PORT + 311))/NAVAll.txt" \
-        NSE_MF_URL="http://127.0.0.1:$(($PORT + 331))" \
+        NSE_MF_URL="http://127.0.0.1:$(($PORT + 331))" NSE_MF_WAIT_MS=2000 \
         CRM_MFAPI_URL="http://127.0.0.1:$(($PORT + 311))" CRM_NSE_FIIDII_URL="http://127.0.0.1:$(($PORT + 311))/api/fiidiiTradeReact" \
         CRM_MARKET_URL="http://127.0.0.1:$(($PORT + 317))" \
         CRM_NAV_HISTORY_URL="http://127.0.0.1:$(($PORT + 318))" \

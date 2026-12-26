@@ -100,6 +100,8 @@ These are pulled when **Other reports** is ticked, and on every automatic pull. 
 
 NSE's document does not state a window for the mandate report. BOSS asks for 31 days at a time.
 
+**When NSE does not answer.** BOSS waits one minute for each request. It waits three minutes for the Client Authorization report, which NSE Live has been slow to answer. If a report still gets no answer, or the connection fails, BOSS skips the rest of that report's date windows. It then goes on to the next report and the NAV file, and the pull log names the report that was skipped. A refused sign-in still stops the whole pull. The tests shorten the minute with `NSE_MF_WAIT_MS`; production leaves it unset.
+
 The rest of the Member Desk menu is covered like this:
 
 - **Already pulled:** NSE SIP Registration-report (`SIP_REG_REPORT`, `XSIP_REG_REPORT`) and NSE Order/Provisional Status Report (`ORDER_STATUS`, `PROV_ORDERS`).

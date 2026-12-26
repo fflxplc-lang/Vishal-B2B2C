@@ -55,6 +55,7 @@ const calls = [];
 let orderStatus2 = 'ALLOTMENT DONE';
 let xsipStatus = 'ACTIVE';
 let mandateStatus = 'PENDING';
+let hangAuth = false;   // the stand-in never answers the client authorisation report, as NSE Live did (26-12-2026)
 const normD = s => { const m = /^(\d{2})[\/-](\d{2})[\/-](\d{4})/.exec(String(s || '')); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };
 function order(id, date, code, amount, remark, extra){
   return Object.assign({member_id: CRED.memberCode, order_date: slash(date), request_date: slash(date), order_time: '10:15:00', order_id: id, client_code: code,
@@ -108,6 +109,7 @@ function nseServer(){
       const OTHER = {MANDATE_STATUS: [31, 'ymd'], TRANSACTION_DETAIL_REPORT: [7], '2FA': [7], CLIENT_AUTHORIZATION: [7], ALLOTMENT_STATEMENT: [30],
         REDEMPTION_STATEMENT: [30], STEPUP_REG_REPORT: [31], STP_REG_REPORT: [31], SWP_REG_REPORT: [31]};
       if(OTHER[report]){
+        if(report === 'CLIENT_AUTHORIZATION' && hangAuth) return;   // no answer at all
         const [win, fmt] = OTHER[report];
         const ok = fmt === 'ymd' ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{2}-\d{2}-\d{4}$/;
         if(!ok.test(body.from_date || '') || !ok.test(body.to_date || '')) return send(200, {response_status: 'F', error_remark: 'Invalid date format'});
@@ -344,6 +346,26 @@ suite({}, async t => {
       if(!(await A('GET', '/api/nse-mf/reports')).json.reports.every(x => x.rows === 1)) throw new Error('rows doubled');
       if((await req('GET', '/api/nse-mf/reports/MANDATE_STATUS')).status === 200) throw new Error('reachable without signing in');
       return '9 reports, ' + c.length + ' calls (7-day reports twice); UCC, email and mobile matches; the approved mandate updated in place';
+    });
+
+    await t.step('a report NSE does not answer is skipped; the other reports and the NAV file still come in', async () => {
+      hangAuth = true;
+      const before = must(await A('GET', '/api/nse-mf/reports'), 'list').reports.find(x => x.key === 'CLIENT_AUTHORIZATION').at;
+      const n = calls.length, t0 = Date.now();
+      const r = must(await A('POST', '/api/nse-mf/pull', {from: D0, to: ymd(Date.now()), what: ['reports', 'nav']}), 'pull');
+      hangAuth = false;
+      const c = calls.slice(n), secs = (Date.now() - t0) / 1000;
+      const auth = c.filter(x => x.report === 'CLIENT_AUTHORIZATION').length;
+      if(auth !== 1) throw new Error('client authorisation asked ' + auth + ' times; the second window should be skipped');
+      for(const k of ['ALLOTMENT_STATEMENT', 'REDEMPTION_STATEMENT', 'STEPUP_REG_REPORT', 'STP_REG_REPORT', 'SWP_REG_REPORT', 'MASTER_DOWNLOAD'])
+        if(!c.some(x => x.report === k)) throw new Error(k + ' was not asked after the timeout');
+      if(r.ok || r.pull.errors.length !== 1 || !/NSE Client Authorization Report .*did not answer within 6 seconds.*skipped/.test(r.pull.errors[0])) throw new Error('errors ' + JSON.stringify(r.pull.errors));
+      if(!r.pull.counts.nav || r.pull.counts.nav.schemes !== 2) throw new Error('nav ' + JSON.stringify(r.pull.counts));
+      if(secs < 5.5) throw new Error('gave up after ' + secs + 's; it should wait three times the usual');
+      const after = must(await A('GET', '/api/nse-mf/reports'), 'list').reports;
+      if(after.find(x => x.key === 'CLIENT_AUTHORIZATION').at !== before) throw new Error('the skipped report was marked as pulled');
+      if(after.find(x => x.key === 'SWP_REG_REPORT').at !== r.pull.at) throw new Error('the reports after it were not pulled');
+      return 'waited ' + secs.toFixed(1) + 's (3× the usual), skipped its second window, then pulled 5 more reports and the NAV file: “' + r.pull.errors[0].slice(0, 120) + '”';
     });
 
     await t.step('the NSE MF Invest screen lists the orders and links the matched client; no secret in the page', async () => {
