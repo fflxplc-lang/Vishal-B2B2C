@@ -3425,7 +3425,7 @@ function compOffGuard(before, after) {
    its work, says so, and asks to be reloaded. */
 const BUILD_ID = (() => {
   const h = crypto.createHash('sha1');
-  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'nse-mcp.js', 'public/nse-mcp.js', 'sms-gateway.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
+  ['server.js', 'public/index.html', 'public/client-import.js', 'public/multi-asset.js', 'public/rta-mail.js', 'rta-mail.js', 'nse-mcp.js', 'public/nse-mcp.js', 'public/nse-mf.js', 'sms-gateway.js', 'public/client-merge.js', 'public/import-compare.js', 'public/book-aum.js', 'public/import-templates.js', 'public/import-management.js', 'public/marketing-creatives.js', 'public/systematic-plans.js', 'public/pagination.js', 'public/record-notes.js', 'public/skill-center.js', 'public/upskill.js', 'public/adv-filter.js', 'public/skill-center.css', 'public/sdc-video-library.js', 'skill-center-server.js', 'lms-videos.js', 'public/review/review-report.js', 'public/dept-arch.js', 'public/cms-audit.js', 'public/field-detect.js', 'public/rms-conversion.js', 'public/resources.js', 'public/custom-report.js', 'public/task-approvals.js', 'public/data-access.js', 'client-docs-server.js']
     .forEach((f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) { /* a file that is not there is not part of the build */ } });
   return h.digest('hex').slice(0, 12);
 })();
@@ -10990,9 +10990,9 @@ require('./lms-videos').install({ app, express, checkApiKey, signedInUser, store
   isPartnerSide: () => false, s3: null, dataDir: MEDIA_ROOT }).useSkillCenter(sdcServer);
 /* WEBINAR MANAGEMENT (12-12-2026): webinars.js — admin API, the website's public API,
    registration → lead / client, verification, secure join, attendance, Q&A, MIS. */
-/* NSE MF Invest (nse-mf.js): read-only reports from the firm's NSE NMF II account. Its
-   credential sits in connections.json, sealed like every other connector's. */
-const nseMf = require('./nse-mf').install({ app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir: path.dirname(DB_FILE),
+/* NSE MF Invest (nse-mf.js): reports from the firm's NSE NMF II account, and (nse-orders.js) orders
+   placed on it from BOSS. Its credential sits in connections.json, sealed like every other connector's. */
+const nseMf = require('./nse-mf').install({ app, checkApiKey, signedInUser, access, storeList, storeValue, putList, writeToDisk, dataDir: path.dirname(DB_FILE),
   connGet: (id) => connections[id], connPut: (id, v) => { connections[id] = v; writeConnections(); } });
 require('./webinars').install({ app, pps: partnerJourney.pps, checkApiKey, signedInUser, access, storeList, putList, writeToDisk, sendMail,
   dataDir: path.dirname(DB_FILE), callerIp, leadBranch: websiteLeadBranch, leadRm: websiteLeadRm, leadId: websiteLeadId, ADDRESS_RE });

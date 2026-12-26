@@ -1,10 +1,12 @@
 # NSE MF Invest (NMF II)
 
-BOSS reads the firm's account on NSE's mutual fund platform: orders, SIP and XSIP registrations, the other reports of the Member Desk's report list (mandates, transaction details, online 2FA, client authorisation, allotment and redemption statements, and step-up, STP and SWP registrations), and NSE's NAV file. It matches each order and SIP to a BOSS client. It is **read-only**. BOSS never places an order, registers a client or changes anything on NSE.
+BOSS reads the firm's account on NSE's mutual fund platform: orders, SIP and XSIP registrations, the other reports of the Member Desk's report list (mandates, transaction details, online 2FA, client authorisation, allotment and redemption statements, and step-up, STP and SWP registrations), and NSE's NAV file. It matches each order and SIP to a BOSS client.
 
-- **Server:** `nse-mf.js`
-- **Screen:** `public/nse-mf.js` (menu **NSE MF Invest**, administrators only)
-- **Test:** `tests/suites/nse-mf.js`
+BOSS can also **place orders** on NSE: purchases, redemptions, switches, and SIP and XSIP registrations (see [Placing orders](#placing-orders)). This is off until an administrator turns it on. BOSS never registers a client or changes client details on NSE.
+
+- **Server:** `nse-mf.js` (reports), `nse-orders.js` (placing orders)
+- **Screen:** `public/nse-mf.js`, menu **NSE MF Invest**. Administrators see every tab. People who can edit transactions see only **Place order** and **Placed from BOSS**.
+- **Tests:** `tests/suites/nse-mf.js`, `tests/suites/nse-orders.js`
 - **Specification:** NSE's *Protocol for Non-NEAT Front End* v1.9.8 and the NSE Invest API FAQ (31 Jul 2025)
 
 ## What you need from NSE
@@ -105,7 +107,8 @@ NSE's document does not state a window for the mandate report. BOSS asks for 31 
 The rest of the Member Desk menu is covered like this:
 
 - **Already pulled:** NSE SIP Registration-report (`SIP_REG_REPORT`, `XSIP_REG_REPORT`) and NSE Order/Provisional Status Report (`ORDER_STATUS`, `PROV_ORDERS`).
-- **Not built:** NSE Client Code Based Mandate Update, NSE Customer update, NSE Bulk Mandate Update, NSE Bulk Customer Update, NSE UTR No Update on purchase order (`transaction/UTRUPDATE`) and NSE Resend Communication (`registration/RESEND_COMM`). These are not reports: each one changes data on NSE or sends mail to clients. They stay on NSE's Member Desk.
+- **Not built:** NSE Client Code Based Mandate Update, NSE Customer update, NSE Bulk Mandate Update, NSE Bulk Customer Update and NSE UTR No Update on purchase order (`transaction/UTRUPDATE`). These are not reports: each one changes data on NSE. They stay on NSE's Member Desk.
+- **Resend Communication** (`registration/RESEND_COMM`) is used for orders placed from BOSS only: the **NSE: send to client again** button.
 
 How the data is handled:
 
@@ -114,11 +117,70 @@ How the data is handled:
 - **The NAV file has no header row.** NSE's API document does not list its columns, so BOSS reads each field by its shape (ISIN, date, NAV, name). The NAV tab shows the file's first lines so the reading can be checked.
 - **AMFI stays the first NAV source.** The NSE NAV file is used for client NAVs only when AMFI cannot be reached.
 
+## Placing orders
+
+Added 26-12-2026. Field by field as NSE's *Protocol for Non-NEAT Front End* v1.9.8 gives them.
+
+### What can be placed
+
+| Order | NSE endpoint | Notes |
+|---|---|---|
+| Purchase | `transaction/NORMAL`, `trxn_type` P | Fresh or additional. Additional in physical mode needs the folio. |
+| Redemption | `transaction/NORMAL`, `trxn_type` R | Physical: amount, units or all units, and the folio. Demat: units, and the payout bank account. |
+| Switch | `transaction/SWITCH` | Physical: amount, units or all units, and the folio. Demat: units. |
+| SIP registration | `registration/product/SIP` | Start date after today, frequency, number of instalments, optional mandate, optional first instalment today. |
+| XSIP registration | `registration/product/XSIP` | As SIP, and the client's approved mandate is required. |
+
+Around each order:
+
+| Action | NSE endpoint |
+|---|---|
+| Paying a purchase from the client's mandate | `payments/purchase_payment` with `payment_mode` MANDATE |
+| The client's link to approve and pay | `reports/GET_LINK` |
+| Send the link to the client again | `registration/RESEND_COMM` |
+| Cancel a purchase, redemption or switch | `cancellation/ORDER_CAN` |
+| Scheme master (scheme names, codes and AMC codes) | `reports/MASTER_DOWNLOAD` with `file_type` SCH |
+
+SIP, XSIP, STP and SWP cancellations, step-up and top-up, and STP and SWP registrations are not built.
+
+### Who can place
+
+- An administrator ticks **Allow placing orders** under NSE MF Invest › Settings. Until then nothing can be placed.
+- Then anyone who can edit transactions (permission module *Transactions*, action *edit*) can place orders. They can do so only for clients they can see in BOSS. There is no second approver.
+- The client must have their NSE client code as **UCC No.** in CMS.
+- Orders go to the environment chosen in Settings. On **UAT** the screen says no real money moves. On **Live** it says, in red, that the order is real. Place a few orders in UAT before switching to Live. NSE issues UAT credentials and IP registration separately.
+
+### How an order goes
+
+1. Fill the form on **Place order**: client, scheme (searched by name once the scheme master is downloaded, or typed as the NSE code), amount or units, and so on. The EUIN is filled in from the client's RM in Team Members, else from the person placing, else from the fallback EUIN in Settings. Untick it with **Execution-only — no EUIN**.
+2. **Review order** shows the order in words, and exactly what NSE will be sent. Nothing is sent yet.
+3. Tick that the client asked for the order, then **Place on NSE**.
+4. NSE emails and texts the client a link to approve the order. For a purchase, the client also pays on that link, by UPI or net banking, unless it is paid from their mandate. The order goes ahead only after the client approves it. BOSS shows the link so it can be copied and sent again.
+5. BOSS makes a **Transaction Tracker** record carrying NSE's order or registration number. Every later pull moves it along (placed → allotted, or rejected), and does not make a second record for the same order.
+
+### Guarding the client's money
+
+- **Each order has its own id** (`member_unique_id`, e.g. `BOSSNSO261226A1B2C3`). NSE refuses a second order with the same id.
+- **When NSE does not answer**, the order is marked **Not known**. It is never marked failed, and never sent again by itself. **Check on NSE** looks for the order by its id (in the order status reports, or the SIP registration reports). If NSE has it, the order becomes Placed and gets its transaction. If NSE has no such order, **Send again** sends it with the same id, so NSE can never take it twice.
+- An order refused by NSE makes no transaction.
+- After an order is placed, the form's amount is cleared, so it cannot be placed twice by mistake.
+- One order per client is sent at a time. Each person can place at most 60 orders an hour (`NSE_MF_ORDERS_HOURLY`).
+- Each send, NSE answer, payment, link, resend and cancel is kept with the order (**Placed from BOSS**: click an order for its history and what NSE was sent). It is also kept in NSE MF Invest's change list and in BOSS's audit log.
+
+### Settings for orders
+
+| Setting | What it does |
+|---|---|
+| Allow placing orders | Off by default. |
+| Sub-broker ARN, sub-broker code | Sent with every order, unless changed on the form. |
+| Fallback EUIN | Used when neither the client's RM nor the person placing has an EUIN in Team Members. |
+| Download scheme master | Fetches NSE's scheme master, so people can pick schemes by name and SIP/XSIP get their AMC code. |
+
 ## Where it is stored
 
 | What | Where |
 |---|---|
-| Orders, SIPs, other reports, NAV, pull log and settings changes | `nse-mf.json` beside `data.json` (mode 600) |
+| Orders, SIPs, other reports, NAV, scheme master, orders placed from BOSS, pull log and settings changes | `nse-mf.json` beside `data.json` (mode 600) |
 | Credentials | `connections.json` under `nsemf:main`, sealed like every other connector |
 
 Only an administrator can open any of it.

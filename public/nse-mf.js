@@ -1,8 +1,9 @@
 /* NSE MF INVEST — the BOSS screen for the firm's NSE NMF II account
    (server half: nse-mf.js). Administrators only.
 
-   Overview · Orders · SIPs · Reports · NAV · Settings. Everything is read from NSE's
-   reports; nothing here places an order or changes anything on NSE. The
+   Overview · Orders · SIPs · Reports · Place order · Placed from BOSS · NAV · Settings.
+   The reports are read-only. Orders are placed only from the Place order tab, after a review step
+   (26-12-2026); people who can edit transactions but are not administrators see only those two tabs. The
    API Secret and License Key go in once and never come back to a browser. */
 (function(){
 'use strict';
@@ -95,7 +96,8 @@ async function loadReport(){
 function rerender(){ if(typeof currentView !== 'undefined' && currentView === 'nsemf' && typeof render === 'function') render(); }
 
 function tabs(){
-  const t = [['overview', 'Overview'], ['orders', 'Orders'], ['sips', 'SIPs'], ['reports', 'Reports'], ['nav', 'NAV'], ['settings', 'Settings']];
+  const t = S.placer ? [['place', 'Place order'], ['placed', 'Placed from BOSS']]
+    : [['overview', 'Overview'], ['orders', 'Orders'], ['sips', 'SIPs'], ['reports', 'Reports'], ['place', 'Place order'], ['placed', 'Placed from BOSS'], ['nav', 'NAV'], ['settings', 'Settings']];
   return `<div class="nse-tabs" role="tablist">${t.map(([k, l]) => `<button class="nse-tab ${S.tab === k ? 'on' : ''}" role="tab" aria-selected="${S.tab === k}" onclick="NseMf.tab('${k}')">${l}</button>`).join('')}</div>`;
 }
 function setupSteps(st){
@@ -139,7 +141,7 @@ function overview(){
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nsePullSips" checked> SIPs</label>
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px" title="Mandates, transaction details, 2FA, client authorisation, allotment and redemption statements, step-up, STP and SWP registrations"><input type="checkbox" id="nsePullReports" checked> Other reports</label>
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nsePullNav" checked> NAV file</label>
-        <button class="btn btn-primary" ${S.busy || sm.running ? 'disabled' : ''} onclick="NseMf.pull()">${S.busy || sm.running ? 'Pulling…' : 'Pull now'}</button>
+        <button class="btn primary" ${S.busy || sm.running ? 'disabled' : ''} onclick="NseMf.pull()">${S.busy || sm.running ? 'Pulling…' : 'Pull now'}</button>
       </div>
       <p class="nse-note">Up to 92 days at a time. NSE answers orders, transaction details, 2FA and client authorisation 7 days, allotment and redemption statements 30 days, and SIPs, mandates and step-up, STP and SWP registrations 31 days per request, so a long range takes several calls.</p></div>
     ${syncCard(sm, st)}
@@ -240,38 +242,202 @@ function settings(){
       <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseAuto" ${st.autoPull ? 'checked' : ''}> Pull automatically every 6 hours (last 30 days)</label>
       <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseSync" ${st.syncToBoss ? 'checked' : ''}> Update BOSS records (Transaction Tracker → client profiles, AUM, SIP book, reports)</label>
     </div>
-    <div class="nse-row"><button class="btn btn-primary" ${S.busy ? 'disabled' : ''} onclick="NseMf.save()">Save</button>
+    <div class="nse-row"><button class="btn primary" ${S.busy ? 'disabled' : ''} onclick="NseMf.save()">Save</button>
       <button class="btn" ${S.busy || st.missing.length ? 'disabled' : ''} onclick="NseMf.test()">${S.busy ? 'Working…' : 'Test connection'}</button></div>
     ${st.lastTestAt ? `<p class="${st.lastTestOk ? 'nse-ok' : 'nse-bad'}" style="font-size:13.5px">${e(st.lastTestMessage)} <span class="nse-note">(${e(when(st.lastTestAt))})</span></p>` : ''}
     ${st.missing.length ? `<p class="nse-note">Still needed: ${e(st.missing.join(', '))}.</p>` : ''}
     <p class="nse-note">NSE also requires this server’s public IP address to be registered against the login (up to 4 per login). Until it is, the test fails with “Invalid authorization header or IP Address not mapped with user.”</p></div>
+    ${orderSettings(st)}
     <div class="card" style="margin-top:12px"><div class="section-title" style="margin-top:0">Changes</div>
     ${S.ov.audit.length ? `<div class="nse-scroll"><table><tbody>${S.ov.audit.map(a => `<tr><td>${e(when(a.at))}</td><td>${e(a.by)}</td><td style="white-space:normal">${e(a.what)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="nse-note">None yet.</p>'}</div>`;
 }
 
+/* ---- PLACING ORDERS (server half: nse-orders.js) ----
+   Anyone who can edit transactions sees the Place order and Placed from BOSS tabs; administrators see
+   every tab. Nothing goes to NSE until the review step's Place on NSE. */
+const P = {setup: null, f: null, clients: [], cl: null, schemes: [], schemes2: [], review: null, result: null, list: null, q: '', open: '', sending: false};
+const blankForm = () => ({kind: 'PUR', clientId: '', mode: 'P', schemeCode: '', schemeName: '', amcCode: '', toSchemeCode: '', toSchemeName: '', buyType: 'FRESH',
+  amount: '', units: '', allUnits: false, folio: '', accountNo: '', startDate: '', frequency: 'MONTHLY', instalments: '12', firstOrderToday: false, mandateId: '',
+  euin: '', noEuin: false, subBrokerArn: '', subBrokerCode: '', remarks: '', pay: 'link', payMandateId: ''});
+async function loadPlaceSetup(){
+  const r = await call('GET', '/api/nse-mf/place/setup');
+  P.setup = r.ok ? r : {err: r.message || ('Could not load (' + r.status + ')')};
+  if(!P.f){ P.f = blankForm(); if(r.ok){ P.f.subBrokerArn = r.defaults.subBrokerArn; P.f.subBrokerCode = r.defaults.subBrokerCode; P.f.euin = r.myEuin || r.defaults.euin; } }
+  rerender();
+}
+async function loadPlaced(){
+  const r = await call('GET', '/api/nse-mf/placed?q=' + encodeURIComponent(P.q || ''));
+  P.list = r.ok ? r : {rows: [], total: 0, err: r.message};
+  rerender();
+}
+const ST = {placed: ['Placed', 'g'], failed: ['Refused by NSE', 'r'], unknown: ['Not known — check', 'a'], cancelled: ['Cancelled', 'r'], sending: ['Sending…', 'a']};
+const stBadge = s => { const x = ST[s] || [s, 'a']; return `<span class="nse-b ${x[1]}">${e(x[0])}</span>`; };
+function envBanner(env){
+  return env === 'live'
+    ? '<div style="background:#fee2e2;color:#991b1b;border-radius:8px;padding:8px 12px;font-weight:600;margin-bottom:10px">LIVE — this places a real order on NSE, with the client’s real money.</div>'
+    : '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 12px;font-weight:600;margin-bottom:10px">UAT — NSE’s test system. No real money moves.</div>';
+}
+const fld = (label, html, note) => `<label class="nse-f">${label}${html}${note ? `<span class="nse-note">${note}</span>` : ''}</label>`;
+const inp = (k, attrs) => `<input id="nsePf_${k}" value="${e(P.f[k])}" oninput="NseMf.pset('${k}', this.value)" ${attrs || ''}>`;
+const box = (k, label, re) => `<label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" ${P.f[k] ? 'checked' : ''} onchange="NseMf.pset('${k}', this.checked, ${re ? 'true' : 'false'})"> ${label}</label>`;
+const sel = (k, opts, re) => `<select id="nsePf_${k}" onchange="NseMf.pset('${k}', this.value, ${re ? 'true' : 'false'})">${opts.map(([v, l]) => `<option value="${e(v)}" ${String(P.f[k]) === String(v) ? 'selected' : ''}>${e(l)}</option>`).join('')}</select>`;
+function schemePicker(which){
+  const two = which === 2, code = two ? P.f.toSchemeCode : P.f.schemeCode, name = two ? P.f.toSchemeName : P.f.schemeName, list = two ? P.schemes2 : P.schemes;
+  const loaded = P.setup.schemes && P.setup.schemes.count;
+  return `<div class="nse-f" style="grid-column:1/-1">${two ? 'Switch into' : P.f.kind === 'SWITCH' ? 'Switch out of' : 'Scheme'}
+    ${code ? `<div style="font-size:14px;color:var(--text,#111)"><b>${e(name || code)}</b> <span class="nse-note">NSE code ${e(code)}${!two && P.f.amcCode ? ' · AMC ' + e(P.f.amcCode) : ''}</span> <button class="btn" style="padding:2px 8px" onclick="NseMf.clearScheme(${two ? 2 : 1})">Change</button></div>`
+    : `<div class="nse-row" style="margin:0"><input id="nsePfSch${two ? 2 : 1}" style="flex:1;min-width:200px" placeholder="${loaded ? 'Type part of the scheme name, its NSE code or ISIN' : 'Type the NSE scheme code, e.g. AXBDGP-GR'}" onkeydown="if(event.key==='Enter')NseMf.findScheme(${two ? 2 : 1})">
+      <button class="btn" onclick="NseMf.findScheme(${two ? 2 : 1})">${loaded ? 'Search' : 'Use this code'}</button></div>
+      ${list.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line,#e5e7eb);border-radius:7px;margin-top:4px">${list.map((s, i) => `<div style="padding:6px 9px;cursor:pointer;border-bottom:1px solid var(--line,#e5e7eb)" onclick="NseMf.pickScheme(${two ? 2 : 1}, ${i})"><b>${e(s.name || s.code)}</b> <span class="nse-note">${e(s.code)}${s.isin ? ' · ' + e(s.isin) : ''}${s.amc ? ' · ' + e(s.amc) : ''}</span></div>`).join('')}</div>` : ''}
+      <span class="nse-note">${loaded ? nf(P.setup.schemes.count) + ' schemes in NSE’s scheme master (' + e(when(P.setup.schemes.at)) + ').' : 'NSE’s scheme master is not downloaded yet' + (P.setup.admin ? ' — Settings › Download scheme master' : ' (an administrator downloads it under Settings)') + '. Until then, type the NSE scheme code.'}</span>`}</div>`;
+}
+function clientPicker(){
+  if(P.cl) return `<div class="nse-f" style="grid-column:1/-1">Client<div style="font-size:14px;color:var(--text,#111)"><b>${e(P.cl.client.name)}</b> <span class="nse-note">NSE client ${e(P.cl.client.ucc || '— no UCC No.')}${P.cl.client.rm ? ' · RM ' + e(P.cl.client.rm) : ''}</span> <button class="btn" style="padding:2px 8px" onclick="NseMf.clearClient()">Change</button></div>
+    ${P.cl.client.ucc ? '' : '<span class="nse-bad nse-note">This client has no UCC No. in CMS. NSE knows clients only by their client code — add it in CMS first.</span>'}</div>`;
+  return `<div class="nse-f" style="grid-column:1/-1">Client<div class="nse-row" style="margin:0"><input id="nsePfClient" style="flex:1;min-width:200px" placeholder="Name, UCC No., email, mobile or PAN" onkeydown="if(event.key==='Enter')NseMf.findClient()"><button class="btn" onclick="NseMf.findClient()">Search</button></div>
+    ${P.clients.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line,#e5e7eb);border-radius:7px;margin-top:4px">${P.clients.map((c, i) => `<div style="padding:6px 9px;cursor:pointer;border-bottom:1px solid var(--line,#e5e7eb)" onclick="NseMf.pickClient(${i})"><b>${e(c.name)}</b> <span class="nse-note">${c.ucc ? 'UCC ' + e(c.ucc) : 'no UCC No.'}${c.rm ? ' · ' + e(c.rm) : ''}</span></div>`).join('')}</div>` : ''}</div>`;
+}
+function mandatePick(k, required){
+  const ms = (P.cl && P.cl.mandates) || [];
+  const opts = [['', ms.length ? 'Choose a mandate' : (required ? 'No mandate pulled — type its id below' : 'None')]].concat(ms.map(m => [m.id, m.id + ' · ' + m.status + (m.bank ? ' · ' + m.bank : '') + (m.amount ? ' · up to ₹' + m.amount : '')]));
+  return fld('Mandate' + (required ? '' : ' (optional)'), sel(k, opts) + `<input placeholder="or type the NSE mandate id" value="${e(P.f[k])}" oninput="NseMf.pset('${k}', this.value)" style="margin-top:4px">`,
+    ms.length ? 'From the last Mandates report pull.' : 'Mandates appear here after a pull with Other reports ticked.');
+}
+function placeForm(){
+  const s = P.setup, f = P.f, k = f.kind, physical = f.mode === 'P';
+  const folios = (P.cl && P.cl.folios) || [];
+  const folioIn = `<input id="nsePf_folio" list="nsePfFolios" value="${e(f.folio)}" oninput="NseMf.pset('folio', this.value)"><datalist id="nsePfFolios">${folios.map(x => `<option value="${e(x)}">`).join('')}</datalist>`;
+  let body = '';
+  if(k === 'PUR') body = fld('Purchase', sel('buyType', [['FRESH', 'Fresh (new folio)'], ['ADDITIONAL', 'Additional (existing folio)']], true))
+    + fld('Amount ₹', inp('amount', 'inputmode="decimal"')) + fld('Folio' + (f.buyType === 'ADDITIONAL' && physical ? '' : ' (optional)'), folioIn)
+    + fld('Payment', sel('pay', [['link', 'Client pays on NSE’s link (UPI / net banking)'], ['mandate', 'From the client’s mandate']], true))
+    + (f.pay === 'mandate' ? mandatePick('payMandateId', true) : '');
+  if(k === 'RED' || k === 'SWITCH'){
+    body = (k === 'SWITCH' ? schemePicker(2) : '')
+      + (f.allUnits ? '' : (physical ? fld('Amount ₹', inp('amount', 'inputmode="decimal"'), 'Or units — not both.') : '') + fld('Units', inp('units', 'inputmode="decimal"'), physical ? '' : 'Demat orders go by units.'))
+      + (physical ? box('allUnits', 'All units in the folio', true) : '')
+      + fld('Folio' + (physical ? '' : ' (optional)'), folioIn)
+      + (k === 'RED' && !physical ? fld('Payout bank account no.', inp('accountNo', 'autocomplete="off"'), 'Needed for a demat redemption.') : '');
+  }
+  if(k === 'SIP' || k === 'XSIP'){
+    body = fld('Instalment ₹', inp('amount', 'inputmode="decimal"')) + fld('Frequency', sel('frequency', (s.freq[k] || []).map(x => [x, x[0] + x.slice(1).toLowerCase()])))
+      + fld('Number of instalments', inp('instalments', 'inputmode="numeric"')) + fld('Start date', `<input type="date" value="${e(f.startDate)}" onchange="NseMf.pset('startDate', this.value)">`, 'After today; the day must be one the scheme allows.')
+      + box('firstOrderToday', 'First instalment today') + mandatePick('mandateId', k === 'XSIP')
+      + fld('AMC code', inp('amcCode'), 'Filled from the scheme master; NSE’s code, e.g. AXISMUTUALFUND_MF.') + fld('Folio (optional)', folioIn);
+  }
+  return `<div class="card">
+    ${envBanner(s.env)}
+    ${s.blocked ? `<p class="nse-bad" style="font-size:13.5px">${e(s.blocked)}</p>` : ''}
+    <div class="nse-grid">
+      ${fld('Order', sel('kind', s.kinds.map(x => [x.key, x.label]), true))}
+      ${fld('Holding', sel('mode', Object.entries(s.modes), true))}
+      ${clientPicker()}
+      ${schemePicker(1)}
+      ${body}
+      ${f.noEuin ? '' : fld('EUIN', inp('euin', 'placeholder="E123456"'), 'The advising employee’s; filled from the client’s RM.')}
+      ${box('noEuin', 'Execution-only — no EUIN', true)}
+      ${fld('Remarks (optional)', inp('remarks', 'maxlength="180"'))}
+      ${fld('Sub-broker ARN (optional)', inp('subBrokerArn', 'placeholder="ARN-…"'))}
+    </div>
+    <div class="nse-row" style="margin-top:12px"><button class="btn primary" ${P.sending ? 'disabled' : ''} onclick="NseMf.review()">Review order</button>
+      <button class="btn" onclick="NseMf.resetForm()">Clear</button></div>
+    ${P.review ? reviewCard() : ''}${P.result ? resultCard(P.result) : ''}</div>`;
+}
+function reviewCard(){
+  const r = P.review;
+  if(r.errors && r.errors.length) return `<div class="card" style="margin-top:10px;border-color:#fca5a5"><b class="nse-bad">Fix these first:</b><ul class="nse-note" style="font-size:13.5px">${r.errors.map(x => `<li>${e(x)}</li>`).join('')}</ul></div>`;
+  return `<div class="card" style="margin-top:10px"><div class="section-title" style="margin-top:0">Check the order</div>${envBanner(r.env)}
+    <table><tbody>${r.lines.map(([a, b]) => `<tr><th style="width:170px">${e(a)}</th><td style="white-space:normal">${e(b)}</td></tr>`).join('')}</tbody></table>
+    <details style="margin-top:8px"><summary class="nse-note" style="cursor:pointer">Exactly what NSE is sent</summary><pre style="font-size:12px;white-space:pre-wrap;background:var(--bg,#f8fafc);padding:8px;border-radius:6px">${e(JSON.stringify(r.request, null, 2))}</pre></details>
+    ${r.blocked ? `<p class="nse-bad">${e(r.blocked)}</p>` : `<label class="nse-f" style="flex-direction:row;align-items:center;gap:6px;margin-top:10px;font-size:14px;color:var(--text,#111)"><input type="checkbox" id="nsePfConfirm"> ${e(P.cl ? P.cl.client.name : 'The client')} asked for this order.</label>
+    <div class="nse-row" style="margin-top:8px"><button class="btn primary" ${P.sending ? 'disabled' : ''} onclick="NseMf.place()">${P.sending ? 'Sending to NSE…' : 'Place on NSE'}</button></div>`}</div>`;
+}
+function orderActions(o){
+  const b = [];
+  if(o.status === 'placed'){
+    b.push(o.link ? `<button class="btn" onclick="NseMf.copyLink('${e(o.id)}')">Copy client link</button>` : `<button class="btn" onclick="NseMf.act('${e(o.id)}','link')">Get client link</button>`);
+    b.push(`<button class="btn" onclick="NseMf.act('${e(o.id)}','resend')">NSE: send to client again</button>`);
+    if(o.canCancel) b.push(`<button class="btn danger" onclick="NseMf.cancel('${e(o.id)}')">Cancel on NSE</button>`);
+  }
+  if(o.status === 'unknown') b.push(`<button class="btn primary" onclick="NseMf.act('${e(o.id)}','check')">Check on NSE</button>`);
+  if(o.status === 'unknown' && o.notFound) b.push(`<button class="btn" onclick="NseMf.retry('${e(o.id)}')">Send again (same order id)</button>`);
+  if(o.txnId) b.push(`<button class="btn" onclick="NseMf.openTxn('${e(o.txnId)}')">Open transaction</button>`);
+  return b.join(' ');
+}
+function resultCard(o){
+  return `<div class="card" style="margin-top:10px"><div class="section-title" style="margin-top:0">${stBadge(o.status)} ${e(o.kindLabel)} · ${e(o.clientName)}</div>
+    <p style="font-size:14px">${o.nseId ? 'NSE number <b>' + e(o.nseId) + '</b>' + (o.nseId2 ? ' / ' + e(o.nseId2) : '') + '. ' : ''}${e(o.remark || '')}</p>
+    ${o.status === 'placed' ? `<p class="nse-note" style="font-size:13.5px">NSE emails and texts ${e(o.clientName)} a link to approve${o.kind === 'PUR' && !(o.payment && o.payment.mode === 'MANDATE') ? ' and pay' : ''}. The order goes ahead only after that. ${o.link ? 'The link: <a href="' + e(o.link) + '" target="_blank" rel="noopener">' + e(o.link) + '</a>' : ''}</p>` : ''}
+    ${o.status === 'unknown' ? '<p class="nse-bad" style="font-size:13.5px">Do not place this order again. Use Check on NSE: it looks for this order on NSE by its own id.</p>' : ''}
+    <div class="nse-row">${orderActions(o)}</div></div>`;
+}
+function placedList(){
+  const d = P.list;
+  if(!d){ loadPlaced(); return '<div class="card">Loading…</div>'; }
+  return `<div class="card"><div class="nse-row"><label class="nse-f" style="flex:1;min-width:200px">Search<input id="nsePlQ" value="${e(P.q)}" placeholder="Client, UCC, NSE number, order id, who placed" onkeydown="if(event.key==='Enter')NseMf.placedSearch()"></label><button class="btn" onclick="NseMf.placedSearch()">Apply</button></div>
+    ${d.err ? `<p class="nse-bad">${e(d.err)}</p>` : ''}
+    <p class="nse-note">${nf(d.total)} order(s) placed from BOSS. Click one for its history and what NSE was sent. The transaction’s status moves with each pull.</p>
+    <div class="nse-scroll"><table><thead><tr><th>When</th><th>By</th><th>Client</th><th>Order</th><th>Details</th><th>NSE number</th><th>Status</th><th>In BOSS</th><th></th></tr></thead><tbody>
+    ${d.rows.map(o => `<tr style="cursor:pointer" onclick="NseMf.openPlaced('${e(o.id)}')"><td>${e(when(o.at))}<div class="nse-note">${e(o.id)} · ${e(String(o.env).toUpperCase())}</div></td><td>${e(o.by)}</td><td>${e(o.clientName)}<div class="nse-note">${e(o.ucc)}</div></td>
+      <td>${e(o.kindLabel)}</td><td style="white-space:normal;min-width:200px">${e((o.lines || []).filter(([a]) => /Scheme|From|To|Amount|Quantity|Instalment/.test(a)).map(([a, b]) => b).join(' · '))}</td>
+      <td>${e(o.nseId || '—')}${o.nseId2 ? '<div class="nse-note">' + e(o.nseId2) + '</div>' : ''}</td><td>${stBadge(o.status)}<div class="nse-note" style="white-space:normal;max-width:240px">${e(o.remark || '')}</div></td>
+      <td>${o.txnId ? `<a href="#" onclick="event.stopPropagation();NseMf.openTxn('${e(o.txnId)}');return false">${e(o.txnStatus || 'Open')}</a>` : '—'}</td>
+      <td onclick="event.stopPropagation()" style="white-space:normal;min-width:180px">${orderActions(o)}</td></tr>
+      ${P.open === o.id ? `<tr><td colspan="9" style="background:var(--bg,#f8fafc)"><div style="display:flex;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><b>History</b><ul class="nse-note" style="font-size:12.5px">${(o.history || []).map(h => `<li>${e(when(h.at))} · ${e(h.by)} · ${e(h.what)}</li>`).join('')}</ul>
+        ${o.link ? `<div class="nse-note">Client link: <a href="${e(o.link)}" target="_blank" rel="noopener">${e(o.link)}</a></div>` : ''}</div>
+        <div style="flex:1;min-width:260px"><b>Sent to NSE</b><pre style="font-size:11.5px;white-space:pre-wrap">${e(JSON.stringify(o.request, null, 2))}</pre></div></div></td></tr>` : ''}`).join('')
+      || '<tr><td colspan="9" class="nse-note">None yet. Place one on the Place order tab.</td></tr>'}
+    </tbody></table></div></div>`;
+}
+function placeTab(){
+  if(!P.setup){ if(!P.loadingSetup){ P.loadingSetup = true; loadPlaceSetup().finally(() => { P.loadingSetup = false; }); } return '<div class="card">Loading…</div>'; }
+  if(P.setup.err) return `<div class="card"><p class="nse-bad">${e(P.setup.err)}</p></div>`;
+  return placeForm();
+}
+function orderSettings(st){
+  if(!P.setup && !P.loadingSetup){ P.loadingSetup = true; loadPlaceSetup().finally(() => { P.loadingSetup = false; }); }
+  return `<div class="card" style="margin-top:12px"><div class="section-title" style="margin-top:0">Placing orders</div>
+    <p class="nse-note">Anyone who can edit transactions can then place purchases, redemptions, switches and SIP / XSIP registrations for clients they can see, on the environment chosen above (${st.env === 'live' ? '<b class="nse-bad">Live — real orders</b>' : 'UAT — test orders'}). NSE sends each client a link to approve the order before it goes ahead. Place a few in UAT before switching to Live.</p>
+    <div class="nse-row"><label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nseOrders" ${st.ordersEnabled ? 'checked' : ''}> Allow placing orders</label></div>
+    <div class="nse-grid">
+      <label class="nse-f">Sub-broker ARN (optional)<input id="nseSbArn" value="${e(st.subBrokerArn)}" placeholder="ARN-…"></label>
+      <label class="nse-f">Sub-broker code (optional)<input id="nseSbCode" value="${e(st.subBrokerCode)}"></label>
+      <label class="nse-f">Fallback EUIN (optional)<input id="nseDefEuin" value="${e(st.defaultEuin)}" placeholder="E123456"><span class="nse-note">Used when neither the client’s RM nor the person placing has an EUIN in Team Members.</span></label>
+    </div>
+    <div class="nse-row" style="margin-top:10px"><button class="btn primary" ${S.busy ? 'disabled' : ''} onclick="NseMf.save()">Save</button>
+      <button class="btn" ${S.busy || st.missing.length ? 'disabled' : ''} onclick="NseMf.refreshSchemes()">${S.busy ? 'Working…' : 'Download scheme master'}</button>
+      <span class="nse-note">${P.setup && P.setup.schemes ? nf(P.setup.schemes.count) + ' schemes, ' + e(when(P.setup.schemes.at)) : 'Not downloaded yet'} — lets people pick schemes by name.</span></div></div>`;
+}
+
 window.NseMf = {
-  view(){
+  view(opts){
     css();
+    S.placer = !!(opts && opts.placer);
+    if(S.placer){
+      if(!['place', 'placed'].includes(S.tab)) S.tab = 'place';
+      return `<div class="nse">${tabs()}${S.tab === 'placed' ? placedList() : placeTab()}</div>`;
+    }
     if(!S.ov && !S.err){ load(); return '<div class="nse"><div class="card">Loading NSE MF Invest…</div></div>'; }
     if(S.err) return `<div class="nse"><div class="card"><p class="nse-bad">${e(S.err)}</p><button class="btn" onclick="NseMf.reload()">Try again</button></div></div>`;
-    const body = S.tab === 'orders' ? orders() : S.tab === 'sips' ? sips() : S.tab === 'reports' ? reports() : S.tab === 'nav' ? nav() : S.tab === 'settings' ? settings() : overview();
+    const body = S.tab === 'orders' ? orders() : S.tab === 'sips' ? sips() : S.tab === 'reports' ? reports() : S.tab === 'place' ? placeTab() : S.tab === 'placed' ? placedList() : S.tab === 'nav' ? nav() : S.tab === 'settings' ? settings() : overview();
     return `<div class="nse">${tabs()}${body}</div>`;
   },
   reload(){ S.ov = null; S.err = ''; S.orders = S.sips = S.nav = S.reports = S.repData = null; load(); },
-  tab(t){ S.tab = t; S.q = S.match = S.status = S.from = S.to = ''; if(t === 'orders') S.orders = null; if(t === 'sips') S.sips = null; if(t === 'nav') S.nav = null; if(t === 'reports'){ S.reports = S.repData = null; S.open = ''; } rerender(); },
+  tab(t){ if(t === 'placed') P.list = null; if(t === 'place' && !P.setup) P.setup = null; S.tab = t; S.q = S.match = S.status = S.from = S.to = ''; if(t === 'orders') S.orders = null; if(t === 'sips') S.sips = null; if(t === 'nav') S.nav = null; if(t === 'reports'){ S.reports = S.repData = null; S.open = ''; } rerender(); },
   report(k){ S.rep = k; S.q = S.match = S.status = S.from = S.to = S.open = ''; S.repData = null; rerender(); },
   openRow(id){ S.open = S.open === id ? '' : id; rerender(); },
   filter(kind){ S.q = val('nseQ').trim(); S.status = val('nseStatus'); S.match = val('nseMatch'); S.from = val('nseFrom'); S.to = val('nseTo'); if(kind === 'report') { S.repData = null; S.open = ''; } else S[kind] = null; rerender(); },
   navSearch(){ S.navQ = val('nseNavQ').trim(); S.nav = null; rerender(); },
   async save(){
-    const body = {env: val('nseEnv'), loginId: val('nseLogin').trim(), memberCode: val('nseMember').trim(), enabled: chk('nseEnabled'), autoPull: chk('nseAuto'), syncToBoss: chk('nseSync')};
+    const body = {env: val('nseEnv'), loginId: val('nseLogin').trim(), memberCode: val('nseMember').trim(), enabled: chk('nseEnabled'), autoPull: chk('nseAuto'), syncToBoss: chk('nseSync'),
+      ordersEnabled: chk('nseOrders'), subBrokerArn: val('nseSbArn').trim(), subBrokerCode: val('nseSbCode').trim(), defaultEuin: val('nseDefEuin').trim()};
     const sec = val('nseSecret'), key = val('nseKey');
     if(sec) body.apiSecret = sec; if(key) body.licenseKey = key;
     S.busy = true; rerender();
     const r = await call('PUT', '/api/nse-mf/settings', body);
     S.busy = false;
     if(!r.ok){ toast(r.message || 'Could not save', true); rerender(); return; }
-    toast('Saved.'); await load();
+    toast('Saved.'); P.setup = null; await load();
   },
   async test(){
     S.busy = true; rerender();
@@ -303,6 +469,99 @@ window.NseMf = {
     if(typeof DB !== 'undefined' && !(DB.transactions || []).some(t => t.id === id) && typeof loadAll === 'function'){ try { await loadAll(); } catch(x){} }
     if(typeof openTransactionCard === 'function') return openTransactionCard(id);
     if(typeof navigate === 'function') navigate('transactions');
+  },
+  /* ---- placing orders ---- */
+  pset(k, v, re){ P.f[k] = v; if(k === 'kind'){ P.f.allUnits = false; P.f.units = ''; P.f.toSchemeCode = P.f.toSchemeName = ''; } if(k === 'mode' && v !== 'P') P.f.allUnits = false; P.review = null; if(re) rerender(); },
+  resetForm(){ P.f = null; P.cl = null; P.clients = []; P.schemes = []; P.schemes2 = []; P.review = P.result = null; P.setup = null; rerender(); },
+  async findClient(){
+    const q = val('nsePfClient').trim();
+    const r = await call('GET', '/api/nse-mf/place/clients?q=' + encodeURIComponent(q));
+    P.clients = r.ok ? r.rows : []; if(!r.ok) toast(r.message || 'Could not search clients', true); else if(!r.rows.length) toast('No client you can see matches “' + q + '”.', true);
+    rerender();
+  },
+  async pickClient(i){
+    const c = P.clients[i]; if(!c) return;
+    const r = await call('GET', '/api/nse-mf/place/client/' + encodeURIComponent(c.id));
+    if(!r.ok){ toast(r.message || 'Could not open the client', true); return; }
+    P.cl = r; P.clients = []; P.f.clientId = c.id; P.review = null;
+    if(r.euin && !P.f.noEuin) P.f.euin = r.euin;
+    rerender();
+  },
+  clearClient(){ P.cl = null; P.f.clientId = ''; P.f.folio = P.f.mandateId = P.f.payMandateId = ''; P.review = null; rerender(); },
+  async findScheme(which){
+    const q = val('nsePfSch' + which).trim();
+    if(!q) return;
+    if(!(P.setup.schemes && P.setup.schemes.count)){
+      if(!/^[A-Za-z0-9-]{1,20}$/.test(q)){ toast('An NSE scheme code is letters, digits and -, e.g. AXBDGP-GR.', true); return; }
+      if(which === 2){ P.f.toSchemeCode = q.toUpperCase(); P.f.toSchemeName = ''; } else { P.f.schemeCode = q.toUpperCase(); P.f.schemeName = ''; }
+      P.review = null; rerender(); return;
+    }
+    const r = await call('GET', '/api/nse-mf/place/schemes?q=' + encodeURIComponent(q));
+    const rows = r.ok ? r.rows : [];
+    if(which === 2) P.schemes2 = rows; else P.schemes = rows;
+    if(!rows.length) toast('No scheme in NSE’s scheme master matches “' + q + '”.', true);
+    rerender();
+  },
+  pickScheme(which, i){
+    const s = (which === 2 ? P.schemes2 : P.schemes)[i]; if(!s) return;
+    if(which === 2){ P.f.toSchemeCode = s.code; P.f.toSchemeName = s.name; P.schemes2 = []; }
+    else { P.f.schemeCode = s.code; P.f.schemeName = s.name; P.f.amcCode = s.amc || P.f.amcCode; P.schemes = []; }
+    P.review = null; rerender();
+  },
+  clearScheme(which){ if(which === 2){ P.f.toSchemeCode = P.f.toSchemeName = ''; } else { P.f.schemeCode = P.f.schemeName = ''; P.f.amcCode = ''; } P.review = null; rerender(); },
+  async review(){
+    P.result = null;
+    const r = await call('POST', '/api/nse-mf/place/preview', P.f);
+    P.review = r.errors ? r : {errors: [r.message || 'Could not check the order (' + r.status + ')']};
+    rerender();
+  },
+  async place(){
+    if(!chk('nsePfConfirm')){ toast('Tick that the client asked for this order.', true); return; }
+    if(P.sending) return;
+    P.sending = true; rerender();
+    const r = await call('POST', '/api/nse-mf/place', Object.assign({}, P.f, {confirm: true}));
+    P.sending = false;
+    if(r.order){ P.result = r.order; P.review = null; P.list = null; }
+    // a placed (or possibly placed) order leaves no amount behind to be placed a second time by mistake
+    if(r.order && r.order.status !== 'failed'){ P.f.amount = ''; P.f.units = ''; P.f.allUnits = false; }
+    toast(r.message || (r.ok ? 'Placed.' : 'Not placed.'), !r.ok);
+    rerender();
+  },
+  placedSearch(){ P.q = val('nsePlQ').trim(); P.list = null; rerender(); },
+  openPlaced(id){ P.open = P.open === id ? '' : id; rerender(); },
+  async act(id, what){
+    const r = await call('POST', '/api/nse-mf/placed/' + encodeURIComponent(id) + '/' + what, {});
+    toast(r.message || (r.ok ? (what === 'link' ? 'Got the link.' : 'Done.') : 'NSE did not do it.'), !r.ok);
+    if(r.order && P.result && P.result.id === id) P.result = r.order;
+    if(r.ok && what === 'link' && r.link && navigator.clipboard) { try { await navigator.clipboard.writeText(r.link); toast('Client link copied.'); } catch(x){} }
+    P.list = null; rerender();
+  },
+  async cancel(id){
+    if(!confirm('Cancel this order on NSE? This cannot be undone.')) return;
+    const reason = prompt('Reason (optional):', '') || '';
+    const r = await call('POST', '/api/nse-mf/placed/' + encodeURIComponent(id) + '/cancel', {confirm: true, reason});
+    toast(r.message || (r.ok ? 'Cancelled.' : 'Not cancelled.'), !r.ok);
+    if(r.order && P.result && P.result.id === id) P.result = r.order;
+    P.list = null; rerender();
+  },
+  async retry(id){
+    if(!confirm('NSE has no record of this order. Send it again? It goes with the same order id, so NSE cannot take it twice.')) return;
+    const r = await call('POST', '/api/nse-mf/placed/' + encodeURIComponent(id) + '/retry', {});
+    toast(r.message || (r.ok ? 'Placed.' : 'Not placed.'), !r.ok);
+    if(r.order && P.result && P.result.id === id) P.result = r.order;
+    P.list = null; rerender();
+  },
+  async copyLink(id){
+    const o = ((P.list && P.list.rows) || []).concat(P.result ? [P.result] : []).find(x => x.id === id);
+    if(!o || !o.link) return;
+    try { await navigator.clipboard.writeText(o.link); toast('Client link copied.'); } catch(x){ prompt('Copy the client link:', o.link); }
+  },
+  async refreshSchemes(){
+    S.busy = true; rerender();
+    const r = await call('POST', '/api/nse-mf/place/schemes/refresh', {});
+    S.busy = false; P.setup = null;
+    toast(r.ok ? 'Scheme master: ' + nf(r.count) + ' schemes.' : (r.message || 'Could not download the scheme master.'), !r.ok);
+    loadPlaceSetup();
   },
   openClient(id){
     if(typeof viewClientDetail === 'function') return viewClientDetail(id);

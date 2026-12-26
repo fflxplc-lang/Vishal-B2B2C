@@ -162,7 +162,7 @@ const blank = (v) => { const s = String(v == null ? '' : v).trim(); return s ===
 const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : null; };
 
 function install(deps) {
-  const { app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir, connGet, connPut } = deps;
+  const { app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir, connGet, connPut, access } = deps;
   const FILE = path.join(dataDir, 'nse-mf.json');
   let db = { orders: {}, sips: {}, nav: null, reports: {}, pulls: [], audit: [], lastAuto: '', lastSync: null };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first run */ }
@@ -182,7 +182,8 @@ function install(deps) {
   /* ---- the connection's settings ---- */
   function conn() {
     const c = connGet(CONN_ID) || {};
-    return { config: Object.assign({ env: 'uat', loginId: '', memberCode: '', enabled: false, autoPull: false, syncToBoss: true }, c.config || {}),
+    return { config: Object.assign({ env: 'uat', loginId: '', memberCode: '', enabled: false, autoPull: false, syncToBoss: true,
+      ordersEnabled: false, subBrokerArn: '', subBrokerCode: '', defaultEuin: '' }, c.config || {}),
       secrets: c.secrets || {}, status: c.status || '', lastTestAt: c.lastTestAt || '', lastTestOk: !!c.lastTestOk, lastTestMessage: c.lastTestMessage || '' };
   }
   function baseUrl(cfg) {
@@ -207,10 +208,12 @@ function install(deps) {
       'User-Agent': UA, Accept: '*/*', 'Accept-Language': 'en-US', 'Accept-Encoding': 'gzip, deflate, br', Connection: 'keep-alive',
     };
   }
-  /* One POST to NSE. Resolves with what came back, whatever it was; rejects only when nothing did. */
-  function nseCall(c, report, body, wait) {
+  /* One POST to NSE. Resolves with what came back, whatever it was; rejects only when nothing did.
+     apiPath is below /nsemfdesk/api/v2/: reports/… for the reports, transaction/… and the rest for placing orders (nse-orders.js). */
+  function nseCall(c, report, body, wait) { return nsePost(c, 'reports/' + report, body, wait); }
+  function nsePost(c, apiPath, body, wait) {
     const ms = WAIT_MS * (wait || 1);
-    const url = new URL(baseUrl(c.config) + '/nsemfdesk/api/v2/reports/' + report);
+    const url = new URL(baseUrl(c.config) + '/nsemfdesk/api/v2/' + apiPath);
     const data = Buffer.from(JSON.stringify(body || {}), 'utf8');
     const lib = url.protocol === 'http:' ? http : https;
     return new Promise((resolve, reject) => {
@@ -443,7 +446,7 @@ function install(deps) {
       return null;
     };
   }
-  const clientName = (cl) => cl.name || [cl.firstName, cl.lastName].filter(Boolean).join(' ') || cl.id;
+  const clientName = (cl) => cl.name || cl.cmsName || cl.clientName || [cl.firstName, cl.lastName].filter(Boolean).join(' ') || cl.id;
   function withClient(rec, find, email, mobile) {
     const m = find(rec.client_code, email, mobile);
     return Object.assign({}, rec, m ? { clientId: m.c.id, clientName: clientName(m.c), matchedOn: m.on } : { clientId: '', clientName: '', matchedOn: '' });
@@ -521,7 +524,7 @@ function install(deps) {
     if (a.length && b.length) return a.every((w) => b.indexOf(w) >= 0) || b.every((w) => a.indexOf(w) >= 0);
     return !t.schemeId && !t.schemeName && !t.isin;   // a transaction that names no scheme
   };
-  const refsOf = (t) => [t.nseOrderId, t.nseSipRegNo, t.referenceNo, t.allotmentRef].concat((Array.isArray(t.attempts) ? t.attempts : []).map((a) => a && a.reference)).filter(Boolean).map(String);
+  const refsOf = (t) => [t.nseOrderId, t.nseSipRegNo, t.nseSwitchInId, t.referenceNo, t.allotmentRef].concat((Array.isArray(t.attempts) ? t.attempts : []).map((a) => a && a.reference)).filter(Boolean).map(String);
   const stageOf = (t) => t.allottedAt ? 'allotted' : t.placedAt ? 'placed' : 'notStarted';
   const uidT = () => 'TXN-' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 5) + Date.now().toString().slice(-4);
   const BY = 'NSE MF Invest';
@@ -691,6 +694,7 @@ function install(deps) {
   function settingsView() {
     const c = conn();
     return { env: c.config.env, loginId: c.config.loginId, memberCode: c.config.memberCode, enabled: !!c.config.enabled, autoPull: !!c.config.autoPull, syncToBoss: c.config.syncToBoss !== false,
+      ordersEnabled: !!c.config.ordersEnabled, subBrokerArn: c.config.subBrokerArn || '', subBrokerCode: c.config.subBrokerCode || '', defaultEuin: c.config.defaultEuin || '',
       hasApiSecret: !!c.secrets.apiSecret, hasLicenseKey: !!c.secrets.licenseKey, host: baseUrl(c.config), missing: missing(c),
       status: c.status, lastTestAt: c.lastTestAt, lastTestOk: c.lastTestOk, lastTestMessage: c.lastTestMessage };
   }
@@ -724,6 +728,19 @@ function install(deps) {
     if (b.enabled !== undefined) cfg.enabled = !!b.enabled;
     if (b.autoPull !== undefined) cfg.autoPull = !!b.autoPull;
     if (b.syncToBoss !== undefined) cfg.syncToBoss = !!b.syncToBoss;
+    // Placing orders (nse-orders.js): off until an administrator turns it on; the firm's sub-broker and fallback EUIN.
+    if (b.ordersEnabled !== undefined) cfg.ordersEnabled = !!b.ordersEnabled;
+    if (b.subBrokerArn !== undefined) {
+      const v = String(b.subBrokerArn || '').trim().toUpperCase();
+      if (v && !/^ARN-[0-9]{1,15}$/.test(v)) return res.status(400).json({ ok: false, message: 'The sub-broker ARN is ARN- followed by its digits, e.g. ARN-12345.' });
+      cfg.subBrokerArn = v;
+    }
+    if (b.subBrokerCode !== undefined) cfg.subBrokerCode = String(b.subBrokerCode || '').trim().slice(0, 15);
+    if (b.defaultEuin !== undefined) {
+      const v = String(b.defaultEuin || '').trim().toUpperCase();
+      if (v && !/^E[0-9]{6}$/.test(v)) return res.status(400).json({ ok: false, message: 'The EUIN is E followed by six digits, e.g. E123456.' });
+      cfg.defaultEuin = v;
+    }
     const secrets = Object.assign({}, c.secrets || {});
     const changed = [];
     [['apiSecret', 'API Secret'], ['licenseKey', 'License Key']].forEach(([k, label]) => {
@@ -738,7 +755,7 @@ function install(deps) {
     }
     connPut(CONN_ID, next);
     if (connChanged) {
-      const parts = ['env', 'loginId', 'memberCode', 'enabled', 'autoPull', 'syncToBoss'].filter((k) => JSON.parse(before)[k] !== cfg[k]).map((k) => k + ' → ' + cfg[k]).concat(changed);
+      const parts = ['env', 'loginId', 'memberCode', 'enabled', 'autoPull', 'syncToBoss', 'ordersEnabled', 'subBrokerArn', 'subBrokerCode', 'defaultEuin'].filter((k) => JSON.parse(before)[k] !== cfg[k]).map((k) => k + ' → ' + cfg[k]).concat(changed);
       db.audit = [{ at: new Date().toISOString(), by: req.nseWho, what: 'Settings: ' + parts.join(', ') }].concat(db.audit || []).slice(0, 200);
       save();
     }
@@ -861,7 +878,11 @@ function install(deps) {
   /* For /api/market/nav when AMFI cannot be read. */
   function navRows() { return db.nav && Array.isArray(db.nav.rows) ? { at: db.nav.at, rows: db.nav.rows } : null; }
 
-  return { navRows, pull, parseNav, syncToBoss };
+  /* Placing orders lives in nse-orders.js, on this connection, store and Transaction Tracker. */
+  const orders = require('./nse-orders').install({ app, checkApiKey, signedInUser, access, storeList, putList, db, save, conn, missing, nsePost, nseCall, readReply,
+    admin, clientIndex, clientName, statusWords, labels, schemeIndex, isSip, uidT, BY, istYmd, DAY, blank, num, normDate, toDmy, okYmd, REPORT });
+
+  return { navRows, pull, parseNav, syncToBoss, orders };
 }
 
 module.exports = { install, encryptedPassword, decryptPassword, normDate, windows, CONN_ID, REPORTS };
