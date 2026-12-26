@@ -1,6 +1,6 @@
 # NSE MF Invest (NMF II)
 
-BOSS reads the firm's account on NSE's mutual fund platform: orders, SIP and XSIP registrations, and NSE's NAV file. It matches each order and SIP to a BOSS client. It is **read-only**. BOSS never places an order, registers a client or changes anything on NSE.
+BOSS reads the firm's account on NSE's mutual fund platform: orders, SIP and XSIP registrations, the other reports of the Member Desk's report list (mandates, transaction details, online 2FA, client authorisation, allotment and redemption statements, and step-up, STP and SWP registrations), and NSE's NAV file. It matches each order and SIP to a BOSS client. It is **read-only**. BOSS never places an order, registers a client or changes anything on NSE.
 
 - **Server:** `nse-mf.js`
 - **Screen:** `public/nse-mf.js` (menu **NSE MF Invest**, administrators only)
@@ -82,6 +82,29 @@ The PBKDF2 details are not printed in NSE's PDF, which says only "AES 128 bit". 
 | XSIP registrations | `/nsemfdesk/api/v2/reports/XSIP_REG_REPORT` | 31 days, `DD-MM-YYYY` |
 | NAV file | `/nsemfdesk/api/v2/reports/MASTER_DOWNLOAD` `{file_type:"NAV"}` | — |
 
+### Other reports (the **Reports** tab)
+
+These are pulled when **Other reports** is ticked, and on every automatic pull. They are shown on the **Reports** tab and are not written into other BOSS records. Each row keeps every field NSE sent; clicking a row shows them all. Rows are matched to BOSS clients by UCC No., then email, then mobile, as orders are. A row whose status changes on NSE is updated in place.
+
+| Member Desk menu item | Endpoint | Window per request |
+|---|---|---|
+| NSE Mandate Report | `MANDATE_STATUS` | 31 days, `YYYY-MM-DD` |
+| NSE Transaction Report | `TRANSACTION_DETAIL_REPORT` | 7 days, `DD-MM-YYYY` (request date) |
+| NSE Online 2FA Report | `2FA` | 7 days, `DD-MM-YYYY` |
+| NSE Client Authorization Report | `CLIENT_AUTHORIZATION` | 7 days, `DD-MM-YYYY` (auth sent date) |
+| NSE Allotment Statement Report | `ALLOTMENT_STATEMENT` | 30 days, `DD-MM-YYYY` (allotment date) |
+| NSE Redemption Statement Report | `REDEMPTION_STATEMENT` | 30 days, `DD-MM-YYYY` |
+| NSE Stepup Registration-report | `STEPUP_REG_REPORT` | 31 days, `DD-MM-YYYY` |
+| NSE STP Registration-report | `STP_REG_REPORT` | 31 days, `DD-MM-YYYY` |
+| NSE SWP Registration-report | `SWP_REG_REPORT` | 31 days, `DD-MM-YYYY` |
+
+NSE's document does not state a window for the mandate report. BOSS asks for 31 days at a time.
+
+The rest of the Member Desk menu is covered like this:
+
+- **Already pulled:** NSE SIP Registration-report (`SIP_REG_REPORT`, `XSIP_REG_REPORT`) and NSE Order/Provisional Status Report (`ORDER_STATUS`, `PROV_ORDERS`).
+- **Not built:** NSE Client Code Based Mandate Update, NSE Customer update, NSE Bulk Mandate Update, NSE Bulk Customer Update, NSE UTR No Update on purchase order (`transaction/UTRUPDATE`) and NSE Resend Communication (`registration/RESEND_COMM`). These are not reports: each one changes data on NSE or sends mail to clients. They stay on NSE's Member Desk.
+
 How the data is handled:
 
 - **Manual pulls** cover up to 92 days at a time.
@@ -93,7 +116,7 @@ How the data is handled:
 
 | What | Where |
 |---|---|
-| Orders, SIPs, NAV, pull log and settings changes | `nse-mf.json` beside `data.json` (mode 600) |
+| Orders, SIPs, other reports, NAV, pull log and settings changes | `nse-mf.json` beside `data.json` (mode 600) |
 | Credentials | `connections.json` under `nsemf:main`, sealed like every other connector |
 
 Only an administrator can open any of it.

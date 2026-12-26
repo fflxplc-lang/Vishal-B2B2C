@@ -9,6 +9,11 @@
        sips     SIP_REG_REPORT and XSIP_REG_REPORT registrations
        nav      MASTER_DOWNLOAD file_type NAV, the platform's NAV file. It is
                 also BOSS's NAV source when AMFI's list cannot be read.
+       reports  (26-12-2026) the rest of the Member Desk's report list, kept as
+                NSE sent each row and shown on the Reports tab: mandates,
+                transaction details, online 2FA, client authorisation,
+                allotment and redemption statements, and step-up, STP and SWP
+                registrations (REPORTS below).
      Each order and SIP is matched to a BOSS client by the client's UCC No.
      (the NSE client_code), then by email, then by mobile. Nothing is ever
      sent to NSE except report requests: no order is placed, no client is
@@ -45,6 +50,64 @@ const AUTO_EVERY = 6 * 3600 * 1000;
 const MAX_PULL_DAYS = 92;
 const ORDER_WINDOW = 7;    // ORDER_STATUS: "Maximum Date range should be 7 days"
 const SIP_WINDOW = 31;     // SIP / XSIP registration reports: "31 days gap between two dates"
+/* The other reports of the Member Desk's list, as NSE's API offers them (Protocol v1.9.8). Each is kept row by row
+   under its key, with the client it belongs to matched as orders are; nothing of them changes BOSS records.
+   window: the most days NSE answers per request; ymd: dates as YYYY-MM-DD (otherwise DD-MM-YYYY).
+   cols: what the Reports tab shows; every field NSE sent is kept and shown when a row is opened. */
+const REPORTS = [
+  { key: 'MANDATE_STATUS', label: 'Mandates', desk: 'NSE Mandate Report', window: 31, ymd: true,
+    body: (a, b) => ({ mandate_id: '', client_code: '', from_date: a, to_date: b, memberMandateIds: '' }),
+    id: (r) => r.mandateId, code: (r) => r.clientCode, name: (r) => r.clientName, date: (r) => r.registrationDate, status: (r) => r.status, amount: (r) => r.amount,
+    cols: [['mandateId', 'Mandate id'], ['umrnNo', 'UMRN'], ['bankName', 'Bank'], ['mandateCollectionType', 'Type'], ['amount', 'Limit ₹', 'num'], ['startDate', 'Start'], ['endDate', 'End'], ['approvedDate', 'Approved'], ['remarks', 'Remarks']] },
+  { key: 'TRANSACTION_DETAIL_REPORT', label: 'Transactions', desk: 'NSE Transaction Report', window: 7,
+    body: (a, b) => ({ from_date: a, to_date: b, client_code: '', applicant_name: '', pan: '', order_id: '', systematic_reg_id: '', date_type: 'REQUEST_DATE' }),
+    id: (r) => [r.product_type, r.product_id || r.sip_registration_no].filter(Boolean).join(' ') , code: (r) => r.client_code, name: (r) => r.primary_holder_name,
+    date: (r) => r.product_reg_date_time, status: (r) => r.order_status || r.payment_status, amount: (r) => r.amount_units, email: (r) => r.primary_holder_email, mobile: (r) => r.primary_holder_mobile,
+    cols: [['product_type', 'Product'], ['product_id', 'Order / reg. id'], ['transaction_type', 'Type'], ['scheme_name_from', 'Scheme'], ['amount_units', 'Amount / units', 'num'],
+      ['payment_status', 'Payment'], ['primary_holder_auth_status', '2FA'], ['alloted_unit', 'Units allotted', 'num'], ['folio_no', 'Folio'], ['order_remark', 'NSE remark']] },
+  { key: '2FA', label: 'Online 2FA', desk: 'NSE Online 2FA Report', window: 7,
+    body: (a, b) => ({ from_date: a, to_date: b, product_type: '', product_id: '', client_code: '' }),
+    id: (r) => [r.product_type, r.product_id].filter(Boolean).join(' '), code: (r) => r.client_code, name: (r) => r.primary_holder_name, date: (r) => r.product_reg_datetime,
+    status: (r) => r.primary_holder_authentication_status, email: (r) => r.primary_holder_email, mobile: (r) => r.primary_holder_mobile,
+    cols: [['product_type', 'Product'], ['product_id', 'Order / reg. id'], ['folio_no', 'Folio'], ['primary_holder_authentication_status', 'First holder'], ['primary_holder_authentication_datetime', 'Authenticated'],
+      ['second_holder_authentication_status', 'Second holder'], ['third_holder_authentication_status', 'Third holder']] },
+  { key: 'CLIENT_AUTHORIZATION', label: 'Client authorisation', desk: 'NSE Client Authorization Report', window: 7,
+    body: (a, b) => ({ from_date: a, to_date: b, client_code: '', auth_status: '', date_type: 'AUTH_SENT_DATE' }),
+    id: (r) => r.client_code, code: (r) => r.client_code, name: (r) => r.primary_holder_name, date: (r) => r.created_at, status: (r) => r.auth_status,
+    email: (r) => r.first_holder_email, mobile: (r) => r.first_holder_mobile_no,
+    cols: [['auth_status', 'Authorisation'], ['auth_email_sent', 'Email sent'], ['primary_holder_kyc_status', 'KYC'], ['first_holder_fatca_exists', 'FATCA'], ['first_holder_aof_exists', 'AOF'],
+      ['demat_status', 'Demat'], ['bank1_name', 'Bank'], ['bank1_status', 'Bank status'], ['first_holder_auth_remarks', 'Remarks']] },
+  { key: 'ALLOTMENT_STATEMENT', label: 'Allotment statement', desk: 'NSE Allotment Statement Report', window: 30,
+    body: (a, b) => ({ order_ids: '', from_date: a, to_date: b, order_type: 'ALL', sub_order_type: 'ALL', client_code: '', transaction_type: '', order_status: '', settlement_type: '', date_type: 'ALT_DATE', member_unique_ids: '' }),
+    id: (r) => r.orderno, code: (r) => r.clientcode, name: (r) => r.clientname, date: (r) => r.reportdate || r.orderdate, status: (r) => r.validflag, amount: (r) => r.allotmentamt,
+    email: (r) => r.emailid, mobile: (r) => r.mobileno,
+    cols: [['orderno', 'Order no.'], ['orderdate', 'Order date'], ['schemename', 'Scheme'], ['amount', 'Amount ₹', 'num'], ['allottednav', 'NAV', 'num'], ['allottedqty', 'Units', 'num'],
+      ['allotmentamt', 'Allotted ₹', 'num'], ['foliono', 'Folio'], ['stampduty', 'Stamp duty', 'num'], ['remarks', 'Remarks']] },
+  { key: 'REDEMPTION_STATEMENT', label: 'Redemption statement', desk: 'NSE Redemption Statement Report', window: 30,
+    body: (a, b) => ({ order_ids: '', from_date: a, to_date: b, order_type: 'ALL', sub_order_type: 'ALL', client_code: '', transaction_type: '', order_status: '', settlement_type: '', member_unique_ids: '' }),
+    id: (r) => r.orderno, code: (r) => r.clientcode, name: (r) => r.clientname, date: (r) => r.reportdate || r.orderdate, status: (r) => r.validflag, amount: (r) => r.allottedamt,
+    cols: [['orderno', 'Order no.'], ['orderdate', 'Order date'], ['scheme_name', 'Scheme'], ['allottedqty', 'Units', 'num'], ['allottednav', 'NAV', 'num'], ['allottedamt', 'Amount ₹', 'num'],
+      ['load_amount', 'Exit load', 'num'], ['tax_amount', 'Tax', 'num'], ['foliono', 'Folio'], ['remarks', 'Remarks']] },
+  { key: 'STEPUP_REG_REPORT', label: 'Step-up registrations', desk: 'NSE Stepup Registration-report', window: 31,
+    body: (a, b) => ({ sip_reg_id: '', client_code: '', from_date: a, to_date: b }),
+    id: (r) => [r.sip_xsip_regn_number, r.stepup_start__effective_date].filter(Boolean).join(' '), code: (r) => r.client_code, name: (r) => r.client_name, date: (r) => r.sip_xsip_regn_date,
+    status: (r) => r.status, amount: (r) => r.stepup_amount,
+    cols: [['sip_xsip_regn_number', 'SIP reg. no.'], ['sip_xsip_type', 'Kind'], ['scheme_name', 'Scheme'], ['frequency_type', 'Frequency'], ['stepup_amount', 'Step-up ₹', 'num'],
+      ['stepup_frequency', 'Step-up every'], ['stepup_start__effective_date', 'From'], ['stepup_enddate', 'Until']] },
+  { key: 'STP_REG_REPORT', label: 'STP registrations', desk: 'NSE STP Registration-report', window: 31,
+    body: (a, b) => ({ stp_reg_id: '', client_code: '', from_date: a, to_date: b, member_unique_ids: '' }),
+    id: (r) => r.stp_registration_no, code: (r) => r.client_code, name: () => '', date: (r) => r.stp_registration_date, status: (r) => r.status, amount: (r) => r.transfer_amount,
+    email: (r) => r.email_id, mobile: (r) => r.mobile_no,
+    cols: [['stp_registration_no', 'STP reg. no.'], ['from_scheme_name', 'From scheme'], ['to_scheme_name', 'To scheme'], ['frequency_type', 'Frequency'], ['transfer_amount', 'Amount ₹', 'num'],
+      ['transfer_units', 'Units', 'num'], ['no_of_transfers', 'Transfers'], ['stp_start_date', 'Start'], ['stp_end_date', 'End'], ['folio_no', 'Folio']] },
+  { key: 'SWP_REG_REPORT', label: 'SWP registrations', desk: 'NSE SWP Registration-report', window: 31,
+    body: (a, b) => ({ swp_reg_id: '', client_code: '', from_date: a, to_date: b, member_unique_ids: '' }),
+    id: (r) => r.swp_registration_no, code: (r) => r.client_code, name: () => '', date: (r) => r.swp_registration_date, status: (r) => r.status, amount: (r) => r.withdrawl_amount,
+    email: (r) => r.email_id, mobile: (r) => r.mobile_no,
+    cols: [['swp_registration_no', 'SWP reg. no.'], ['scheme_name', 'Scheme'], ['frequency_type', 'Frequency'], ['withdrawl_amount', 'Amount ₹', 'num'], ['withdrawal_units', 'Units', 'num'],
+      ['no_of_withdrawls', 'Withdrawals'], ['swp_start_date', 'Start'], ['swp_end_date', 'End'], ['folio_no', 'Folio']] },
+];
+const REPORT = Object.fromEntries(REPORTS.map((r) => [r.key, r]));
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0';
 
 /* ---- the Encrypted Password ------------------------------------------- */
@@ -97,8 +160,9 @@ const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/
 function install(deps) {
   const { app, checkApiKey, signedInUser, storeList, storeValue, putList, writeToDisk, dataDir, connGet, connPut } = deps;
   const FILE = path.join(dataDir, 'nse-mf.json');
-  let db = { orders: {}, sips: {}, nav: null, pulls: [], audit: [], lastAuto: '', lastSync: null };
+  let db = { orders: {}, sips: {}, nav: null, reports: {}, pulls: [], audit: [], lastAuto: '', lastSync: null };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first run */ }
+  if (!db.reports || typeof db.reports !== 'object') db.reports = {};
   let saving = false, again = false;
   function save() {
     if (saving) { again = true; return; }
@@ -221,6 +285,23 @@ function install(deps) {
     return !old ? 'new' : (old.status !== s.status ? 'changed' : 'same');
   }
 
+  /* One row of one of the other reports, as NSE sent it. Its id is NSE's own (a mandate, order or registration
+     number); a row without one is kept under a fingerprint of what it says. */
+  function keepReport(def, row, now) {
+    if (!row || typeof row !== 'object') return false;
+    const r = {};
+    Object.keys(row).forEach((k) => { const v = row[k]; if (v != null && typeof v !== 'object') r[k] = blank(v); });
+    const id = blank(def.id(r)) || 'h' + crypto.createHash('sha1').update(JSON.stringify(r)).digest('hex').slice(0, 16);
+    const box = db.reports[def.key] || (db.reports[def.key] = { rows: {}, at: '' });
+    const old = box.rows[id];
+    const meta = { _id: id, _date: normDate(def.date(r)), _code: blank(def.code(r)), _name: blank(def.name(r)), _status: blank(def.status(r)),
+      _amount: def.amount ? num(def.amount(r)) : null };
+    const was = old ? JSON.stringify(Object.assign({}, old, { _firstSeen: 0, _updatedAt: 0 })) : '';
+    const rec = Object.assign({}, r, meta, { _firstSeen: (old && old._firstSeen) || now, _updatedAt: now });
+    box.rows[id] = rec;
+    return !old ? 'new' : was !== JSON.stringify(Object.assign({}, rec, { _firstSeen: 0, _updatedAt: 0 })) ? 'changed' : 'same';
+  }
+
   /* ---- NAV: a pipe-separated file with no header row ----
      NSE does not print the NAV file's columns in the API document (it points
      to a circular), so each line is read by what its fields look like: the
@@ -248,7 +329,7 @@ function install(deps) {
     const c = conn();
     const miss = missing(c);
     if (miss.length) throw Object.assign(new Error('Fill in ' + miss.join(', ') + ' in NSE MF Invest › Settings first.'), { code: 400 });
-    const what = (opts.what && opts.what.length ? opts.what : ['orders', 'sips', 'nav']).filter((w) => ['orders', 'sips', 'nav'].includes(w));
+    const what = (opts.what && opts.what.length ? opts.what : ['orders', 'sips', 'nav', 'reports']).filter((w) => ['orders', 'sips', 'nav', 'reports'].includes(w));
     const to = opts.to, from = opts.from;
     const log = { at: new Date().toISOString(), by: who || 'automatic', from, to, what, calls: 0, counts: {}, errors: [] };
     running = log;
@@ -279,6 +360,20 @@ function install(deps) {
             if (!rr.ok) { log.errors.push(report + ' ' + a + '…' + b + ': ' + rr.message); continue; }
             (rr.rows || []).forEach((row) => note('sips', keepSip(row, kind, now)));
           }
+        }
+      }
+      if (what.includes('reports')) {
+        for (const def of REPORTS) {
+          let got = 0, bad = 0;
+          for (const [a, b] of windows(from, to, def.window)) {
+            log.calls++;
+            const rr = readReply(await nseCall(c, def.key, def.body(def.ymd ? a : toDmy(a), def.ymd ? b : toDmy(b))));
+            stopOnAuth(rr);
+            if (!rr.ok) { bad++; log.errors.push(def.desk + ' ' + a + '…' + b + ': ' + rr.message); continue; }
+            (rr.rows || []).forEach((row) => { const k = keepReport(def, row, now); if (k) { got++; note(def.key, k); } });
+          }
+          if (!bad) { const box = db.reports[def.key] || (db.reports[def.key] = { rows: {}, at: '' }); box.at = now; }
+          if (!log.counts[def.key]) log.counts[def.key] = { new: 0, changed: 0, same: 0 };
         }
       }
       if (what.includes('nav')) {
@@ -600,6 +695,7 @@ function install(deps) {
     return { orders: orders.length, sips: sips.length, activeSips: sips.filter((s) => /^(active|live|reg)/i.test(s.status || '')).length,
       invalidOrders: orders.filter((o) => /invalid|reject/i.test(o.order_status || '')).length, unmatchedClients: [...unmatched].filter(Boolean).length,
       nav: db.nav ? { at: db.nav.at, schemes: db.nav.rows.length, skipped: db.nav.skipped, file: db.nav.file, sample: db.nav.sample } : null,
+      reports: REPORTS.map((d) => ({ key: d.key, label: d.label, desk: d.desk, rows: Object.keys((db.reports[d.key] || {}).rows || {}).length, at: (db.reports[d.key] || {}).at || '' })),
       lastPull: (db.pulls || [])[0] || null, running: running ? { at: running.at, calls: running.calls } : null, lastAuto: db.lastAuto, lastSync: db.lastSync || null };
   }
   app.get('/api/nse-mf/overview', checkApiKey, admin, (req, res) => {
@@ -717,12 +813,39 @@ function install(deps) {
     res.set('Cache-Control', 'no-store').json({ ok: true, at: db.nav ? db.nav.at : '', total: rows.length, rows: rows.slice(0, 300) });
   });
 
+  /* ---- the other reports: their list, and one report's rows with the BOSS client each belongs to ---- */
+  app.get('/api/nse-mf/reports', checkApiKey, admin, (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ ok: true, reports: REPORTS.map((d) => ({ key: d.key, label: d.label, desk: d.desk, window: d.window, cols: d.cols,
+      rows: Object.keys((db.reports[d.key] || {}).rows || {}).length, at: (db.reports[d.key] || {}).at || '' })) });
+  });
+  app.get('/api/nse-mf/reports/:key', checkApiKey, admin, (req, res) => {
+    const def = REPORT[req.params.key];
+    if (!def) return res.status(404).json({ ok: false, message: 'NSE MF Invest has no report “' + String(req.params.key).slice(0, 40) + '”.' });
+    const q = req.query || {}, qs = String(q.q || '').trim().toLowerCase();
+    const find = clientIndex();
+    let rows = Object.values((db.reports[def.key] || {}).rows || {}).map((r) => {
+      const m = find(r._code, def.email ? def.email(r) : '', def.mobile ? def.mobile(r) : '');
+      return Object.assign({}, r, m ? { clientId: m.c.id, clientName: clientName(m.c), matchedOn: m.on } : { clientId: '', clientName: '', matchedOn: '' });
+    });
+    if (q.from && okYmd(q.from)) rows = rows.filter((r) => (r._date || '') >= q.from);
+    if (q.to && okYmd(q.to)) rows = rows.filter((r) => (r._date || '') <= q.to);
+    if (q.match === 'matched') rows = rows.filter((r) => r.clientId);
+    if (q.match === 'unmatched') rows = rows.filter((r) => !r.clientId);
+    if (q.client) rows = rows.filter((r) => r.clientId === q.client);
+    if (q.status) rows = rows.filter((r) => String(r._status).toUpperCase() === String(q.status).toUpperCase());
+    if (qs) rows = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(qs));
+    rows.sort((x, y) => String(y._date || '').localeCompare(String(x._date || '')) || String(y._updatedAt).localeCompare(String(x._updatedAt)));
+    const statuses = [...new Set(Object.values((db.reports[def.key] || {}).rows || {}).map((r) => r._status).filter(Boolean))].sort().slice(0, 30);
+    const limit = Math.max(1, Math.min(Number(q.limit) || 500, 5000));
+    res.set('Cache-Control', 'no-store').json({ ok: true, key: def.key, label: def.label, desk: def.desk, cols: def.cols, statuses, total: rows.length, at: (db.reports[def.key] || {}).at || '', rows: rows.slice(0, limit) });
+  });
+
   /* ---- every few hours, when an administrator has turned it on ---- */
   const timer = setInterval(() => {
     const c = conn();
     if (!c.config.enabled || !c.config.autoPull || missing(c).length || running) return;
     if (db.lastAuto && Date.now() - Date.parse(db.lastAuto) < AUTO_EVERY) return;
-    const what = ['orders', 'sips'].concat(!db.nav || Date.now() - Date.parse(db.nav.at) > 12 * 3600 * 1000 ? ['nav'] : []);
+    const what = ['orders', 'sips', 'reports'].concat(!db.nav || Date.now() - Date.parse(db.nav.at) > 12 * 3600 * 1000 ? ['nav'] : []);
     pull({ from: istYmd(Date.now() - 30 * DAY), to: istYmd(), what }, 'automatic').catch((e) => console.error('NSE MF automatic pull:', e.message));
   }, 10 * 60 * 1000);
   if (timer.unref) timer.unref();
@@ -733,4 +856,4 @@ function install(deps) {
   return { navRows, pull, parseNav, syncToBoss };
 }
 
-module.exports = { install, encryptedPassword, decryptPassword, normDate, windows, CONN_ID };
+module.exports = { install, encryptedPassword, decryptPassword, normDate, windows, CONN_ID, REPORTS };

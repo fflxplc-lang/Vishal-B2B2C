@@ -1,13 +1,13 @@
 /* NSE MF INVEST — the BOSS screen for the firm's NSE NMF II account
    (server half: nse-mf.js). Administrators only.
 
-   Overview · Orders · SIPs · NAV · Settings. Everything is read from NSE's
+   Overview · Orders · SIPs · Reports · NAV · Settings. Everything is read from NSE's
    reports; nothing here places an order or changes anything on NSE. The
    API Secret and License Key go in once and never come back to a browser. */
 (function(){
 'use strict';
 const S = {ov: null, tab: 'overview', orders: null, sips: null, nav: null, q: '', match: '', status: '', busy: false, err: '',
-  from: '', to: '', navQ: ''};
+  from: '', to: '', navQ: '', reports: null, rep: '', repData: null, open: ''};
 const e = s => (typeof esc === 'function' ? esc(s) : String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])));
 const hdr = () => Object.assign({'Content-Type': 'application/json'}, typeof apiHeaders === 'function' ? apiHeaders() : {});
 async function call(method, url, body){
@@ -78,10 +78,24 @@ async function loadNav(){
   S.nav = r.ok ? r : {rows: [], total: 0, err: r.message};
   rerender();
 }
+async function loadReports(){
+  const r = await call('GET', '/api/nse-mf/reports');
+  S.reports = r.ok ? r.reports : [];
+  if(!S.rep && S.reports.length) S.rep = (S.reports.find(x => x.rows) || S.reports[0]).key;
+  rerender();
+}
+async function loadReport(){
+  const p = new URLSearchParams();
+  if(S.q) p.set('q', S.q); if(S.match) p.set('match', S.match); if(S.status) p.set('status', S.status);
+  if(S.from) p.set('from', S.from); if(S.to) p.set('to', S.to);
+  const r = await call('GET', '/api/nse-mf/reports/' + encodeURIComponent(S.rep) + '?' + p.toString());
+  S.repData = r.ok ? r : {rows: [], total: 0, cols: [], statuses: [], err: r.message};
+  rerender();
+}
 function rerender(){ if(typeof currentView !== 'undefined' && currentView === 'nsemf' && typeof render === 'function') render(); }
 
 function tabs(){
-  const t = [['overview', 'Overview'], ['orders', 'Orders'], ['sips', 'SIPs'], ['nav', 'NAV'], ['settings', 'Settings']];
+  const t = [['overview', 'Overview'], ['orders', 'Orders'], ['sips', 'SIPs'], ['reports', 'Reports'], ['nav', 'NAV'], ['settings', 'Settings']];
   return `<div class="nse-tabs" role="tablist">${t.map(([k, l]) => `<button class="nse-tab ${S.tab === k ? 'on' : ''}" role="tab" aria-selected="${S.tab === k}" onclick="NseMf.tab('${k}')">${l}</button>`).join('')}</div>`;
 }
 function setupSteps(st){
@@ -91,7 +105,7 @@ function setupSteps(st){
       <li>${done(st.lastTestOk)} Ask NSE (support@nseinvest.com) to register <b>this server’s public IP address</b> against your API login, for UAT first and then Live. NSE refuses every call from an address it does not know.</li>
       <li>${done(!st.missing.length)} Enter the four values NSE sent you under <b>Settings</b>: Login User ID, Member Code, API Secret and API Member License Key. The secret and key are encrypted on this server and never shown again.</li>
       <li>${done(st.lastTestOk)} Click <b>Test connection</b>. It asks NSE for today’s orders, which changes nothing.</li>
-      <li>${done(st.enabled && st.autoPull)} Tick <b>Enabled</b> and <b>Pull automatically</b>. BOSS then reads orders, SIPs and the NAV file every 6 hours. Give each client their NSE client code as <b>UCC No.</b> in CMS so their orders link to them.</li>
+      <li>${done(st.enabled && st.autoPull)} Tick <b>Enabled</b> and <b>Pull automatically</b>. BOSS then reads orders, SIPs, the other NSE reports and the NAV file every 6 hours. Give each client their NSE client code as <b>UCC No.</b> in CMS so their orders link to them.</li>
     </ol></div>`;
 }
 function syncCard(sm, st){
@@ -122,10 +136,11 @@ function overview(){
         <label class="nse-f">To<input type="date" id="nsePullTo" value="${e(ymd(new Date()))}"></label>
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nsePullOrders" checked> Orders</label>
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nsePullSips" checked> SIPs</label>
+        <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px" title="Mandates, transaction details, 2FA, client authorisation, allotment and redemption statements, step-up, STP and SWP registrations"><input type="checkbox" id="nsePullReports" checked> Other reports</label>
         <label class="nse-f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="nsePullNav" checked> NAV file</label>
         <button class="btn btn-primary" ${S.busy || sm.running ? 'disabled' : ''} onclick="NseMf.pull()">${S.busy || sm.running ? 'Pulling…' : 'Pull now'}</button>
       </div>
-      <p class="nse-note">Up to 92 days at a time. NSE answers orders 7 days and SIPs 31 days per request, so a long range takes several calls.</p></div>
+      <p class="nse-note">Up to 92 days at a time. NSE answers orders, transaction details, 2FA and client authorisation 7 days, allotment and redemption statements 30 days, and SIPs, mandates and step-up, STP and SWP registrations 31 days per request, so a long range takes several calls.</p></div>
     ${syncCard(sm, st)}
     <div class="card"><div class="section-title" style="margin-top:0">Recent pulls</div>
       ${o.pulls.length ? `<div class="nse-scroll"><table><thead><tr><th>When</th><th>By</th><th>Range</th><th>What</th><th>Calls</th><th>Result</th></tr></thead><tbody>
@@ -167,6 +182,33 @@ function sips(){
     ${d.rows.map(s => `<tr><td>${e(dmy(s.regDate))}</td><td>${e(s.regNo)}</td><td>${e(s.kind)}</td><td>${clientCell(s)}</td><td>${e(s.client_code)}<div class="nse-note">${e(s.client_name || '')}</div></td>
       <td style="white-space:normal;min-width:220px">${e(s.scheme_name || s.rta_scheme_code)}<div class="nse-note">${e(s.amc_name || '')}</div></td><td>${e(s.frequency_type || '')}</td>
       <td class="num">${nf(s.amountNum)}</td><td>${e(dmy(s.startDate))} – ${e(dmy(s.endDate))}</td><td>${badge(s.status)}</td><td>${inBoss(s)}</td></tr>`).join('') || '<tr><td colspan="11" class="nse-note">No SIPs. Pull from NSE on the Overview tab.</td></tr>'}
+    </tbody></table></div></div>`;
+}
+function reports(){
+  if(!S.reports){ loadReports(); return '<div class="card">Loading reports…</div>'; }
+  if(!S.reports.length) return '<div class="card nse-note">No reports.</div>';
+  const d = S.repData && S.repData.key === S.rep ? S.repData : null;
+  if(!d && !(S.repData && S.repData.err)) loadReport();
+  const pick = `<div class="nse-tabs" role="tablist" aria-label="NSE report">${S.reports.map(r => `<button class="nse-tab ${S.rep === r.key ? 'on' : ''}" role="tab" aria-selected="${S.rep === r.key}" title="${e(r.desk)}" onclick="NseMf.report('${e(r.key)}')">${e(r.label)} <span class="nse-note" style="color:inherit;opacity:.8">${nf(r.rows)}</span></button>`).join('')}</div>`;
+  if(!d) return `<div class="card">${pick}${S.repData && S.repData.err ? `<p class="nse-bad">${e(S.repData.err)}</p>` : '<p class="nse-note">Loading…</p>'}</div>`;
+  const cols = d.cols || [];
+  const cell = (r, c) => c[2] === 'num' ? `<td class="num">${nf(parseFloat(String(r[c[0]] == null ? '' : r[c[0]]).replace(/,/g, '')))}</td>` : `<td style="white-space:normal;min-width:${/scheme|remark/i.test(c[0]) ? 200 : 60}px">${e(r[c[0]] || '')}</td>`;
+  const detail = r => `<tr><td colspan="${cols.length + 4}" style="background:var(--bg,#f8fafc)"><div class="nse-grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 12px;font-size:12.5px">${Object.keys(r).filter(k => k[0] !== '_' && !['clientId', 'clientName', 'matchedOn'].includes(k) && r[k] !== '').map(k => `<div><span class="nse-note">${e(k.replace(/_/g, ' '))}</span> ${e(r[k])}</div>`).join('')}</div></td></tr>`;
+  return `<div class="card">${pick}
+    <p class="nse-note" style="margin-top:0">${e(d.desk)} · NSE’s report <code>${e(d.key)}</code>, read-only${d.at ? ' · last pulled ' + e(when(d.at)) : ' · not pulled yet — tick <b>Other reports</b> and Pull on the Overview tab'}.</p>
+    <div class="nse-row">
+      <label class="nse-f" style="flex:1;min-width:180px">Search<input id="nseQ" value="${e(S.q)}" placeholder="Name, client code, scheme, id, folio — any field" onkeydown="if(event.key==='Enter')NseMf.filter('report')"></label>
+      <label class="nse-f">Status<select id="nseStatus"><option value="">All</option>${(d.statuses || []).map(x => `<option ${S.status === x ? 'selected' : ''}>${e(x)}</option>`).join('')}</select></label>
+      <label class="nse-f">Client<select id="nseMatch"><option value="">All</option><option value="matched" ${S.match === 'matched' ? 'selected' : ''}>Matched</option><option value="unmatched" ${S.match === 'unmatched' ? 'selected' : ''}>Not matched</option></select></label>
+      <label class="nse-f">From<input type="date" id="nseFrom" value="${e(S.from)}"></label>
+      <label class="nse-f">To<input type="date" id="nseTo" value="${e(S.to)}"></label>
+      <button class="btn" onclick="NseMf.filter('report')">Apply</button></div>
+    ${d.err ? `<p class="nse-bad">${e(d.err)}</p>` : ''}
+    <p class="nse-note">${nf(d.total)} row(s)${d.total > d.rows.length ? ', the newest ' + d.rows.length + ' shown' : ''}. Click a row for every field NSE sent.</p>
+    <div class="nse-scroll"><table><thead><tr><th>Date</th><th>Client</th><th>NSE client</th>${cols.map(c => `<th class="${c[2] === 'num' ? 'num' : ''}">${e(c[1])}</th>`).join('')}<th>Status</th></tr></thead><tbody>
+    ${d.rows.map(r => `<tr style="cursor:pointer" onclick="NseMf.openRow('${e(r._id)}')"><td>${e(dmy(r._date))}</td><td onclick="event.stopPropagation()">${clientCell({clientId: r.clientId, clientName: r.clientName, matchedOn: r.matchedOn, client_code: r._code})}</td>
+      <td>${e(r._code)}<div class="nse-note">${e(r._name || '')}</div></td>${cols.map(c => cell(r, c)).join('')}<td>${badge(r._status)}</td></tr>${S.open === r._id ? detail(r) : ''}`).join('')
+      || `<tr><td colspan="${cols.length + 4}" class="nse-note">No rows. Pull from NSE on the Overview tab with <b>Other reports</b> ticked.</td></tr>`}
     </tbody></table></div></div>`;
 }
 function nav(){
@@ -211,12 +253,14 @@ window.NseMf = {
     css();
     if(!S.ov && !S.err){ load(); return '<div class="nse"><div class="card">Loading NSE MF Invest…</div></div>'; }
     if(S.err) return `<div class="nse"><div class="card"><p class="nse-bad">${e(S.err)}</p><button class="btn" onclick="NseMf.reload()">Try again</button></div></div>`;
-    const body = S.tab === 'orders' ? orders() : S.tab === 'sips' ? sips() : S.tab === 'nav' ? nav() : S.tab === 'settings' ? settings() : overview();
+    const body = S.tab === 'orders' ? orders() : S.tab === 'sips' ? sips() : S.tab === 'reports' ? reports() : S.tab === 'nav' ? nav() : S.tab === 'settings' ? settings() : overview();
     return `<div class="nse">${tabs()}${body}</div>`;
   },
-  reload(){ S.ov = null; S.err = ''; S.orders = S.sips = S.nav = null; load(); },
-  tab(t){ S.tab = t; S.q = S.match = S.status = S.from = S.to = ''; if(t === 'orders') S.orders = null; if(t === 'sips') S.sips = null; if(t === 'nav') S.nav = null; rerender(); },
-  filter(kind){ S.q = val('nseQ').trim(); S.status = val('nseStatus'); S.match = val('nseMatch'); S.from = val('nseFrom'); S.to = val('nseTo'); S[kind] = null; rerender(); },
+  reload(){ S.ov = null; S.err = ''; S.orders = S.sips = S.nav = S.reports = S.repData = null; load(); },
+  tab(t){ S.tab = t; S.q = S.match = S.status = S.from = S.to = ''; if(t === 'orders') S.orders = null; if(t === 'sips') S.sips = null; if(t === 'nav') S.nav = null; if(t === 'reports'){ S.reports = S.repData = null; S.open = ''; } rerender(); },
+  report(k){ S.rep = k; S.q = S.match = S.status = S.from = S.to = S.open = ''; S.repData = null; rerender(); },
+  openRow(id){ S.open = S.open === id ? '' : id; rerender(); },
+  filter(kind){ S.q = val('nseQ').trim(); S.status = val('nseStatus'); S.match = val('nseMatch'); S.from = val('nseFrom'); S.to = val('nseTo'); if(kind === 'report') { S.repData = null; S.open = ''; } else S[kind] = null; rerender(); },
   navSearch(){ S.navQ = val('nseNavQ').trim(); S.nav = null; rerender(); },
   async save(){
     const body = {env: val('nseEnv'), loginId: val('nseLogin').trim(), memberCode: val('nseMember').trim(), enabled: chk('nseEnabled'), autoPull: chk('nseAuto'), syncToBoss: chk('nseSync')};
@@ -236,12 +280,12 @@ window.NseMf = {
     await load();
   },
   async pull(){
-    const what = [['nsePullOrders', 'orders'], ['nsePullSips', 'sips'], ['nsePullNav', 'nav']].filter(([id]) => chk(id)).map(([, w]) => w);
-    if(!what.length){ toast('Tick at least one of Orders, SIPs or NAV file.', true); return; }
+    const what = [['nsePullOrders', 'orders'], ['nsePullSips', 'sips'], ['nsePullReports', 'reports'], ['nsePullNav', 'nav']].filter(([id]) => chk(id)).map(([, w]) => w);
+    if(!what.length){ toast('Tick at least one of Orders, SIPs, Other reports or NAV file.', true); return; }
     const body = {from: val('nsePullFrom'), to: val('nsePullTo'), what};
     S.busy = true; rerender();
     const r = await call('POST', '/api/nse-mf/pull', body);
-    S.busy = false; S.orders = S.sips = S.nav = null;
+    S.busy = false; S.orders = S.sips = S.nav = S.reports = S.repData = null;
     toast(r.ok ? 'Pulled from NSE.' : (r.message || 'The pull failed.'), !r.ok);
     await load();
   },

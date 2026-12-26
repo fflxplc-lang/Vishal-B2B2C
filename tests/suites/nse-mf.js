@@ -54,6 +54,8 @@ const slash = d => d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4);
 const calls = [];
 let orderStatus2 = 'ALLOTMENT DONE';
 let xsipStatus = 'ACTIVE';
+let mandateStatus = 'PENDING';
+const normD = s => { const m = /^(\d{2})[\/-](\d{2})[\/-](\d{4})/.exec(String(s || '')); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };
 function order(id, date, code, amount, remark, extra){
   return Object.assign({member_id: CRED.memberCode, order_date: slash(date), request_date: slash(date), order_time: '10:15:00', order_id: id, client_code: code,
     first_applicant_name: 'ZZ ' + code, scheme_code: 'ZZMID-GR', scheme_name: 'ZZ MIDCAP FUND - REGULAR PLAN - GROWTH', isin: 'INF000ZZ0001',
@@ -101,6 +103,40 @@ function nseServer(){
           : [{status: xsipStatus, client_code: 'ZZOTHER2', client_name: 'ZZ MOBILE', xsip_registration_no: '202600000000002', xsip_registration_date: reg(D8), amc_name: 'ZZ MUTUAL FUND',
               rta_scheme_code: 'ZZFLX', scheme_name: 'ZZ FLEXI CAP FUND GROWTH', frequency_type: 'MONTHLY', start_date: reg(D8), end_date: '01 JAN 2036', installments_amount: '1500', primary_holder_mobile: '9000000777'}];
         return send(200, rows(list.filter(s => inRange(dmyToYmd((s.sip_reg_date || s.xsip_registration_date).replace(/ /g, '-').replace(/-([A-Z]{3})-/, (m, mo) => '-' + String(['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'].indexOf(mo) + 1).padStart(2, '0') + '-')), a, b))));
+      }
+      // The other reports: each its own window and date format, as NSE's API document gives them.
+      const OTHER = {MANDATE_STATUS: [31, 'ymd'], TRANSACTION_DETAIL_REPORT: [7], '2FA': [7], CLIENT_AUTHORIZATION: [7], ALLOTMENT_STATEMENT: [30],
+        REDEMPTION_STATEMENT: [30], STEPUP_REG_REPORT: [31], STP_REG_REPORT: [31], SWP_REG_REPORT: [31]};
+      if(OTHER[report]){
+        const [win, fmt] = OTHER[report];
+        const ok = fmt === 'ymd' ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{2}-\d{2}-\d{4}$/;
+        if(!ok.test(body.from_date || '') || !ok.test(body.to_date || '')) return send(200, {response_status: 'F', error_remark: 'Invalid date format'});
+        const a = fmt === 'ymd' ? body.from_date : dmyToYmd(body.from_date), b = fmt === 'ymd' ? body.to_date : dmyToYmd(body.to_date);
+        const span = (Date.parse(b) - Date.parse(a)) / DAY;
+        if(!(span >= 0 && span <= win)) return send(200, {response_status: 'F', error_remark: win + ' days gap between two dates'});
+        const dash = d => d.slice(8, 10) + '-' + d.slice(5, 7) + '-' + d.slice(0, 4);
+        const list = {
+          MANDATE_STATUS: [{mandateId: '2026000000001', clientCode: 'ZZUCC01', clientName: 'ZZ ONE', bankName: 'ZZ BANK', amount: '100000', registrationDate: slash(D3),
+            status: mandateStatus, umrnNo: 'ZZUMRN0000000001', mandateCollectionType: 'ENACH', startDate: slash(D3), endDate: '31/12/2050', remarks: ' ', approvedDate: ' '}],
+          TRANSACTION_DETAIL_REPORT: [{client_code: 'ZZUCC02', primary_holder_name: 'ZZ TWO', product_type: 'PUR', product_id: '900000000002', product_reg_date_time: slash(D8) + ' 10:15:00',
+            transaction_type: 'P', scheme_name_from: 'ZZ MIDCAP FUND', amount_units: '12000', payment_status: 'PAID', primary_holder_auth_status: 'AUTHENTICATED', order_status: 'ALLOTTED'}],
+          '2FA': [{product_type: 'PUR', product_id: '900000000002', product_reg_datetime: slash(D8) + ' 10:15:00', client_code: 'ZZUCC02', primary_holder_name: 'ZZ TWO',
+            primary_holder_authentication_status: 'PENDING', primary_holder_mobile: '9000000702'}],
+          CLIENT_AUTHORIZATION: [{client_code: 'ZZNEW01', primary_holder_name: 'ZZ NEW', auth_status: 'PENDING', auth_email_sent: 'Y', created_at: dash(D8) + ' 11:00:00',
+            first_holder_email: 'four@zz.test', primary_holder_kyc_status: 'KYC VALIDATED', bank1_name: 'ZZ BANK', bank1_status: 'APPROVED'}],
+          ALLOTMENT_STATEMENT: [{orderno: '900000000001', clientcode: 'ZZUCC01', clientname: 'ZZ ONE', reportdate: slash(D0), orderdate: slash(D0), schemename: 'ZZ MIDCAP FUND',
+            amount: '5000', allottednav: '123.4567', allottedqty: '40.4993', allotmentamt: '4999.75', foliono: 'ZZF1', validflag: 'Y', stampduty: '0.25'}],
+          REDEMPTION_STATEMENT: [{orderno: '900000000009', clientcode: 'ZZUCC01', clientname: 'ZZ ONE', reportdate: slash(D3), orderdate: slash(D3), scheme_name: 'ZZ MIDCAP FUND',
+            allottedqty: '10', allottednav: '120', allottedamt: '1200', foliono: 'ZZF1', validflag: 'Y'}],
+          STEPUP_REG_REPORT: [{status: 'ACTIVE', client_code: 'ZZUCC01', client_name: 'ZZ ONE', sip_xsip_regn_number: '202600000000001', sip_xsip_regn_date: dash(D3), sip_xsip_type: 'SIP',
+            scheme_name: 'ZZ MIDCAP FUND', stepup_amount: '500', stepup_frequency: 'YEARLY', stepup_start__effective_date: dash(D8)}],
+          STP_REG_REPORT: [{status: 'ACTIVE', client_code: 'ZZUCC02', stp_registration_no: '202600000000011', stp_registration_date: dash(D8), from_scheme_name: 'ZZ LIQUID FUND',
+            to_scheme_name: 'ZZ MIDCAP FUND', frequency_type: 'MONTHLY', transfer_amount: '2000', mobile_no: '-'}],
+          SWP_REG_REPORT: [{status: 'ACTIVE', client_code: 'ZZSWP01', swp_registration_no: '202600000000021', swp_registration_date: dash(D3), scheme_name: 'ZZ DEBT FUND',
+            frequency_type: 'MONTHLY', withdrawl_amount: '1000', mobile_no: '9000000703'}],
+        }[report];
+        const dateOf = r => normD(r.registrationDate || r.product_reg_date_time || r.product_reg_datetime || r.created_at || r.reportdate || r.sip_xsip_regn_date || r.stp_registration_date || r.swp_registration_date);
+        return send(200, rows(list.filter(r => inRange(dateOf(r), a, b))));
       }
       if(report === 'MASTER_DOWNLOAD'){
         if(body.file_type !== 'NAV') return send(200, {response_status: 'F', response_status_remarks: 'No Record Found!!'});
@@ -277,6 +313,39 @@ suite({}, async t => {
       return '2 schemes read, 1 line skipped; /api/market/nav answered from NSE: ₹' + m.results[0].nav;
     });
 
+    await t.step('the other reports: each in its own window and date format, kept once, matched to clients, changes noticed', async () => {
+      const n = calls.length;
+      const r = must(await A('POST', '/api/nse-mf/pull', {from: D0, to: ymd(Date.now()), what: ['reports']}), 'reports pull');
+      if(!r.ok) throw new Error('pull ' + JSON.stringify(r.pull.errors));
+      const c = calls.slice(n);
+      const per = {}; c.forEach(x => { per[x.report] = (per[x.report] || 0) + 1; });
+      const want = {MANDATE_STATUS: 1, TRANSACTION_DETAIL_REPORT: 2, '2FA': 2, CLIENT_AUTHORIZATION: 2, ALLOTMENT_STATEMENT: 1, REDEMPTION_STATEMENT: 1, STEPUP_REG_REPORT: 1, STP_REG_REPORT: 1, SWP_REG_REPORT: 1};
+      if(JSON.stringify(per) !== JSON.stringify(want)) throw new Error('calls ' + JSON.stringify(per));
+      if(c.some(x => /ORDER|SIP_REG|MASTER/.test(x.report))) throw new Error('asked for orders, SIPs or NAV too');
+      const list = must(await A('GET', '/api/nse-mf/reports'), 'report list');
+      if(list.reports.length !== 9 || list.reports.some(x => x.rows !== 1 || !x.at)) throw new Error('list ' + JSON.stringify(list.reports.map(x => [x.key, x.rows, x.at])));
+      const man = must(await A('GET', '/api/nse-mf/reports/MANDATE_STATUS'), 'mandates');
+      if(man.total !== 1 || man.rows[0].clientId !== 'ZZC1' || man.rows[0].matchedOn !== 'UCC' || man.rows[0].umrnNo !== 'ZZUMRN0000000001' || man.rows[0]._date !== D3 || man.rows[0]._status !== 'PENDING')
+        throw new Error('mandate ' + JSON.stringify(man.rows));
+      const auth = must(await A('GET', '/api/nse-mf/reports/CLIENT_AUTHORIZATION'), 'client authorisation');
+      if(auth.rows[0].clientId !== 'ZZC4' || auth.rows[0].matchedOn !== 'email') throw new Error('authorisation match ' + JSON.stringify(auth.rows[0]));
+      const swp = must(await A('GET', '/api/nse-mf/reports/SWP_REG_REPORT'), 'swp');
+      if(swp.rows[0].clientId !== 'ZZC3' || swp.rows[0].matchedOn !== 'mobile') throw new Error('swp match ' + JSON.stringify(swp.rows[0]));
+      const al = must(await A('GET', '/api/nse-mf/reports/ALLOTMENT_STATEMENT?match=unmatched'), 'allotment');
+      if(al.total !== 0) throw new Error('allotment unmatched ' + al.total);
+      if(must(await A('GET', '/api/nse-mf/reports/STP_REG_REPORT?q=liquid'), 'stp').total !== 1) throw new Error('search found nothing');
+      if((await A('GET', '/api/nse-mf/reports/NOT_A_REPORT')).status !== 404) throw new Error('an unknown report was answered');
+      // The mandate is approved on NSE; the next pull notices it and adds no second row.
+      mandateStatus = 'APPROVED';
+      const again = must(await A('POST', '/api/nse-mf/pull', {from: D0, to: ymd(Date.now()), what: ['reports']}), 'pull again');
+      if(again.pull.counts.MANDATE_STATUS.changed !== 1 || again.pull.counts.MANDATE_STATUS.new !== 0 || again.pull.counts.STP_REG_REPORT.same !== 1) throw new Error('counts ' + JSON.stringify(again.pull.counts));
+      const man2 = must(await A('GET', '/api/nse-mf/reports/MANDATE_STATUS?status=APPROVED'), 'mandates');
+      if(man2.total !== 1) throw new Error('mandate not approved');
+      if(!(await A('GET', '/api/nse-mf/reports')).json.reports.every(x => x.rows === 1)) throw new Error('rows doubled');
+      if((await req('GET', '/api/nse-mf/reports/MANDATE_STATUS')).status === 200) throw new Error('reachable without signing in');
+      return '9 reports, ' + c.length + ' calls (7-day reports twice); UCC, email and mobile matches; the approved mandate updated in place';
+    });
+
     await t.step('the NSE MF Invest screen lists the orders and links the matched client; no secret in the page', async () => {
       await t.home();
       await t.eval(() => navigate('nsemf'));
@@ -284,6 +353,16 @@ suite({}, async t => {
       await t.eval(() => NseMf.tab('orders'));
       await t.page.waitForFunction(() => /900000000001/.test(document.body.textContent) && /ZZ Client One/.test(document.body.textContent) && /Completed/.test(document.body.textContent), null, {timeout: 15000})
         .catch(() => { throw new Error('the orders tab does not list the orders with their clients and BOSS transactions'); });
+      await t.eval(() => NseMf.tab('reports'));
+      await t.page.waitForFunction(() => /ZZUMRN0000000001/.test(document.body.textContent) && /NSE Mandate Report/.test(document.body.textContent) && /APPROVED/.test(document.body.textContent), null, {timeout: 15000})
+        .catch(() => { throw new Error('the reports tab does not show the mandate'); });
+      await t.eval(() => NseMf.report('ALLOTMENT_STATEMENT'));
+      await t.page.waitForFunction(() => /4,999\.75/.test(document.body.textContent) && /ZZ Client One/.test(document.body.textContent), null, {timeout: 15000})
+        .catch(() => { throw new Error('the allotment statement is not shown'); });
+      await t.eval(() => NseMf.openRow('900000000001'));
+      await t.page.waitForFunction(() => /stampduty/.test(document.body.textContent), null, {timeout: 15000}).catch(() => { throw new Error('a row does not open to all its fields'); });
+      await t.eval(() => NseMf.tab('orders'));
+      await t.page.waitForFunction(() => /900000000001/.test(document.body.textContent), null, {timeout: 15000});
       await t.eval(() => NseMf.openTxn('TXN-ZZA'));
       await t.page.waitForFunction(() => /TXN-ZZA/.test(document.body.textContent) && /900000000001/.test(document.body.textContent), null, {timeout: 15000})
         .catch(() => { throw new Error('the In BOSS link does not open the transaction'); });
@@ -292,7 +371,7 @@ suite({}, async t => {
       await t.page.waitForFunction(() => /API Member License Key/.test(document.body.textContent), null, {timeout: 15000});
       const html = await t.eval(() => document.documentElement.outerHTML);
       if(html.includes(CRED.apiSecret) || html.includes(CRED.licenseKey)) throw new Error('a secret is in the page');
-      return 'orders listed with client and BOSS transaction; the link opens the Transaction Tracker card; no secret in the page';
+      return 'orders listed with client and BOSS transaction; reports tab shows mandates and the allotment statement; the link opens the Transaction Tracker card; no secret in the page';
     });
   } finally {
     srv.close();
