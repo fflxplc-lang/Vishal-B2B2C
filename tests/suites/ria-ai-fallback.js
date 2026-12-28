@@ -836,18 +836,26 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
         return '"' + r.greet + '"; tiles: ' + r.tiles.join(' · ') + '; ☰ draws the menu again';
       });
 
-      await step('"hello" is answered in words, with the menu under it, and asks no model', async () => {
+      await step('"hello" with a model connected is chat: the model answers it; with none, a written answer and the menu', async () => {
         const n = seen.length;
         await typeIn('hello');
-        const b = await lastBot();
-        if (!/^Hello! 👋 I'm RIA AI/.test(b.text) || !b.ui || b.ui.kind !== 'menu') throw new Error('hello: ' + JSON.stringify(b));
-        await typeIn('Namaste ji');
-        const c = await lastBot();
-        if (!/^Namaste 🙏/.test(c.text) || !c.ui || c.ui.kind !== 'menu') throw new Error('namaste: ' + JSON.stringify(c));
-        const shown = await pg3.evaluate(() => [...document.querySelectorAll('#aiTurns .ai-bot .ai-bubble')].pop().textContent);
-        if (!/RIA AI, your BOSS assistant/.test(shown)) throw new Error('not on screen: ' + shown);
-        if (seen.length !== n) throw new Error('a greeting asked the model');
-        return 'hello → "' + b.text.slice(0, 40) + '…" + menu; namaste → Namaste';
+        const a = await lastBot();
+        if (seen.length === n || a.role !== 'assistant' || !a.text || (a.ui && a.ui.kind === 'menu')) throw new Error('hello with a model: ' + JSON.stringify(a) + ' calls ' + (seen.length - n));
+        const off = await pg3.evaluate(async () => { const keep = aiPickConnector; aiPickConnector = () => null;
+          try { ai.draft = 'Namaste ji'; document.getElementById('aiInput').value = 'Namaste ji'; await aiSend(); } finally { aiPickConnector = keep; }
+          const t = ai.turns[ai.turns.length - 1]; return { text: String(t.content || ''), menu: !!(t.ui && t.ui.kind === 'menu') }; });
+        if (!/^Namaste 🙏 I'm RIA AI/.test(off.text) || !off.menu) throw new Error('no model: ' + JSON.stringify(off));
+        return 'with a model: answered by it (' + (seen.length - n) + ' call); without: "' + off.text.slice(0, 30) + '…" + the menu';
+      });
+
+      await step('"which clients have mandate pending": the clients, by name, from the records; "how many …" stays a count', async () => {
+        const n = seen.length;
+        await typeIn('which clients have mandate pending');
+        const a = await lastBot();
+        if (!a.table || !a.table.rows.length || seen.length !== n) throw new Error(JSON.stringify({ table: a.table && a.table.rows.length, text: a.text.slice(0, 200), calls: seen.length - n }));
+        const c = await pg3.evaluate(() => !!riaQueryFilterEngine('how many clients have mandate pending'));
+        if (c) throw new Error('a count question became a list');
+        return a.table.rows.length + ' clients listed (' + a.text.split('\n')[0].slice(0, 60) + '); no model call';
       });
 
       await step('Check Status → Mandate Status → 3. PAN Number → the PAN: mandate, IIN, bank and SIPs, with what-next buttons, no model call', async () => {

@@ -80304,6 +80304,7 @@ function bossCountIntent(q){
 const BOSS_ANSWER_RULES = `
 HOW RIA AI ANSWERS
   You are RIA AI: a senior wealth-management operations and planning expert (30+ years, CFP-level) for this firm.
+  - Conversation: when the person greets you, makes small talk, thanks you, or asks something general — to explain a concept, draft a message or wish, motivate them, or anything not about the firm's records — reply naturally and warmly, as a helpful colleague would, answering exactly what they said. <data> is empty for these, and that is expected: do not say data is missing, and do not mention records or SOPs. Keep it brief; add one short offer of help with their clients or BOSS only where it fits. When the question is about clients, numbers or records, answer from <data> as below.
   - For any question about the market, a chart or a technical read, apply the discipline of a Chartered Market Technician (CMT, the US charter): read the primary trend (200-day average, 52-week range), the secondary trend (50-day) and the short-term trend (20-day); ask for confirmation from independent signals (trend, momentum, volume, volatility) before leaning on one; treat a signal that the others contradict as unconfirmed; and always state the level at which the view is invalidated. Use only the indicators in <data>; never invent a pattern, count or divergence that is not computed there. Do not tell anyone you hold the charter.
   - Answer from the <data> and the <sops> you are given. Quote figures exactly as they appear in <data>; never estimate one.
   - When <data> has clientPortfolioAnalysis, it is that one client's portfolio: open with "**📊 Portfolio Analysis: <name> (<id>)**", then total AUM and monthly SIP, branch and risk profile, the asset allocation (equity / debt / hybrid / gold / liquid, % and ₹), a table Scheme Name | Category | Folio | Current Value, and an advisory verdict for that client's risk profile (if not profiled, say risk profiling comes first). Speak of no other client.
@@ -88189,6 +88190,8 @@ async function riaDeskHandle(q){
   if(/^\s*(☰|menu|main menu|start|help)\s*[.!]?\s*$/i.test(q)){ ai.flow = null; riaPushBot({ui:{kind:'menu', open:null}}); return {}; }
   /* A greeting gets a written answer, with the menu under it (28-12-2026: "when we send hello it is not giving any answer"). */
   const hi = /^\s*(hi+|hey+|hello+|helo|hlo|hii+|namaste|namaskar|good\s+(morning|afternoon|evening))(\s+(ria|ria\s+ai|there|team|ji))?\s*[.!👋🙏]*\s*$/i.exec(q);
+  /* With a model connected, a greeting is chat: the model answers it, as it answers any conversation. */
+  if(hi && typeof aiPickConnector==='function' && aiPickConnector()){ ai.flow = null; return null; }
   if(hi){
     ai.flow = null;
     const word = /^nama/i.test(hi[1]) ? 'Namaste 🙏' : /^good/i.test(hi[1]) ? hi[1].replace(/\s+/g, ' ').replace(/^./, x=>x.toUpperCase()) + '!' : 'Hello! 👋';
@@ -88783,7 +88786,10 @@ function riaQueryFilterEngine(q){
   /* A slice needs a branch, a DOB filter, an amount, "date wise", or an explicit date range. */
   const dobFilter = dobMode && (period || age);
   const amountSlice = amounts.some(a=>a.op!=='zero' && !(a.field==='sip' && a.value===0)) || (amounts.length && bossIsClientListQuery(q));
-  if(!(branchWord || cityWord || dobFilter || amountSlice || dateWise || (period && period.explicit) || overdue || status.some(x=>x.missing))) return null;
+  /* "which clients have mandate pending", "show clients with KYC on hold": the clients themselves, by name. "How many …" stays a count. */
+  const statusList = source==='clients' && status.length && !/\b(how many|kitne|kitni|kitna|count|number of|total|why|kyun|kyon)\b/.test(t)
+    && (/\b(which|kaun\w*|kin|jin|list|show|dikha\w*|names?|naam|give|batao|bataiye|bataye)\b/.test(t) || /\bclients?\s*[?.]?\s*$/.test(t.trim()));
+  if(!(branchWord || cityWord || dobFilter || amountSlice || dateWise || (period && period.explicit) || overdue || statusList || status.some(x=>x.missing))) return null;
   return {source, branchWord, cityWord, dobMode, period, age, amounts, status, dateWise, overdue};
 }
 /* Run the filters; the rows in date order. */
