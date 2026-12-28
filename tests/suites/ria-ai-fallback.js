@@ -836,6 +836,20 @@ const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); retur
         return '"' + r.greet + '"; tiles: ' + r.tiles.join(' · ') + '; ☰ draws the menu again';
       });
 
+      await step('"hello" is answered in words, with the menu under it, and asks no model', async () => {
+        const n = seen.length;
+        await typeIn('hello');
+        const b = await lastBot();
+        if (!/^Hello! 👋 I'm RIA AI/.test(b.text) || !b.ui || b.ui.kind !== 'menu') throw new Error('hello: ' + JSON.stringify(b));
+        await typeIn('Namaste ji');
+        const c = await lastBot();
+        if (!/^Namaste 🙏/.test(c.text) || !c.ui || c.ui.kind !== 'menu') throw new Error('namaste: ' + JSON.stringify(c));
+        const shown = await pg3.evaluate(() => [...document.querySelectorAll('#aiTurns .ai-bot .ai-bubble')].pop().textContent);
+        if (!/RIA AI, your BOSS assistant/.test(shown)) throw new Error('not on screen: ' + shown);
+        if (seen.length !== n) throw new Error('a greeting asked the model');
+        return 'hello → "' + b.text.slice(0, 40) + '…" + menu; namaste → Namaste';
+      });
+
       await step('Check Status → Mandate Status → 3. PAN Number → the PAN: mandate, IIN, bank and SIPs, with what-next buttons, no model call', async () => {
         const n = seen.length;
         await click('#aiTurns .ria-tile', 'Check Status');

@@ -88186,7 +88186,16 @@ function bossBranchPortfolio(br){
     topClients: rows.slice(0, 10).map(r=>({id: r.c.id, name: clientDisplayName(r.c), aum: Math.round(r.aum)}))};
 }
 async function riaDeskHandle(q){
-  if(/^\s*(☰|menu|main menu|start|help|hi|hello|namaste)\s*[.!]?\s*$/i.test(q)){ ai.flow = null; riaPushBot({ui:{kind:'menu', open:null}}); return {}; }
+  if(/^\s*(☰|menu|main menu|start|help)\s*[.!]?\s*$/i.test(q)){ ai.flow = null; riaPushBot({ui:{kind:'menu', open:null}}); return {}; }
+  /* A greeting gets a written answer, with the menu under it (28-12-2026: "when we send hello it is not giving any answer"). */
+  const hi = /^\s*(hi+|hey+|hello+|helo|hlo|hii+|namaste|namaskar|good\s+(morning|afternoon|evening))(\s+(ria|ria\s+ai|there|team|ji))?\s*[.!👋🙏]*\s*$/i.exec(q);
+  if(hi){
+    ai.flow = null;
+    const word = /^nama/i.test(hi[1]) ? 'Namaste 🙏' : /^good/i.test(hi[1]) ? hi[1].replace(/\s+/g, ' ').replace(/^./, x=>x.toUpperCase()) + '!' : 'Hello! 👋';
+    riaPushBot({content: word + ' I\'m RIA AI, your BOSS assistant. Ask me anything — a client\'s KYC, mandate, SIPs or portfolio, transactions, reports, or the markets — in English or Hinglish. Or pick a category below.',
+      ui:{kind:'menu', open:null}});
+    return {};
+  }
   /* "Add new client: Name: …, Mobile: …, PAN: …": a draft, read on this page only. */
   const onboard = riaDetectClientOnboarding(q);
   if(onboard){
