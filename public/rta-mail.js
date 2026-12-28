@@ -203,8 +203,9 @@ function rtamCardHtml(){
     <div class="section-title" style="margin:14px 0 4px">Files from the mailbox</div>
     ${items.length ? `<table class="table"><thead><tr><th>Received</th><th>Mail</th><th>File</th><th>Status</th><th>What happened</th><th></th></tr></thead><tbody>
       ${items.map(it=>`<tr><td>${when(it.receivedAt)}</td><td>${esc(it.subject || '')}<div class="small-note" style="margin:0">${esc(it.from || '')}</div></td>
-        <td>${esc(it.name || '—')}</td><td>${label[it.status] || esc(it.status)}</td><td class="small-note" style="margin:0">${esc(it.summary || '')}</td>
-        <td>${it.status === 'failed' ? `<button class="btn sm ghost" onclick="rtamRetry('${esc(it.id)}')">Try again</button>` : ''}</td></tr>`).join('')}</tbody></table>`
+        <td>${esc(it.name || '—')}${it.via === 'link' ? '<div class="small-note" style="margin:0">from the mail\'s download link</div>' : ''}</td><td>${label[it.status] || esc(it.status)}</td><td class="small-note" style="margin:0">${esc(it.summary || '')}</td>
+        <td>${it.status === 'failed' ? `<button class="btn sm ghost" onclick="rtamRetry('${esc(it.id)}')">Try again</button>`
+          : it.status === 'nofile' && Date.now() - Date.parse(it.receivedAt) < 8 * 864e5 ? `<button class="btn sm ghost" onclick="rtamRetry('${esc(it.id)}')">Try the link again</button>` : ''}</td></tr>`).join('')}</tbody></table>`
       : '<div class="small-note">No registrar mail read yet.</div>'}` : ''}
   </div>`;
 }

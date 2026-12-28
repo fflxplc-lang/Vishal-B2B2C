@@ -81,6 +81,7 @@ worker(){
         CRM_MARKET_CACHE_SECONDS=0 \
         CRM_MS_LOGIN_URL="http://127.0.0.1:$(($PORT + 323))" \
         CRM_MS_GRAPH_URL="http://127.0.0.1:$(($PORT + 323))/v1.0" \
+        CRM_RTA_LINK_HOSTS=127.0.0.1 \
         RIA_ENGINE_PORT=$(($PORT + 400)) RIA_ENGINE_TOKEN= \
         exec node server.js ) > "$D/server.log" 2>&1 &
     SRV=$!

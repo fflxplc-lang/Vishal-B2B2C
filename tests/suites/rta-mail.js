@@ -16,6 +16,9 @@
         review; the AUM lands under Mutual Funds · CAMS and · KFintech; a zipped attachment is opened
      5. a file handed to one page is not handed to another meanwhile; once imported it is done
      6. the card on Multi-Asset › Upload lists the files and the new clients, and marks them reviewed
+     7. a large report sent as a download link (CAMS WBR9: "DownloadURL …mailback_result/….zip") is fetched
+        from the registrar's host, through its redirect, and imported; a link to any other host is not
+        followed; an expired link is noted, and fetched once it works again (Try the link again)
    A mock Microsoft sign-in and Graph mailbox on PORT+323. */
 const http = require('http');
 const {suite, PORT} = require('../lib/harness');
@@ -61,8 +64,25 @@ const MAILS = [
     att: [{id: 'A4', name: 'WBR_AUM_ZZ copy.csv', data: CAMS_AUM}]},
   {id: 'M5', internetMessageId: '<m5@zz.test>', subject: 'Your report is ready to download', from: from('mailback@kfintech.com'), receivedDateTime: ago(2), hasAttachments: false, att: []},
 ];
+/* CAMS's mailback download host, stood in on the same port */
+const WBR9 = Buffer.from(csv([
+  ['foliochk', 'inv_name', 'address1', 'city', 'pincode', 'pan_no', 'email', 'mobile_no', 'amc_code', 'product', 'sch_name'],
+  ['7100004/44', 'ZZ NEHA RTAMAIL', '4 Test Road', 'Varanasi', '221001', 'DDZPZ4444D', 'neha.rtamail@zz.test', '9000000104', 'H', 'H02', 'Zeta Flexi Cap Fund - Regular Growth'],
+]));
+const DL = {expired: true, hits: []};
 const calls = [];
 const ms = http.createServer((req, res) => {
+  if(req.url.startsWith('/mailback_result/')){
+    DL.hits.push(req.url);
+    if(req.url === '/mailback_result/ZZWBR9R9.zip'){ res.statusCode = 302; res.setHeader('Location', '/mailback_result/files/ZZWBR9R9.zip'); return res.end(); }
+    if(req.url === '/mailback_result/files/ZZWBR9R9.zip'){ res.setHeader('Content-Type', 'application/zip'); return res.end(zip('WBR9_ZZ.csv', WBR9)); }
+    if(req.url === '/mailback_result/ZZOLDR9.zip'){
+      if(DL.expired){ res.setHeader('Content-Type', 'text/html'); return res.end('<!DOCTYPE html><html><body>This link has expired</body></html>'); }
+      res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="ZZOLD_WBR9.zip"');
+      return res.end(zip('WBR9_old_ZZ.csv', Buffer.from(WBR9.toString().replace(/7100004\/44/, '7100005/55').replace(/NEHA/, 'NEEL').replace(/DDZPZ4444D/, 'EEZPZ5555E').replace(/neha/, 'neel').replace(/9000000104/, '9000000105'))));
+    }
+    res.statusCode = 404; return res.end('no');
+  }
   const chunks = []; req.on('data', (d) => chunks.push(d));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
@@ -86,6 +106,10 @@ const ms = http.createServer((req, res) => {
       const list = MAILS.filter((x) => !since || x.receivedDateTime >= since[1]).sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime))
         .map((x) => { const y = Object.assign({}, x); delete y.att; return y; });
       return json(200, {value: list});
+    }
+    if((m = /^\/messages\/([^/]+)$/.exec(rest))){
+      const mail = MAILS.find((x) => x.id === m[1]); if(!mail) return json(404, {});
+      return json(200, {id: mail.id, body: {contentType: 'html', content: mail.body || '<p>Your report is ready.</p>'}});
     }
     if((m = /^\/messages\/([^/]+)\/attachments$/.exec(rest))){
       const mail = MAILS.find((x) => x.id === m[1]); if(!mail) return json(404, {});
@@ -232,6 +256,40 @@ suite(async t => {
       await t.eval(() => rtamReviewed('*'));
       const left = await t.eval(() => rtamReviewList().length);
       if(left) throw new Error(left + ' still to review');
+    });
+
+    await t.step('7. a report sent as a download link is fetched from the registrar and imported; other links are not followed', async () => {
+      const dl = 'http://127.0.0.1:' + MS_PORT + '/mailback_result/';
+      const table = (href) => `<table><tr><td>Email</td><td>zz.firm@zz.test</td></tr><tr><td>DownloadURL</td><td><a href="${href}">${href}</a></td></tr>
+        <tr><td>File Type</td><td>DBF</td></tr></table><p>Use <a href="https://www.7-zip.org/">7-zip</a>. <a href="http://evil.zz.test/mailback_result/x.zip">x</a></p>`;
+      MAILS.push({id: 'M6', internetMessageId: '<m6@zz.test>', subject: 'WBR9. Investor Static details feed - CRMS Format, Request Id:ZZ227R9', from: from('donotreply@camsonline.com'),
+        receivedDateTime: ago(1), hasAttachments: false, att: [], body: table(dl + 'ZZWBR9R9.zip')});
+      MAILS.push({id: 'M7', internetMessageId: '<m7@zz.test>', subject: 'Fwd: WBR9. Investor Static details feed - CRMS Format, Request Id:ZZ188R9', from: from('zz.firm@gmail.zz.test'),
+        receivedDateTime: ago(0.5), hasAttachments: false, att: [], body: table(dl + 'ZZOLDR9.zip')});
+      const r = await req('POST', '/api/rta-mail/check', {cookie: admin});
+      const k = r.json.check, items = r.json.items;
+      const bad = [];
+      if(!k.ok || k.mails !== 2 || k.files !== 1) bad.push('check ' + JSON.stringify(k));
+      const got = items.find((x) => /ZZ227R9/.test(x.subject));
+      if(!got || got.name !== 'ZZWBR9R9.zip' || got.status !== 'waiting' || got.via !== 'link') bad.push('linked file ' + JSON.stringify(got));
+      const old = items.find((x) => /ZZ188R9/.test(x.subject));
+      if(!old || old.status !== 'nofile' || !/expired/.test(old.summary)) bad.push('expired link ' + JSON.stringify(old));
+      if(!DL.hits.includes('/mailback_result/files/ZZWBR9R9.zip')) bad.push('the redirect was not followed: ' + DL.hits.join(' '));
+      if(bad.length) throw new Error(bad.join('; '));
+      /* the link works again: Try the link again takes it */
+      DL.expired = false;
+      const again = await req('POST', '/api/rta-mail/retry/' + encodeURIComponent(old.id), {cookie: admin});
+      const now = again.json && again.json.items.filter((x) => /ZZ188R9/.test(x.subject));
+      if(!now || now.length !== 1 || now[0].name !== 'ZZOLD_WBR9.zip' || now[0].status !== 'waiting') throw new Error('retry ' + JSON.stringify(now));
+      /* both imported as CAMS folio masters: new investors, flagged for review */
+      const run = await t.eval(async () => { const r = await rtamRun('test'); return r && {items: r.items}; });
+      if(!run || run.items !== 2) throw new Error('run ' + JSON.stringify(run));
+      const g = await req('GET', '/api/rta-mail', {cookie: admin});
+      const done = g.json.items.filter((x) => x.via === 'link');
+      if(done.length !== 2 || done.some((x) => x.status !== 'done')) throw new Error('import ' + JSON.stringify(done));
+      const added = await t.eval(() => DB.clients.filter((c) => !c.deletedAt && /^(DDZPZ4444D|EEZPZ5555E)$/.test(c.pan || ''))
+        .map((c) => c.cmsName + '|' + (c.mobile || '') + '|' + !!c.registrarReview).sort());
+      if(added.join(';') !== 'ZZ NEEL RTAMAIL|9000000105|true;ZZ NEHA RTAMAIL|9000000104|true') throw new Error('clients ' + JSON.stringify(added));
     });
   } finally {
     await new Promise((r) => ms.close(r));

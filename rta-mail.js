@@ -36,6 +36,32 @@ const DEFAULT_WORDS = ['CAMS', 'KFintech', 'KFin', 'Karvy', 'WBR', 'MFSD', 'mail
 const LEASE_MS = Number(process.env.CRM_RTA_LEASE_MS) || 15 * 60 * 1000;
 const MAX_ITEMS = 1000;
 const MAX_FILE = 60 * 1024 * 1024;
+/* A large report comes as a download link in the mail (CAMS: "DownloadURL https://mailback18.camsonline.com/
+   mailback_result/….zip"). BOSS follows such a link only to the registrars' own hosts, and only over https.
+   CRM_RTA_LINK_HOSTS adds hosts (comma separated; the tests' stand-in, over http). */
+const LINK_DAYS = 8;                       // CAMS keeps the file 7 days
+const linkHostOk = (u) => {
+  const h = u.hostname.toLowerCase();
+  const extra = String(process.env.CRM_RTA_LINK_HOSTS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (extra.includes(h) || extra.includes(u.host.toLowerCase())) return u.protocol === 'https:' || u.protocol === 'http:';
+  return u.protocol === 'https:' && DEFAULT_SENDERS.some((d) => h === d || h.endsWith('.' + d));
+};
+/* The links of a mail's body that lead to a registrar's file. Outlook's Safe Links wrap a link: unwrapped. */
+function fileLinks(html) {
+  const text = String(html || '').replace(/&amp;/gi, '&').replace(/&#x2F;/gi, '/').replace(/&#47;/g, '/');
+  const out = [];
+  (text.match(/https?:\/\/[^\s"'<>()]+/gi) || []).forEach((raw) => {
+    let u;
+    try { u = new URL(raw.replace(/[.,;]+$/, '')); } catch (e) { return; }
+    if (/(^|\.)safelinks\.protection\.outlook\.com$/i.test(u.hostname) && u.searchParams.get('url')) {
+      try { u = new URL(u.searchParams.get('url')); } catch (e) { return; }
+    }
+    if (!linkHostOk(u)) return;
+    if (!FILE_RE.test(u.pathname) && !/mailback|download/i.test(u.pathname)) return;   // not a report: an unsubscribe or a home page
+    if (!out.includes(u.href)) out.push(u.href);
+  });
+  return out.slice(0, 5);
+}
 
 function install(o) {
   const { app, checkApiKey, signedInUser, access, microsoft } = o;
@@ -102,14 +128,14 @@ function install(o) {
       if (opts.body !== undefined) headers['Content-Length'] = Buffer.byteLength(opts.body);
       const req = lib.request(u, { method: opts.method || 'GET', headers, timeout: opts.timeout || 60000 }, (res) => {
         const chunks = []; let size = 0;
-        res.on('data', (d) => { size += d.length; if (size > MAX_FILE) { req.destroy(new Error('the attachment is larger than ' + (MAX_FILE >> 20) + ' MB')); return; } chunks.push(d); });
+        res.on('data', (d) => { size += d.length; if (size > MAX_FILE) { req.destroy(new Error('the file is larger than ' + (MAX_FILE >> 20) + ' MB')); return; } chunks.push(d); });
         res.on('end', () => {
           const buf = Buffer.concat(chunks); let json = null;
           if (!opts.binary) { try { json = JSON.parse(buf.toString('utf8')); } catch (e) { /* not json */ } }
           resolve({ status: res.statusCode, json, buf, headers: res.headers });
         });
       });
-      req.on('timeout', () => req.destroy(new Error('Microsoft did not answer in time')));
+      req.on('timeout', () => req.destroy(new Error((opts.who || 'Microsoft') + ' did not answer in time')));
       req.on('error', reject);
       if (opts.body !== undefined) req.write(opts.body);
       req.end();
@@ -149,8 +175,60 @@ function install(o) {
     if (from.some((a) => c.senders.some((s) => { s = String(s).toLowerCase().replace(/^@/, ''); return s && (a === s || dom(a) === s || dom(a).endsWith('.' + s)); }))) return true;
     /* forwarded on by Gmail: the sender may be the firm's own Gmail address — the subject says whose report it is */
     const subj = String(m.subject || '');
-    return c.words.some((w) => w && new RegExp('\\b' + String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(subj));
+    /* a report number may follow the word: WBR9, MFSD201 */
+    return c.words.some((w) => w && new RegExp('\\b' + String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\d*\\b', 'i').test(subj));
   }
+
+  /* ---- a report sent as a download link ---- */
+  async function download(href) {
+    let u = new URL(href);
+    for (let hop = 0; hop < 4; hop++) {
+      if (!linkHostOk(u)) return { why: 'the link leads away from the registrar (' + u.hostname + ')' };
+      const r = await call(u.href, { binary: true, timeout: 120000, who: u.hostname, headers: { 'User-Agent': 'BOSS registrar mail', Accept: '*/*' } });
+      if ([301, 302, 303, 307, 308].includes(r.status) && r.headers.location) { u = new URL(r.headers.location, u); continue; }
+      if (r.status === 404 || r.status === 410) return { why: 'the registrar no longer has the file (' + r.status + ') — the link has expired: ask for the report again' };
+      if (r.status !== 200) return { why: u.hostname + ' answered ' + r.status };
+      const cd = String(r.headers['content-disposition'] || '');
+      const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+      const name = decodeURIComponent((m ? m[1] : u.pathname.split('/').pop()) || '').replace(/[\\/]/g, '_').slice(0, 200);
+      const head = r.buf.slice(0, 200).toString('latin1').trim();
+      if (/^<(!doctype|html|\?xml|head|body)/i.test(head) || /text\/html/i.test(String(r.headers['content-type'] || '')))
+        return { why: 'the link gave a web page, not the file — it may have expired: ask for the report again' };
+      if (!r.buf.length) return { why: 'the link gave an empty file' };
+      if (!FILE_RE.test(name)) return { why: 'the link gave ' + (name || 'a file') + ', which is not a report file' };
+      return { name, buf: r.buf };
+    }
+    return { why: 'the link redirected too many times' };
+  }
+  /* A file taken in: kept for the import, or a duplicate of one taken before. */
+  function takeFile(name, buf, base, out, extra) {
+    const sha = crypto.createHash('sha256').update(buf).digest('hex');
+    const dup = st.items.find((x) => x.sha256 === sha && x.status !== 'failed');
+    const id = 'RTM-' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex');
+    const it = Object.assign({ id, name: String(name).replace(/[\\/]/g, '_').slice(0, 200), size: buf.length, sha256: sha }, base, extra || {});
+    if (dup) { it.status = 'duplicate'; it.summary = 'the same file as ' + dup.name + ' (' + String(dup.receivedAt || '').slice(0, 10) + ') — not imported again'; out.duplicates++; }
+    else { fs.writeFileSync(path.join(FILES, id), buf); it.status = 'waiting'; out.files++; }
+    st.items.push(it);
+    return it;
+  }
+  /* The mail's body is read for links to the registrar's file; each is downloaded. Gives how many were taken,
+     or why none was. */
+  async function fromLinks(k, mailId, base, out) {
+    const r = await g(k, GRAPH + '/users/' + encodeURIComponent(k.mailbox) + '/messages/' + encodeURIComponent(mailId) + '?$select=body');
+    if (r.status !== 200 || !r.json) return { took: 0, why: why(r, 'Reading the mail') };
+    const links = fileLinks(r.json.body && r.json.body.content);
+    if (!links.length) return { took: 0, why: 'no CAMS or KFintech file attached, and no download link to one in the mail' };
+    if (Date.now() - Date.parse(base.receivedAt) > LINK_DAYS * 864e5) return { took: 0, why: 'the mail has a download link, but it is older than ' + LINK_DAYS + ' days, so the file has expired: ask for the report again' };
+    let took = 0; const whys = [];
+    for (const href of links) {
+      let d;
+      try { d = await download(href); } catch (e) { d = { why: (e && e.message) || String(e) }; }
+      if (d.buf) { takeFile(d.name, d.buf, base, out, { via: 'link' }); took++; }
+      else whys.push(d.why);
+    }
+    return { took, why: took ? '' : 'the download link did not give the file: ' + whys.join('; ') };
+  }
+  const NOFILE_TAIL = ' — download it and drop it under Multi-Asset › CAMS & KFintech files';
 
   /* ---- one check of the mailbox ---- */
   let checking = null;
@@ -187,21 +265,24 @@ function install(o) {
               if (!FILE_RE.test(String(a.name || ''))) continue;
               const bin = await g(k, GRAPH + '/users/' + encodeURIComponent(k.mailbox) + '/messages/' + encodeURIComponent(m.id) + '/attachments/' + encodeURIComponent(a.id) + '/$value', true);
               if (bin.status !== 200) { out.why = why(bin, 'Downloading ' + a.name); return out; }
-              const sha = crypto.createHash('sha256').update(bin.buf).digest('hex');
-              const dup = st.items.find((x) => x.sha256 === sha && x.status !== 'failed');
-              const id = 'RTM-' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex');
-              const it = Object.assign({ id, name: String(a.name).replace(/[\\/]/g, '_').slice(0, 200), size: bin.buf.length, sha256: sha }, base);
-              if (dup) { it.status = 'duplicate'; it.summary = 'the same file as ' + dup.name + ' (' + String(dup.receivedAt || '').slice(0, 10) + ') — not imported again'; out.duplicates++; }
-              else { fs.writeFileSync(path.join(FILES, id), bin.buf); it.status = 'waiting'; out.files++; }
-              st.items.push(it); took++;
+              takeFile(a.name, bin.buf, base, out); took++;
             }
           }
           if (!took) {
-            /* a registrar mail with nothing to read: most often a large report sent as a download link */
-            st.items.push(Object.assign({ id: 'RTM-' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex'), name: '', size: 0, sha256: '',
-              status: 'nofile', summary: 'no CAMS or KFintech file attached — a large report may come as a download link: download it and drop it under Multi-Asset › CAMS & KFintech files' }, base));
+            /* nothing attached: a large report comes as a download link in the mail */
+            const l = await fromLinks(k, m.id, base, out);
+            if (!l.took) st.items.push(Object.assign({ id: 'RTM-' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex'), name: '', size: 0, sha256: '',
+              status: 'nofile', linkTried: true, summary: l.why + NOFILE_TAIL }, base));
           }
           st.seen[key] = base.receivedAt;
+        }
+        /* mails noted earlier with no file, before BOSS followed links (or with a link that failed): their link once more */
+        for (const it of st.items.filter((x) => x.status === 'nofile' && x.mailId && !x.linkTried && Date.now() - Date.parse(x.receivedAt) <= LINK_DAYS * 864e5)) {
+          it.linkTried = true;
+          const base = { mailId: it.mailId, messageId: it.messageId, subject: it.subject, from: it.from, receivedAt: it.receivedAt, addedAt: new Date().toISOString() };
+          const l = await fromLinks(k, it.mailId, base, out);
+          if (l.took) st.items.splice(st.items.indexOf(it), 1);
+          else it.summary = l.why + NOFILE_TAIL;
         }
         out.ok = true;
         return out;
@@ -324,6 +405,11 @@ function install(o) {
   app.post('/api/rta-mail/retry/:id', checkApiKey, (req, res) => {
     if (!admin(req, res)) return;
     const it = st.items.find((x) => x.id === req.params.id);
+    if (it && it.status === 'nofile' && it.mailId) {            // its download link once more, at the next check
+      it.linkTried = false; persist();
+      lastRun = Date.now();
+      return check('asked').then((r) => res.json(Object.assign(stateOut(), { check: r })));
+    }
     if (!it || !['failed', 'claimed'].includes(it.status)) return res.status(400).json({ ok: false, message: 'Only a file that failed can be tried again.' });
     if (!fs.existsSync(path.join(FILES, it.id))) return res.status(400).json({ ok: false, message: 'The file is no longer kept: forward the mail again.' });
     it.status = 'waiting'; delete it.claimedBy; delete it.claimedAt; delete it.claimTab;
@@ -346,4 +432,4 @@ function install(o) {
   return { check, state: () => st };
 }
 
-module.exports = { install, DEFAULT_SENDERS, DEFAULT_WORDS };
+module.exports = { install, DEFAULT_SENDERS, DEFAULT_WORDS, fileLinks };

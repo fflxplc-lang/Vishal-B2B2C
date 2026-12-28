@@ -43,10 +43,23 @@ CAMS / KFintech ──mail──▶ Gmail ──Gmail filter forwards──▶ O
 - **Which mails.** A mail counts as a registrar mail when its sender is on the registrar sender list
   (camsonline.com, kfintech.com, karvy.com, kfintech.co.in). A Gmail forward comes from the firm's own
   address, so it also counts when its subject has a registrar word in it (CAMS, KFintech, KFin, Karvy,
-  WBR, MFSD, mailback). Both lists can be changed on the card. Other mail is left alone.
+  WBR, MFSD, mailback). A report number may follow the word (WBR9, MFSD201). Both lists can be changed on
+  the card. Other mail is left alone.
 - **Which files.** Only `.zip`, `.xlsx`, `.xls`, `.csv`, `.txt`, `.tsv` and `.dbf` attachments are taken.
-  A registrar mail with no such file is noted as "no file". This is most often a large report sent as
-  a download link, which still has to be downloaded and dropped by hand.
+- **Download links** (added 28-12-2026). A large report comes with no attachment, only a link in the mail
+  (CAMS: *DownloadURL* `https://mailback18.camsonline.com/mailback_result/….zip`). BOSS reads the mail and
+  downloads the file from the link. It is then imported like an attachment, with the same zip password.
+  The Files table says "from the mail's download link".
+  - BOSS follows a link only over https, and only to the registrars' hosts (camsonline.com, kfintech.com,
+    karvy.com, kfintech.co.in and their subdomains), redirects included. A link wrapped by Outlook's Safe
+    Links is unwrapped first. Other links in the mail (7-zip, home pages) are left alone.
+  - CAMS keeps the file for 7 days. A link in a mail older than 8 days is not tried. An expired link, or a
+    page instead of the file, is noted as "no file" with the reason. **Try the link again** on that row
+    fetches it once more.
+  - Mails noted as "no file" before this change get their link followed once, at the next check, if
+    they are less than 8 days old.
+  - A registrar mail with neither a file nor a link to one is noted as "no file": download the report and
+    drop it under Multi-Asset › CAMS & KFintech files.
 - **Duplicates.**
   - A mail is read once (by its message id).
   - A file whose bytes BOSS already took in is marked duplicate and not imported again.
